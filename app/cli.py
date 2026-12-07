@@ -50,14 +50,15 @@ def register_cli(app):
 
 
     @app.cli.command("worker")
-    def worker():
-        """Run the reminder / trash-purge background worker."""
+    @click.argument("kind", default="main", type=click.Choice(["main", "slow"]))
+    def worker(kind):
+        """Run a background worker: main (reminders, trash) or slow (OCR, backups)."""
         import logging
 
-        from .push import run_worker
+        from .worker import run_worker
 
-        logging.basicConfig(level=logging.INFO, format="[worker] %(levelname)s %(message)s")
-        run_worker()
+        logging.basicConfig(level=logging.INFO, format=f"[worker:{kind}] %(levelname)s %(message)s")
+        run_worker(kind)
 
     @app.cli.command("generate-vapid")
     def generate_vapid():

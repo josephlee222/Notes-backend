@@ -53,8 +53,17 @@ def create_app(config_overrides=None):
 
     @app.get("/api/health")
     def health():
+        from .worker import worker_status
+
         db.session.execute(db.text("SELECT 1"))
-        return jsonify({"status": "ok", "time": iso(utcnow())})
+        body = {"status": "ok", "time": iso(utcnow())}
+        if app.config["WORKER_CHECK_ENABLED"]:
+            workers = worker_status()
+            body["workers"] = workers
+            if not all(w["ok"] for w in workers.values()):
+                body["status"] = "degraded"
+                return jsonify(body), 503
+        return jsonify(body)
 
     @app.get("/api/config")
     def public_config():
@@ -71,7 +80,11 @@ def create_app(config_overrides=None):
 
     @app.errorhandler(APIError)
     def handle_api_error(e):
-        return jsonify({"error": e.message}), e.status
+        resp = jsonify({"error": e.message})
+        resp.status_code = e.status
+        if getattr(e, "retry_after", None):
+            resp.headers["Retry-After"] = str(e.retry_after)
+        return resp
 
     @app.errorhandler(HTTPException)
     def handle_http(e):

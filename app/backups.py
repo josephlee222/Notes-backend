@@ -1,9 +1,16 @@
 """Nightly backups of the SQLite database and uploads folder.
 
-Each backup is a .tar.gz holding a consistent SQLite snapshot (via the sqlite3 backup API) and
-the uploads folder. It is written to BACKUP_DIR and, when BACKUP_S3_* is configured, uploaded to
-an S3-compatible bucket. The newest BACKUP_KEEP archives are kept in each place.
+Each backup is a small .tar.gz holding a consistent SQLite snapshot (via the sqlite3 backup API)
+and a manifest of the upload files that existed at that moment. Uploads are immutable (unique
+names), so they are copied once into a shared BACKUP_DIR/uploads/ store instead of into every
+archive. The newest BACKUP_KEEP archives are kept, and stored uploads that no kept manifest
+references are pruned. With BACKUP_S3_* configured the same layout is mirrored to the bucket.
+
+Restore: extract an archive, copy notes.db to /data, and copy the files listed in
+uploads-manifest.txt from the uploads store to /data/uploads.
 """
+import shutil
+import io
 import logging
 import os
 import sqlite3
@@ -51,7 +58,32 @@ def _db_path():
     return uri[len("sqlite:///"):]
 
 
-def create_archive(out_dir):
+MANIFEST = "uploads-manifest.txt"
+
+
+def _upload_files():
+    folder = current_app.config["UPLOAD_FOLDER"]
+    if not os.path.isdir(folder):
+        return []
+    return sorted(f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f)))
+
+
+def sync_uploads(out_dir, files):
+    """Copy upload files not yet in the store. Returns the number of bytes copied."""
+    src = current_app.config["UPLOAD_FOLDER"]
+    store = os.path.join(out_dir, "uploads")
+    os.makedirs(store, exist_ok=True)
+    copied = 0
+    for f in files:
+        dst = os.path.join(store, f)
+        if not os.path.exists(dst):
+            shutil.copy2(os.path.join(src, f), dst + ".partial")
+            os.replace(dst + ".partial", dst)
+            copied += os.path.getsize(dst)
+    return copied
+
+
+def create_archive(out_dir, files):
     os.makedirs(out_dir, exist_ok=True)
     stamp = utcnow().strftime("%Y%m%d-%H%M%S")
     archive = os.path.join(out_dir, f"{PREFIX}{stamp}.tar.gz")
@@ -67,25 +99,76 @@ def create_archive(out_dir):
         partial = archive + ".partial"
         with tarfile.open(partial, "w:gz") as tar:
             tar.add(snap, arcname="notes.db")
-            uploads = current_app.config["UPLOAD_FOLDER"]
-            if os.path.isdir(uploads):
-                tar.add(uploads, arcname="uploads")
+            data = ("\n".join(files) + "\n").encode()
+            info = tarfile.TarInfo(MANIFEST)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
         os.replace(partial, archive)
     return archive
+
+
+def _read_manifest(archive):
+    try:
+        with tarfile.open(archive) as tar:
+            member = tar.getmember(MANIFEST)
+            return set(tar.extractfile(member).read().decode().split())
+    except KeyError:
+        return None  # old-style archive with uploads inside: references nothing in the store
+    except (OSError, tarfile.TarError):
+        return set()
 
 
 def _prune_local(out_dir, keep):
     files = sorted(f for f in os.listdir(out_dir) if f.startswith(PREFIX) and f.endswith(".tar.gz"))
     for f in files[:-keep] if keep > 0 else []:
         os.remove(os.path.join(out_dir, f))
+    store = os.path.join(out_dir, "uploads")
+    if not os.path.isdir(store):
+        return
+    referenced = set()
+    for f in sorted(os.listdir(out_dir)):
+        if f.startswith(PREFIX) and f.endswith(".tar.gz"):
+            referenced |= _read_manifest(os.path.join(out_dir, f)) or set()
+    for f in os.listdir(store):
+        if f not in referenced and not f.endswith(".partial"):
+            os.remove(os.path.join(store, f))
 
 
-def _prune_s3(client, keep):
+def _s3_keys(client, prefix):
     c = current_app.config
-    resp = client.list_objects_v2(Bucket=c["BACKUP_S3_BUCKET"], Prefix=c["BACKUP_S3_PREFIX"] + PREFIX)
-    keys = sorted(o["Key"] for o in resp.get("Contents", []))
-    for k in keys[:-keep] if keep > 0 else []:
-        client.delete_object(Bucket=c["BACKUP_S3_BUCKET"], Key=k)
+    keys, token = [], None
+    while True:
+        kw = {"Bucket": c["BACKUP_S3_BUCKET"], "Prefix": prefix}
+        if token:
+            kw["ContinuationToken"] = token
+        resp = client.list_objects_v2(**kw)
+        keys += [o["Key"] for o in resp.get("Contents", [])]
+        if not resp.get("IsTruncated"):
+            return keys
+        token = resp.get("NextContinuationToken")
+
+
+def _s3_sync(client, archive, files, out_dir):
+    c = current_app.config
+    bucket, prefix = c["BACKUP_S3_BUCKET"], c["BACKUP_S3_PREFIX"]
+    have = {k[len(prefix + "uploads/"):] for k in _s3_keys(client, prefix + "uploads/")}
+    for f in files:
+        if f not in have:
+            client.upload_file(os.path.join(out_dir, "uploads", f), bucket, f"{prefix}uploads/{f}")
+    key = prefix + os.path.basename(archive)
+    client.upload_file(archive, bucket, key)
+    archives = sorted(k for k in _s3_keys(client, prefix + PREFIX) if k.endswith(".tar.gz"))
+    keep = c["BACKUP_KEEP"]
+    for k in archives[:-keep] if keep > 0 else []:
+        client.delete_object(Bucket=bucket, Key=k)
+    # Uploads referenced by the kept local manifests are what the kept remote archives need.
+    referenced = set()
+    for f in os.listdir(out_dir):
+        if f.startswith(PREFIX) and f.endswith(".tar.gz"):
+            referenced |= _read_manifest(os.path.join(out_dir, f)) or set()
+    for f in have - referenced - set(files):
+        client.delete_object(Bucket=bucket, Key=f"{prefix}uploads/{f}")
+    return f"s3://{bucket}/{key}"
 
 
 def run_backup(run):
@@ -95,16 +178,14 @@ def run_backup(run):
     run.destination = destination()
     db.session.commit()
     try:
-        archive = create_archive(c["BACKUP_DIR"])
-        run.size = os.path.getsize(archive)
+        files = _upload_files()
+        copied = sync_uploads(c["BACKUP_DIR"], files)
+        archive = create_archive(c["BACKUP_DIR"], files)
+        run.size = os.path.getsize(archive) + copied
         run.location = archive
-        if s3_enabled():
-            client = _s3()
-            key = c["BACKUP_S3_PREFIX"] + os.path.basename(archive)
-            client.upload_file(archive, c["BACKUP_S3_BUCKET"], key)
-            run.location = f"s3://{c['BACKUP_S3_BUCKET']}/{key}"
-            _prune_s3(client, c["BACKUP_KEEP"])
         _prune_local(c["BACKUP_DIR"], c["BACKUP_KEEP"])
+        if s3_enabled():
+            run.location = _s3_sync(_s3(), archive, files, c["BACKUP_DIR"])
         run.status = "success"
         run.error = None
     except Exception as e:  # noqa: BLE001
@@ -149,7 +230,17 @@ def status(admin):
     last = next((r for r in runs if r.status in ("success", "failed")), None)
     last_success = BackupRun.query.filter_by(status="success").order_by(BackupRun.created_at.desc()).first()
     pending = next((r for r in runs if r.status in ("queued", "running")), None)
+    out_dir = c["BACKUP_DIR"]
+    disk = 0
+    archives = 0
+    if os.path.isdir(out_dir):
+        for root, _dirs, fs in os.walk(out_dir):
+            for f in fs:
+                disk += os.path.getsize(os.path.join(root, f))
+                archives += root == out_dir and f.startswith(PREFIX)
     return jsonify({
+        "disk_used": disk,
+        "archives": archives,
         "enabled": c["BACKUP_ENABLED"],
         "destination": destination(),
         "off_server": s3_enabled(),

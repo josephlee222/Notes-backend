@@ -5,8 +5,8 @@ import os
 
 from datetime import timedelta
 
-from flask import current_app, g, jsonify
-from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
+from flask import current_app, g, jsonify, request
+from flask_jwt_extended import get_jwt, get_jwt_identity, verify_jwt_in_request
 
 from .extensions import db
 from .models import User
@@ -45,6 +45,8 @@ def current_user():
         raise APIError("User not found", 401)
     if not user.is_active:
         raise APIError("Account disabled", 403)
+    if get_jwt().get("tv", 0) != (user.token_version or 0):
+        raise APIError("Session expired, please sign in again", 401)
     g.user = user
     from .models import utcnow
     now = utcnow()
@@ -124,3 +126,58 @@ def delete_user_files(user):
         path = os.path.join(folder, img.filename)
         if os.path.exists(path):
             os.remove(path)
+
+
+def client_ip():
+    """Real visitor IP. Behind Cloudflare the TCP peer is a Cloudflare edge, so prefer CF-Connecting-IP."""
+    if current_app.config.get("TRUST_CF_CONNECTING_IP", True):
+        cf = request.headers.get("CF-Connecting-IP", "").strip()
+        if cf:
+            return cf[:64]
+    return (request.remote_addr or "unknown")[:64]
+
+
+def check_rate_limit(kind, username=None):
+    """Raise 429 if this IP (or IP+username) has too many recent failures of this kind."""
+    from .models import AuthAttempt, utcnow
+
+    cfg = current_app.config
+    window = timedelta(minutes=cfg["RATE_LIMIT_WINDOW_MINUTES"])
+    since = utcnow() - window
+    ip = client_ip()
+    q = AuthAttempt.query.filter(AuthAttempt.kind == kind, AuthAttempt.created_at > since)
+    per_ip = q.filter(AuthAttempt.ip == ip).count()
+    limit_ip = cfg["LOGIN_MAX_PER_IP"] if kind == "login" else cfg["REGISTER_MAX_PER_IP"]
+    too_many = per_ip >= limit_ip
+    if not too_many and username and kind == "login":
+        per_user = q.filter(AuthAttempt.username == username.lower()[:64]).count()
+        too_many = per_user >= cfg["LOGIN_MAX_PER_USERNAME"]
+    if too_many:
+        oldest = q.filter(AuthAttempt.ip == ip).order_by(AuthAttempt.created_at).first()
+        retry = int(((oldest.created_at + window) - utcnow()).total_seconds()) if oldest else int(window.total_seconds())
+        err = APIError("Too many attempts. Please wait a few minutes and try again.", 429)
+        err.retry_after = max(1, retry)
+        raise err
+
+
+def record_attempt(kind, username=None):
+    from .models import AuthAttempt, utcnow
+
+    db.session.add(AuthAttempt(kind=kind, ip=client_ip(), username=(username or "").lower()[:64] or None,
+                               created_at=utcnow()))
+    db.session.commit()
+
+
+def clear_attempts(username):
+    from .models import AuthAttempt
+
+    AuthAttempt.query.filter(AuthAttempt.kind == "login", AuthAttempt.username == username.lower()[:64],
+                             AuthAttempt.ip == client_ip()).delete()
+    db.session.commit()
+
+
+def prune_attempts(now):
+    from .models import AuthAttempt
+
+    AuthAttempt.query.filter(AuthAttempt.created_at < now - timedelta(days=1)).delete()
+    db.session.commit()

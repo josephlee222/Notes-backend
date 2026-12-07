@@ -5,7 +5,7 @@ from datetime import timedelta
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db
-from .models import (AccessRevocation, Image, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
+from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
                      new_share_id, utcnow)
 from .utils import APIError, login_required, parse_dt
 
@@ -234,7 +234,7 @@ def list_notes(user):
             q = q.filter(Note.encrypted.is_(None), db.or_(
                 Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
                 Note.tags_json.ilike(like, escape="\\"), Note.ocr_text.ilike(like, escape="\\")))
-    notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
+    notes = prefetch_notes(q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all(), user)
     out = [n.to_dict() for n in notes]
     seen = {n["id"] for n in out}
     for nid in dict.fromkeys(revoked):
@@ -361,7 +361,7 @@ def purge_expired_trash(now=None):
 @bp.get("/trash")
 @login_required
 def list_trash(user):
-    notes = _trash_query(user).order_by(Note.deleted_at.desc()).all()
+    notes = prefetch_notes(_trash_query(user).order_by(Note.deleted_at.desc()).all(), user)
     days = current_app.config["TRASH_RETENTION_DAYS"]
     out = []
     for n in notes:
@@ -716,7 +716,7 @@ def bulk(user):
         except APIError as e:
             errors.append({"id": str(raw), "error": e.message, "status": e.status})
     db.session.commit()
-    return jsonify({"notes": [n.to_dict() for n in updated], "errors": errors})
+    return jsonify({"notes": [n.to_dict() for n in prefetch_notes(updated, user)], "errors": errors})
 
 
 # ---- links & backlinks -----------------------------------------------------
@@ -775,9 +775,11 @@ def calendar(user):
     if end - start > timedelta(days=400):
         raise APIError("Range is limited to 400 days")
     base = _accessible_query(user).filter(Note.deleted_at.is_(None))
-    reminders = base.filter(Note.reminder_at >= start, Note.reminder_at <= end).order_by(Note.reminder_at).all()
+    reminders = prefetch_notes(base.filter(Note.reminder_at >= start, Note.reminder_at <= end)
+                               .order_by(Note.reminder_at).all(), user)
     notes = base.filter(db.or_(Note.created_at.between(start, end), Note.updated_at.between(start, end))) \
         .order_by(Note.updated_at.desc()).limit(1000).all()
+    prefetch_notes(notes, user)
     return jsonify({
         "from": iso(start), "to": iso(end),
         "reminders": [n.to_dict() for n in reminders],

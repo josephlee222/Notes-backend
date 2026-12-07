@@ -3,13 +3,18 @@ from flask_jwt_extended import create_access_token
 
 from .extensions import db
 from .models import User
-from .utils import APIError, default_quota, delete_user_files, login_required, validate_password, validate_username
+from .utils import (APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files, login_required,
+                    record_attempt, validate_password, validate_username)
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 
+def new_token(user):
+    return create_access_token(identity=str(user.id), additional_claims={"tv": user.token_version or 0})
+
+
 def _token_response(user, status=200):
-    token = create_access_token(identity=str(user.id))
+    token = new_token(user)
     return jsonify({"token": token, "user": _me(user)}), status
 
 
@@ -17,6 +22,7 @@ def _token_response(user, status=200):
 def register():
     if not current_app.config["ALLOW_REGISTRATION"]:
         raise APIError("Registration is disabled", 403)
+    check_rate_limit("register")
     data = request.get_json(silent=True) or {}
     username = validate_username(data.get("username"))
     password = validate_password(data.get("password"))
@@ -27,6 +33,7 @@ def register():
     user.set_password(password)
     db.session.add(user)
     db.session.commit()
+    record_attempt("register", username)  # counts sign-ups per IP
     return _token_response(user, 201)
 
 
@@ -35,11 +42,14 @@ def login():
     data = request.get_json(silent=True) or {}
     username = (data.get("username") or "").strip()
     password = data.get("password") or ""
+    check_rate_limit("login", username)
     user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
     if not user or not user.check_password(password):
+        record_attempt("login", username)
         raise APIError("Invalid username or password", 401)
     if not user.is_active:
         raise APIError("Account disabled", 403)
+    clear_attempts(username)
     return _token_response(user)
 
 
@@ -63,12 +73,16 @@ def me(user):
 @login_required
 def update_me(user):
     data = request.get_json(silent=True) or {}
+    password_changed = False
     if "display_name" in data:
         user.display_name = (data.get("display_name") or "").strip() or None
     if data.get("new_password"):
         if not user.check_password(data.get("current_password") or ""):
             raise APIError("Current password is incorrect", 403)
         user.set_password(validate_password(data["new_password"]))
+        # Sign out every other device; this device gets a fresh token in the response.
+        user.token_version = (user.token_version or 0) + 1
+        password_changed = True
     if "lock" in data:
         import json
         lock = data.get("lock")
@@ -80,7 +94,22 @@ def update_me(user):
                 raise APIError("lock is too large")
             user.lock_json = raw
     db.session.commit()
-    return jsonify(_me(user))
+    out = _me(user)
+    if password_changed:
+        out["token"] = new_token(user)
+    return jsonify(out)
+
+
+@bp.post("/logout-all")
+@login_required
+def logout_all(user):
+    """Sign out every device, including this one... unless keep_current is true (default)."""
+    data = request.get_json(silent=True) or {}
+    user.token_version = (user.token_version or 0) + 1
+    db.session.commit()
+    if data.get("keep_current", True):
+        return jsonify({"ok": True, "token": new_token(user)})
+    return jsonify({"ok": True})
 
 
 @bp.delete("/me")

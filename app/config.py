@@ -56,5 +56,14 @@ class Config:
     BACKUP_S3_SECRET_KEY = os.environ.get("BACKUP_S3_SECRET_KEY", "")
     BACKUP_S3_PREFIX = os.environ.get("BACKUP_S3_PREFIX", "notes-api/")
 
+    TRUST_CF_CONNECTING_IP = _bool("TRUST_CF_CONNECTING_IP", True)
+    RATE_LIMIT_WINDOW_MINUTES = int(os.environ.get("RATE_LIMIT_WINDOW_MINUTES", "15"))
+    LOGIN_MAX_PER_USERNAME = int(os.environ.get("LOGIN_MAX_PER_USERNAME", "8"))
+    LOGIN_MAX_PER_IP = int(os.environ.get("LOGIN_MAX_PER_IP", "30"))
+    REGISTER_MAX_PER_IP = int(os.environ.get("REGISTER_MAX_PER_IP", "10"))
+    WORKER_HEARTBEAT_DIR = os.environ.get("WORKER_HEARTBEAT_DIR", "/tmp")
+    WORKER_STALE_SECONDS = int(os.environ.get("WORKER_STALE_SECONDS", "300"))
+    WORKER_CHECK_ENABLED = _bool("WORKER_CHECK_ENABLED", False)
+
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")

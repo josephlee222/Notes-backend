@@ -35,6 +35,8 @@ class User(db.Model):
     # Opaque client-side lock config (e.g. PBKDF2 PIN hash), stored as JSON text.
     lock_json = db.Column("lock", db.Text, nullable=True)
     last_seen_at = db.Column(db.DateTime, nullable=True)
+    # Bumped on password change / "sign out everywhere"; tokens carry it and older ones are rejected.
+    token_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
@@ -52,6 +54,8 @@ class User(db.Model):
 
     @property
     def storage_used(self):
+        if getattr(self, "_storage_used", None) is not None:
+            return self._storage_used
         return db.session.query(db.func.coalesce(db.func.sum(Image.size), 0)).filter(
             Image.user_id == self.id
         ).scalar()
@@ -114,6 +118,9 @@ class Note(db.Model):
             return None
         if self.user_id == user.id:
             return "owner"
+        pre = getattr(self, "_pre", None)
+        if pre is not None and pre.get("viewer_id") == user.id:
+            return pre["perm"]
         c = self.collaborators.filter_by(user_id=user.id).first()
         return c.permission if c else None
 
@@ -142,7 +149,8 @@ class Note(db.Model):
             "owner_id": self.user_id,
             "owner_name": (owner.display_name or owner.username) if owner else None,
             "permission": self.permission_for(viewer) if viewer else "owner",
-            "collaborator_count": self.collaborators.count(),
+            "collaborator_count": (self._pre["count"] if getattr(self, "_pre", None) is not None
+                                   else self.collaborators.count()),
             "archived": self.archived,
             "color": self.color,
             "is_template": self.is_template,
@@ -351,3 +359,36 @@ class BackupRun(db.Model):
             "size": self.size, "error": self.error, "created_at": iso(self.created_at),
             "finished_at": iso(self.finished_at),
         }
+
+
+class AuthAttempt(db.Model):
+    """Failed logins and sign-ups, used for rate limiting across all workers."""
+    __tablename__ = "auth_attempts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(16), nullable=False)  # login | register
+    ip = db.Column(db.String(64), nullable=False, index=True)
+    username = db.Column(db.String(64), nullable=True, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+
+def prefetch_notes(notes, viewer):
+    """Load collaborator counts and the viewer's permissions for many notes in two queries,
+    so Note.to_dict() does not query per note."""
+    if not notes:
+        return notes
+    ids = [n.id for n in notes]
+    counts, perms = {}, {}
+    for chunk in (ids[i:i + 500] for i in range(0, len(ids), 500)):
+        counts.update(dict(db.session.query(NoteCollaborator.note_id, db.func.count())
+                           .filter(NoteCollaborator.note_id.in_(chunk)).group_by(NoteCollaborator.note_id).all()))
+        if viewer is not None:
+            perms.update(dict(db.session.query(NoteCollaborator.note_id, NoteCollaborator.permission)
+                              .filter(NoteCollaborator.note_id.in_(chunk), NoteCollaborator.user_id == viewer.id).all()))
+    owner_ids = {n.user_id for n in notes}
+    if owner_ids:
+        User.query.filter(User.id.in_(owner_ids)).all()  # warm the identity map for n.user
+    for n in notes:
+        n._pre = {"count": counts.get(n.id, 0), "perm": perms.get(n.id),
+                  "viewer_id": viewer.id if viewer is not None else None}
+    return notes

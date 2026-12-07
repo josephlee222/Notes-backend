@@ -25,7 +25,17 @@ def _other_admins(user):
 @admin_required
 def list_users(admin):
     users = User.query.order_by(User.created_at.asc()).all()
-    return jsonify({"users": [u.to_dict(with_stats=True) for u in users]})
+    notes = dict(db.session.query(Note.user_id, db.func.count()).filter(Note.deleted_at.is_(None))
+                 .group_by(Note.user_id).all())
+    storage = dict(db.session.query(Image.user_id, db.func.sum(Image.size)).group_by(Image.user_id).all())
+    out = []
+    for u in users:
+        u._storage_used = storage.get(u.id) or 0
+        d = u.to_dict()
+        d["note_count"] = notes.get(u.id, 0)
+        d["storage_quota_mb"] = None if u.storage_quota is None else round(u.storage_quota / (1024 * 1024), 2)
+        out.append(d)
+    return jsonify({"users": out})
 
 
 @bp.post("/users")
@@ -71,6 +81,7 @@ def update_user(admin, user_id):
         user.display_name = (data.get("display_name") or "").strip() or None
     if data.get("password"):
         user.set_password(validate_password(data["password"]))
+        user.token_version = (user.token_version or 0) + 1  # sign the user out everywhere
     demoting = ("is_admin" in data and not data["is_admin"]) or ("is_active" in data and not data["is_active"])
     if demoting and user.is_admin and _other_admins(user) == 0:
         raise APIError("Cannot remove the last active admin", 400)

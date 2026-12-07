@@ -42,11 +42,19 @@ pip install pytest && pytest -q
 | `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep. |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
 
-The container also runs `flask worker` in the background, which sends due reminders, purges old trash,
-runs OCR on new images, and runs backups.
+| `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. |
+| `TRUST_CF_CONNECTING_IP` | `true` | Use Cloudflare's `CF-Connecting-IP` as the visitor IP. |
+| `WORKER_CHECK_ENABLED` / `WORKER_STALE_SECONDS` | `true` in Docker / `300` | `/api/health` returns 503 if a worker heartbeat is stale. |
 
-To restore a backup: stop the app, extract the archive, copy `notes.db` and `uploads/` into the `/data` volume,
-and start the app again.
+The container runs two supervised background workers (restarted automatically if they exit):
+`flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups), so long jobs never delay
+reminders. `/api/health` includes `workers: {main, slow}` with heartbeat age.
+
+Backups are deduplicated: each nightly archive holds only the DB snapshot and an `uploads-manifest.txt`;
+images are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept archive references them.
+
+To restore a backup: stop the app, extract the archive, copy `notes.db` into the `/data` volume, copy the files
+listed in `uploads-manifest.txt` from `$BACKUP_DIR/uploads/` into `/data/uploads/`, and start the app again.
 
 Admin from the CLI: `flask create-admin <username>` (prompts for a password).
 
@@ -106,6 +114,11 @@ Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. Passwords:
 | GET | `/api/auth/me` | | `user` |
 | PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?}` | `user` |
 | DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data |
+| POST | `/api/auth/logout-all` | `{keep_current?: true}` | `{ok, token?}`: signs out every other device |
+
+Changing the password via `PUT /api/auth/me` signs out all other devices and returns a new `token` for this
+device in the response: **store it**. An admin password reset also signs the user out everywhere. Revoked tokens
+get 401 `"Session expired, please sign in again"`. Too many failed logins return 429 with `Retry-After`.
 
 ### Notes (offline sync)
 

@@ -156,32 +156,63 @@ def test_marketplace(client, user_h, admin_h):
 
 
 def test_backups(app, client, admin_h, user_h, tmp_path):
-    app.config.update(BACKUP_DIR=str(tmp_path / "backups"), BACKUP_KEEP=2)
+    bdir = tmp_path / "backups"
+    app.config.update(BACKUP_DIR=str(bdir), BACKUP_KEEP=2)
     _note(client, user_h, title="keep me")
-    client.post("/api/uploads", headers=user_h, data={"file": (_png(), "p.png")}, content_type="multipart/form-data")
+    up1 = client.post("/api/uploads", headers=user_h, data={"file": (_png(), "p.png")},
+                      content_type="multipart/form-data").get_json()
     s = client.get("/api/admin/backups", headers=admin_h).get_json()
     assert s["destination"] == "local" and s["last"] is None and s["enabled"]
     assert client.get("/api/admin/backups", headers=user_h).status_code == 403
     assert client.post("/api/admin/backups/run", headers=admin_h).status_code == 202
     assert client.post("/api/admin/backups/run", headers=admin_h).status_code == 409
+    off_hour = utcnow().replace(hour=(app.config["BACKUP_HOUR_UTC"] + 1) % 24)
     with app.app_context():
-        maybe_run_backups(now=utcnow().replace(hour=(app.config["BACKUP_HOUR_UTC"] + 1) % 24))
+        maybe_run_backups(now=off_hour)
     s = client.get("/api/admin/backups", headers=admin_h).get_json()
-    assert s["last"]["status"] == "success" and s["last"]["size"] > 0
-    files = os.listdir(tmp_path / "backups")
-    with tarfile.open(tmp_path / "backups" / files[0]) as tar:
-        names = tar.getnames()
-    assert "notes.db" in names and any(n.startswith("uploads/") for n in names)
-    # nightly schedule runs once in its hour, and pruning keeps BACKUP_KEEP archives
+    assert s["last"]["status"] == "success" and s["last"]["size"] > 0 and s["archives"] == 1
+    archive = next(f for f in os.listdir(bdir) if f.endswith(".tar.gz"))
+    with tarfile.open(bdir / archive) as tar:
+        assert sorted(tar.getnames()) == ["notes.db", "uploads-manifest.txt"]
+        assert tar.extractfile("uploads-manifest.txt").read().decode().split() == [up1["filename"]]
+    assert os.listdir(bdir / "uploads") == [up1["filename"]]
+    mtime = os.path.getmtime(bdir / "uploads" / up1["filename"])
+
+    # second run: the existing image is not copied again; a new one is
+    client.delete(f"/api/uploads/{up1['id']}", headers=user_h)
+    up2 = client.post("/api/uploads", headers=user_h, data={"file": (_png(), "q.png")},
+                      content_type="multipart/form-data").get_json()
+    import time
+    for _ in range(3):
+        time.sleep(1.1)
+        with app.app_context():
+            db.session.add(BackupRun(status="queued", trigger="manual"))
+            db.session.commit()
+            maybe_run_backups(now=off_hour)
+    # keep=2: the archive that referenced up1 is gone, so up1 is pruned from the store
+    assert len([f for f in os.listdir(bdir) if f.endswith(".tar.gz")]) == 2
+    assert os.listdir(bdir / "uploads") == [up2["filename"]]
+    # nightly schedule runs once in its hour
     with app.app_context():
         at = utcnow().replace(hour=app.config["BACKUP_HOUR_UTC"])
         assert maybe_run_backups(now=at) == 1
         assert maybe_run_backups(now=at) == 0
-        db.session.add(BackupRun(status="queued", trigger="manual"))
-        db.session.commit()
-        import time; time.sleep(1.1)
-        maybe_run_backups(now=at)
-    assert len(os.listdir(tmp_path / "backups")) == 2
+
+
+def test_backup_keeps_shared_upload_once(app, client, admin_h, user_h, tmp_path):
+    bdir = tmp_path / "b"
+    app.config.update(BACKUP_DIR=str(bdir), BACKUP_KEEP=5)
+    up = client.post("/api/uploads", headers=user_h, data={"file": (_png(), "p.png")},
+                     content_type="multipart/form-data").get_json()
+    import time
+    for _ in range(3):
+        with app.app_context():
+            db.session.add(BackupRun(status="queued", trigger="manual"))
+            db.session.commit()
+            maybe_run_backups(now=utcnow().replace(hour=(app.config["BACKUP_HOUR_UTC"] + 1) % 24))
+        time.sleep(1.1)
+    assert len([f for f in os.listdir(bdir) if f.endswith(".tar.gz")]) == 3
+    assert os.listdir(bdir / "uploads") == [up["filename"]]
 
 
 def test_admin_activity(client, admin_h, user_h):
