@@ -34,6 +34,7 @@ def create_app(config_overrides=None):
         app,
         resources={r"/api/*": {"origins": app.config["CORS_ORIGINS"]}, r"/uploads/*": {"origins": "*"}},
         allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Retry-After"],
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         max_age=86400,
     )

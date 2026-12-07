@@ -98,3 +98,8 @@ def test_note_list_query_count(app, client, user_h):
             event.remove(db.engine, "before_cursor_execute", listener)
     assert len(r.get_json()["notes"]) == 40
     assert n[0] <= 8, n[0]
+
+
+def test_retry_after_exposed(client):
+    r = client.get("/api/health", headers={"Origin": "https://notes.cat2.link"})
+    assert "Retry-After" in r.headers.get("Access-Control-Expose-Headers", "")
