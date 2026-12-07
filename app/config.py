@@ -32,5 +32,16 @@ class Config:
     # Public base URL used to build absolute image URLs (optional).
     PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 
+    FRONTEND_URL = os.environ.get("FRONTEND_URL", "https://notes.cat2.link").rstrip("/")
+    # Default image quota for new users in MB; empty or 0 means unlimited.
+    DEFAULT_STORAGE_QUOTA_MB = float(os.environ.get("DEFAULT_STORAGE_QUOTA_MB", "100") or 0)
+    TRASH_RETENTION_DAYS = int(os.environ.get("TRASH_RETENTION_DAYS", "30"))
+    VERSION_INTERVAL_SECONDS = int(os.environ.get("VERSION_INTERVAL_SECONDS", "300"))
+    MAX_VERSIONS_PER_NOTE = int(os.environ.get("MAX_VERSIONS_PER_NOTE", "50"))
+    VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "")
+    VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "")
+    VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "https://notes.cat2.link")
+    REMINDER_POLL_SECONDS = int(os.environ.get("REMINDER_POLL_SECONDS", "30"))
+
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")

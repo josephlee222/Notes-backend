@@ -1,10 +1,9 @@
-import os
-
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, jsonify, request
 
 from .extensions import db
 from .models import User
-from .utils import APIError, admin_required, validate_password, validate_username
+from .utils import (APIError, admin_required, default_quota, delete_user_files, parse_quota,
+                    validate_password, validate_username)
 
 bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
@@ -41,6 +40,8 @@ def create_user(admin):
         is_admin=bool(data.get("is_admin", False)),
         is_active=bool(data.get("is_active", True)),
     )
+    present, quota = parse_quota(data)
+    user.storage_quota = quota if present else default_quota()
     user.set_password(password)
     db.session.add(user)
     db.session.commit()
@@ -75,6 +76,9 @@ def update_user(admin, user_id):
         user.is_admin = bool(data["is_admin"])
     if "is_active" in data:
         user.is_active = bool(data["is_active"])
+    present, quota = parse_quota(data)
+    if present:
+        user.storage_quota = quota
     db.session.commit()
     return jsonify(user.to_dict(with_stats=True))
 
@@ -87,11 +91,7 @@ def delete_user(admin, user_id):
         raise APIError("You cannot delete your own account", 400)
     if user.is_admin and _other_admins(user) == 0:
         raise APIError("Cannot delete the last active admin", 400)
-    folder = current_app.config["UPLOAD_FOLDER"]
-    for img in user.images:
-        path = os.path.join(folder, img.filename)
-        if os.path.exists(path):
-            os.remove(path)
+    delete_user_files(user)
     db.session.delete(user)
     db.session.commit()
     return jsonify({"ok": True})

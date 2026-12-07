@@ -58,7 +58,11 @@ def upload(user):
     folder = current_app.config["UPLOAD_FOLDER"]
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, filename)
+    file.stream.seek(0, os.SEEK_END)
+    size = file.stream.tell()
     file.stream.seek(0)
+    if user.storage_quota is not None and user.storage_used + size > user.storage_quota:
+        raise APIError("Storage quota exceeded", 413)
     file.save(path)
     img = Image(
         id=image_id,

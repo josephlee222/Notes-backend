@@ -47,3 +47,29 @@ def register_cli(app):
         user.is_active = True
         db.session.commit()
         click.echo(f"Admin '{username}' ready.")
+
+
+    @app.cli.command("worker")
+    def worker():
+        """Run the reminder / trash-purge background worker."""
+        import logging
+
+        from .push import run_worker
+
+        logging.basicConfig(level=logging.INFO, format="[worker] %(levelname)s %(message)s")
+        run_worker()
+
+    @app.cli.command("generate-vapid")
+    def generate_vapid():
+        """Print a new VAPID key pair for Web Push."""
+        import base64
+
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        priv = key.private_numbers().private_value.to_bytes(32, "big")
+        pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+        click.echo(f"VAPID_PUBLIC_KEY={b64(pub)}")
+        click.echo(f"VAPID_PRIVATE_KEY={b64(priv)}")

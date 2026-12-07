@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from functools import wraps
 
-from flask import jsonify
+import os
+
+from flask import current_app, jsonify
 from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
 
 from .extensions import db
@@ -82,3 +84,35 @@ def validate_password(password):
     if len(password) > 256:
         raise APIError("Password is too long")
     return password
+
+
+def default_quota():
+    mb = current_app.config.get("DEFAULT_STORAGE_QUOTA_MB") or 0
+    return int(mb * 1024 * 1024) if mb > 0 else None
+
+
+def parse_quota(data):
+    """Return (present, bytes_or_None) from storage_quota (bytes) or storage_quota_mb."""
+    if "storage_quota" in data:
+        v = data["storage_quota"]
+        if v is None:
+            return True, None
+        if not isinstance(v, (int, float)) or v < 0:
+            raise APIError("storage_quota must be a non-negative number of bytes or null")
+        return True, int(v)
+    if "storage_quota_mb" in data:
+        v = data["storage_quota_mb"]
+        if v is None:
+            return True, None
+        if not isinstance(v, (int, float)) or v < 0:
+            raise APIError("storage_quota_mb must be a non-negative number or null")
+        return True, int(v * 1024 * 1024)
+    return False, None
+
+
+def delete_user_files(user):
+    folder = current_app.config["UPLOAD_FOLDER"]
+    for img in user.images:
+        path = os.path.join(folder, img.filename)
+        if os.path.exists(path):
+            os.remove(path)

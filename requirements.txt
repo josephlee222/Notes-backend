@@ -7,3 +7,5 @@ Flask-SQLAlchemy==3.1.1
 gunicorn==27.0.1
 pillow==13.0.0
 SQLAlchemy==2.1.10
+pywebpush==2.5.0
+PyYAML==6.0.4

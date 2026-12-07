@@ -1,3 +1,5 @@
+import json
+import secrets
 import uuid
 from datetime import datetime, timezone
 
@@ -27,9 +29,14 @@ class User(db.Model):
     display_name = db.Column(db.String(120))
     is_admin = db.Column(db.Boolean, nullable=False, default=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    # Bytes; NULL means unlimited.
+    storage_quota = db.Column(db.BigInteger, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
+    push_subscriptions = db.relationship(
+        "PushSubscription", backref="user", cascade="all, delete-orphan", lazy="dynamic"
+    )
     notes = db.relationship("Note", backref="user", cascade="all, delete-orphan", lazy="dynamic")
     images = db.relationship("Image", backref="user", cascade="all, delete-orphan", lazy="dynamic")
 
@@ -38,6 +45,12 @@ class User(db.Model):
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
+
+    @property
+    def storage_used(self):
+        return db.session.query(db.func.coalesce(db.func.sum(Image.size), 0)).filter(
+            Image.user_id == self.id
+        ).scalar()
 
     def to_dict(self, with_stats=False):
         d = {
@@ -48,9 +61,14 @@ class User(db.Model):
             "is_active": self.is_active,
             "created_at": iso(self.created_at),
             "updated_at": iso(self.updated_at),
+            "storage_used": self.storage_used,
+            "storage_quota": self.storage_quota,
         }
         if with_stats:
             d["note_count"] = self.notes.filter(Note.deleted_at.is_(None)).count()
+            d["storage_quota_mb"] = (
+                None if self.storage_quota is None else round(self.storage_quota / (1024 * 1024), 2)
+            )
         return d
 
 
@@ -67,6 +85,28 @@ class Note(db.Model):
     deleted_at = db.Column(db.DateTime, nullable=True)
     # Server-side time of the last write; used for ?since= sync queries.
     synced_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    tags_json = db.Column("tags", db.Text, nullable=False, default="[]")
+    folder = db.Column(db.String(120), nullable=True, index=True)
+    reminder_at = db.Column(db.DateTime, nullable=True, index=True)
+    reminder_sent_at = db.Column(db.DateTime, nullable=True)
+    share_id = db.Column(db.String(64), nullable=True, unique=True, index=True)
+    purged = db.Column(db.Boolean, nullable=False, default=False)
+
+    versions = db.relationship(
+        "NoteVersion", backref="note", cascade="all, delete-orphan", lazy="dynamic",
+        order_by="NoteVersion.created_at.desc()",
+    )
+
+    @property
+    def tags(self):
+        try:
+            return json.loads(self.tags_json or "[]")
+        except ValueError:
+            return []
+
+    @tags.setter
+    def tags(self, value):
+        self.tags_json = json.dumps(value or [])
 
     def to_dict(self):
         return {
@@ -74,6 +114,12 @@ class Note(db.Model):
             "title": self.title,
             "content": self.content,
             "pinned": self.pinned,
+            "tags": self.tags,
+            "folder": self.folder,
+            "reminder_at": iso(self.reminder_at),
+            "reminder_sent": self.reminder_sent_at is not None,
+            "share_id": self.share_id,
+            "purged": self.purged,
             "created_at": iso(self.created_at),
             "updated_at": iso(self.updated_at),
             "deleted": self.deleted_at is not None,
@@ -91,3 +137,40 @@ class Image(db.Model):
     mime_type = db.Column(db.String(64))
     size = db.Column(db.Integer)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+def new_share_id():
+    return secrets.token_urlsafe(12)
+
+
+class NoteVersion(db.Model):
+    __tablename__ = "note_versions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    note_id = db.Column(db.String(36), db.ForeignKey("notes.id"), nullable=False, index=True)
+    title = db.Column(db.String(255), nullable=False, default="")
+    content = db.Column(db.Text, nullable=False, default="")
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "title": self.title,
+            "content": self.content,
+            "created_at": iso(self.created_at),
+            "size": len(self.content or ""),
+        }
+
+
+class PushSubscription(db.Model):
+    __tablename__ = "push_subscriptions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    endpoint = db.Column(db.Text, nullable=False, unique=True)
+    p256dh = db.Column(db.String(255), nullable=False)
+    auth = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def info(self):
+        return {"endpoint": self.endpoint, "keys": {"p256dh": self.p256dh, "auth": self.auth}}

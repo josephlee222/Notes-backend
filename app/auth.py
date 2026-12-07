@@ -3,7 +3,7 @@ from flask_jwt_extended import create_access_token
 
 from .extensions import db
 from .models import User
-from .utils import APIError, login_required, validate_password, validate_username
+from .utils import APIError, default_quota, delete_user_files, login_required, validate_password, validate_username
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
@@ -22,7 +22,8 @@ def register():
     password = validate_password(data.get("password"))
     if User.query.filter(db.func.lower(User.username) == username.lower()).first():
         raise APIError("Username already taken", 409)
-    user = User(username=username, display_name=(data.get("display_name") or None))
+    user = User(username=username, display_name=(data.get("display_name") or None),
+                storage_quota=default_quota())
     user.set_password(password)
     db.session.add(user)
     db.session.commit()
@@ -60,3 +61,19 @@ def update_me(user):
         user.set_password(validate_password(data["new_password"]))
     db.session.commit()
     return jsonify(user.to_dict())
+
+
+@bp.delete("/me")
+@login_required
+def delete_me(user):
+    data = request.get_json(silent=True) or {}
+    if not user.check_password(data.get("password") or ""):
+        raise APIError("Password is incorrect", 403)
+    if user.is_admin and User.query.filter(
+        User.is_admin.is_(True), User.is_active.is_(True), User.id != user.id
+    ).count() == 0:
+        raise APIError("Cannot delete the last active admin", 400)
+    delete_user_files(user)
+    db.session.delete(user)
+    db.session.commit()
+    return jsonify({"ok": True})

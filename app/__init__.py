@@ -38,13 +38,15 @@ def create_app(config_overrides=None):
         max_age=86400,
     )
 
-    from . import admin, auth, notes, uploads
+    from . import admin, auth, notes, push, transfer, uploads
     from .cli import register_cli
 
     app.register_blueprint(auth.bp)
     app.register_blueprint(notes.bp)
     app.register_blueprint(uploads.bp)
     app.register_blueprint(admin.bp)
+    app.register_blueprint(push.bp)
+    app.register_blueprint(transfer.bp)
     register_cli(app)
 
     @app.get("/api/health")
@@ -54,7 +56,12 @@ def create_app(config_overrides=None):
 
     @app.get("/api/config")
     def public_config():
-        return jsonify({"allow_registration": app.config["ALLOW_REGISTRATION"]})
+        return jsonify({
+            "allow_registration": app.config["ALLOW_REGISTRATION"],
+            "push_enabled": push.push_enabled(),
+            "vapid_public_key": app.config.get("VAPID_PUBLIC_KEY") or None,
+            "trash_retention_days": app.config["TRASH_RETENTION_DAYS"],
+        })
 
     @app.get("/")
     def index():
