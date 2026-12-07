@@ -100,6 +100,10 @@ class Note(db.Model):
     color = db.Column(db.String(32), nullable=True)
     is_template = db.Column(db.Boolean, nullable=False, default=False)
     locked = db.Column(db.Boolean, nullable=False, default=False)
+    # Opaque client-side ciphertext (e.g. AES-GCM JSON). When set, title/content are empty.
+    encrypted = db.Column(db.Text, nullable=True)
+    # Text extracted from images the note embeds (for search).
+    ocr_text = db.Column(db.Text, nullable=True)
 
     collaborators = db.relationship(
         "NoteCollaborator", backref="note", cascade="all, delete-orphan", lazy="dynamic"
@@ -143,6 +147,8 @@ class Note(db.Model):
             "color": self.color,
             "is_template": self.is_template,
             "locked": self.locked,
+            "encrypted": self.encrypted,
+            "ocr_text": self.ocr_text,
             "title": self.title,
             "content": self.content,
             "pinned": self.pinned,
@@ -169,6 +175,9 @@ class Image(db.Model):
     mime_type = db.Column(db.String(64))
     size = db.Column(db.Integer)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # pending | done | failed | skipped
+    ocr_status = db.Column(db.String(16), nullable=False, default="skipped", server_default="skipped", index=True)
+    ocr_text = db.Column(db.Text, nullable=True)
 
 
 def new_share_id():
@@ -246,3 +255,99 @@ class NotePresence(db.Model):
     note_id = db.Column(db.String(36), db.ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     last_seen = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+
+TEMPLATE_CATEGORIES = ("work", "personal", "study", "planning", "other")
+
+
+class TemplateListing(db.Model):
+    __tablename__ = "template_listings"
+
+    id = db.Column(db.String(36), primary_key=True, default=new_id)
+    author_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_note_id = db.Column(db.String(36), nullable=True)
+    title = db.Column(db.String(255), nullable=False)
+    description = db.Column(db.Text, nullable=False, default="")
+    content = db.Column(db.Text, nullable=False, default="")
+    tags_json = db.Column("tags", db.Text, nullable=False, default="[]")
+    color = db.Column(db.String(32), nullable=True)
+    category = db.Column(db.String(32), nullable=False, default="other", index=True)
+    installs = db.Column(db.Integer, nullable=False, default=0)
+    hidden = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    author = db.relationship("User", backref=db.backref("templates", cascade="all, delete-orphan", lazy="dynamic"))
+    reports = db.relationship("TemplateReport", backref="listing", cascade="all, delete-orphan", lazy="dynamic")
+
+    @property
+    def tags(self):
+        try:
+            return json.loads(self.tags_json or "[]")
+        except ValueError:
+            return []
+
+    @tags.setter
+    def tags(self, value):
+        self.tags_json = json.dumps(value or [])
+
+    def to_dict(self, viewer=None, admin=False):
+        if viewer is None and has_request_context():
+            viewer = g.get("user")
+        d = {
+            "id": self.id,
+            "title": self.title,
+            "description": self.description,
+            "content": self.content,
+            "tags": self.tags,
+            "color": self.color,
+            "category": self.category,
+            "author_id": self.author_id,
+            "author_name": (self.author.display_name or self.author.username) if self.author else None,
+            "installs": self.installs,
+            "created_at": iso(self.created_at),
+            "published_at": iso(self.created_at),
+            "updated_at": iso(self.updated_at),
+            "mine": bool(viewer and viewer.id == self.author_id),
+            "hidden": self.hidden,
+        }
+        if admin:
+            d["report_count"] = self.reports.count()
+            d["reports"] = [r.to_dict() for r in self.reports.order_by(TemplateReport.created_at.desc()).limit(20)]
+        return d
+
+
+class TemplateReport(db.Model):
+    __tablename__ = "template_reports"
+
+    id = db.Column(db.Integer, primary_key=True)
+    listing_id = db.Column(db.String(36), db.ForeignKey("template_listings.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    reason = db.Column(db.String(500), nullable=False, default="")
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def to_dict(self):
+        return {"user_id": self.user_id, "reason": self.reason, "created_at": iso(self.created_at)}
+
+
+class BackupRun(db.Model):
+    __tablename__ = "backup_runs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    # queued | running | success | failed
+    status = db.Column(db.String(16), nullable=False, default="queued", index=True)
+    trigger = db.Column(db.String(16), nullable=False, default="schedule")
+    destination = db.Column(db.String(255), nullable=True)
+    location = db.Column(db.String(500), nullable=True)
+    size = db.Column(db.BigInteger, nullable=True)
+    error = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id, "at": iso(self.finished_at or self.created_at), "status": self.status,
+            "trigger": self.trigger, "destination": self.destination, "location": self.location,
+            "size": self.size, "error": self.error, "created_at": iso(self.created_at),
+            "finished_at": iso(self.finished_at),
+        }

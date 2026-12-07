@@ -9,3 +9,5 @@ pillow==13.0.0
 SQLAlchemy==2.1.10
 pywebpush==2.5.0
 PyYAML==6.0.4
+pytesseract==0.3.13
+boto3==1.44.19

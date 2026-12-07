@@ -1,10 +1,11 @@
+import re
 import uuid
 from datetime import timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db
-from .models import (AccessRevocation, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
+from .models import (AccessRevocation, Image, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
                      new_share_id, utcnow)
 from .utils import APIError, login_required, parse_dt
 
@@ -21,6 +22,22 @@ def _valid_id(note_id):
 
 
 RANK = {"view": 1, "edit": 2, "owner": 3}
+UPLOAD_REF = re.compile(r"/uploads/([0-9a-fA-F-]{36}\.[a-z0-9]{2,5})")
+WIKI_LINK = re.compile(r"\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]*)?\]\]")
+
+
+def refresh_ocr_text(note):
+    """Recompute note.ocr_text from the OCR text of images the note embeds."""
+    if note.encrypted:
+        note.ocr_text = None
+        return
+    names = list(dict.fromkeys(UPLOAD_REF.findall(note.content or "")))
+    if not names:
+        note.ocr_text = None
+        return
+    imgs = Image.query.filter(Image.filename.in_(names), Image.ocr_status == "done").all()
+    text = "\n".join(i.ocr_text for i in imgs if i.ocr_text)
+    note.ocr_text = text or None
 COLORS_MAX = 32
 
 
@@ -78,7 +95,7 @@ def _touch(note, now):
 
 def snapshot(note, now, force=False):
     """Save the note's current title/content as a version before it changes."""
-    if not (note.title or note.content):
+    if note.encrypted or not (note.title or note.content):
         return
     latest = note.versions.first()
     if latest and latest.title == note.title and latest.content == note.content:
@@ -128,12 +145,32 @@ def _apply(note, data, now, is_new=False, owner=True):
         if c is not None and not isinstance(c, str):
             raise APIError("color must be a string or null")
         note.color = (c or "").strip()[:COLORS_MAX] or None
+    if "encrypted" in data:
+        enc = data.get("encrypted")
+        if enc is not None and not isinstance(enc, str):
+            import json as _json
+            enc = _json.dumps(enc)
+        enc = enc or None
+        if enc and len(enc) > 5_000_000:
+            raise APIError("encrypted payload is too large", 413)
+        if enc and not note.encrypted:
+            if not owner:
+                raise APIError("Only the owner can encrypt this note", 403)
+            for v in note.versions:
+                db.session.delete(v)
+            note.share_id = None
+            if not is_new:
+                revoke_all_collaborators(note, now)
+        note.encrypted = enc
     new_title = str(data.get("title") or "")[:255] if "title" in data else note.title
     new_content = str(data.get("content") or "") if "content" in data else note.content
-    if not is_new and (new_title != note.title or new_content != note.content):
+    content_changed = new_content != note.content
+    if not is_new and (new_title != note.title or content_changed):
         snapshot(note, now)
     note.title = new_title
     note.content = new_content
+    if content_changed or is_new or "encrypted" in data:
+        refresh_ocr_text(note)
     if "pinned" in data:
         note.pinned = bool(data.get("pinned"))
     if "tags" in data:
@@ -182,8 +219,9 @@ def list_notes(user):
     if request.args.get("q"):
         for term in request.args["q"].split()[:10]:
             like = "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
-            q = q.filter(db.or_(Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
-                                Note.tags_json.ilike(like, escape="\\")))
+            q = q.filter(Note.encrypted.is_(None), db.or_(
+                Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
+                Note.tags_json.ilike(like, escape="\\"), Note.ocr_text.ilike(like, escape="\\")))
     notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
     out = [n.to_dict() for n in notes]
     seen = {n["id"] for n in out}
@@ -397,6 +435,8 @@ def share_note(user, note_id):
     note = _get_owned(user, note_id)
     if note.deleted_at is not None:
         raise APIError("Cannot share a deleted note", 400)
+    if note.encrypted:
+        raise APIError("Encrypted notes cannot be shared publicly", 409)
     now = utcnow()
     if not note.share_id:
         note.share_id = new_share_id()
@@ -419,7 +459,7 @@ def unshare_note(user, note_id):
 @bp.get("/shared/<share_id>")
 def get_shared(share_id):
     note = Note.query.filter_by(share_id=share_id).first()
-    if note is None or note.deleted_at is not None or not note.user.is_active:
+    if note is None or note.deleted_at is not None or note.encrypted or not note.user.is_active:
         raise APIError("Shared note not found", 404)
     return jsonify({
         "title": note.title,
@@ -543,6 +583,8 @@ def add_collaborator(user, note_id):
     note = _get_owned(user, note_id)
     if note.deleted_at is not None:
         raise APIError("Cannot share a deleted note", 400)
+    if note.encrypted:
+        raise APIError("Encrypted notes cannot have collaborators", 409)
     data = request.get_json(silent=True) or {}
     perm = data.get("permission", "edit")
     if perm not in ("edit", "view"):
@@ -620,3 +662,129 @@ def leave_presence(user, note_id):
     NotePresence.query.filter_by(note_id=_valid_id(note_id), user_id=user.id).delete()
     db.session.commit()
     return jsonify({"ok": True})
+
+
+# ---- bulk actions ----------------------------------------------------------
+
+BULK_ACTIONS = {
+    "archive": "edit", "unarchive": "edit", "pin": "edit", "unpin": "edit", "color": "edit",
+    "add_tags": "edit", "remove_tags": "edit", "set_folder": "edit",
+    "delete": "owner", "restore": "owner", "purge": "owner",
+}
+
+
+@bp.post("/notes/bulk")
+@login_required
+def bulk(user):
+    data = request.get_json(silent=True) or {}
+    ids, action, value = data.get("ids"), data.get("action"), data.get("value")
+    if not isinstance(ids, list) or not ids:
+        raise APIError("ids must be a non-empty array")
+    if len(ids) > 500:
+        raise APIError("At most 500 notes per request")
+    if action not in BULK_ACTIONS:
+        raise APIError("Unknown action. Use one of: " + ", ".join(BULK_ACTIONS))
+    if action in ("add_tags", "remove_tags"):
+        value = clean_tags(value if isinstance(value, list) else [value] if isinstance(value, str) else None)
+    if action == "set_folder":
+        value = clean_folder(value)
+    if action == "color" and value is not None and not isinstance(value, str):
+        raise APIError("value must be a colour string or null")
+    now = utcnow()
+    updated, errors = [], []
+    for raw in ids:
+        try:
+            note = _get_note(user, raw, BULK_ACTIONS[action])
+            if note.purged:
+                raise APIError("Note was permanently deleted", 410)
+            if action in ("archive", "unarchive"):
+                note.archived = action == "archive"
+            elif action in ("pin", "unpin"):
+                note.pinned = action == "pin"
+            elif action == "color":
+                note.color = (value or "").strip()[:COLORS_MAX] or None
+            elif action == "add_tags":
+                note.tags = list(dict.fromkeys(note.tags + value))[:MAX_TAGS]
+            elif action == "remove_tags":
+                note.tags = [t for t in note.tags if t not in value]
+            elif action == "set_folder":
+                note.folder = value
+            elif action == "delete":
+                note.deleted_at = note.deleted_at or now
+            elif action == "restore":
+                note.deleted_at = None
+            elif action == "purge":
+                purge(note, now)
+            note.updated_at = now
+            _touch(note, now)
+            updated.append(note)
+        except APIError as e:
+            errors.append({"id": str(raw), "error": e.message, "status": e.status})
+    db.session.commit()
+    return jsonify({"notes": [n.to_dict() for n in updated], "errors": errors})
+
+
+# ---- links & backlinks -----------------------------------------------------
+
+def _live_accessible(user):
+    return _accessible_query(user).filter(Note.deleted_at.is_(None), Note.encrypted.is_(None))
+
+
+@bp.get("/notes/<note_id>/backlinks")
+@login_required
+def backlinks(user, note_id):
+    note = _get_note(user, note_id)
+    pats = ["%[[" + note.id + "%"]
+    if note.title and not note.encrypted:
+        pats.append("%[[" + note.title.replace("%", r"\%").replace("_", r"\_") + "%")
+    q = _live_accessible(user).filter(Note.id != note.id, db.or_(*[Note.content.ilike(p, escape="\\") for p in pats]))
+    out = []
+    targets = {note.id.lower(), (note.title or "").strip().lower()} - {""}
+    for n in q.order_by(Note.updated_at.desc()).limit(200).all():
+        links = {m.strip().lower() for m in WIKI_LINK.findall(n.content or "")}
+        if links & targets:
+            out.append({"id": n.id, "title": n.title, "updated_at": iso(n.updated_at)})
+    return jsonify({"notes": out})
+
+
+@bp.get("/notes/resolve")
+@login_required
+def resolve(user):
+    title = (request.args.get("title") or "").strip()
+    if not title:
+        raise APIError("title is required")
+    try:
+        nid = str(uuid.UUID(title))
+        n = db.session.get(Note, nid)
+        if n and n.permission_for(user) and n.deleted_at is None:
+            return jsonify(n.to_dict())
+    except ValueError:
+        pass
+    n = _live_accessible(user).filter(db.func.lower(Note.title) == title.lower()) \
+        .order_by(Note.updated_at.desc()).first()
+    if n is None:
+        raise APIError("No note with that title", 404)
+    return jsonify(n.to_dict())
+
+
+# ---- calendar --------------------------------------------------------------
+
+@bp.get("/calendar")
+@login_required
+def calendar(user):
+    now = utcnow()
+    start = parse_dt(request.args.get("from"), "from") or (now - timedelta(days=31))
+    end = parse_dt(request.args.get("to"), "to") or (now + timedelta(days=31))
+    if end < start:
+        raise APIError("'to' must be after 'from'")
+    if end - start > timedelta(days=400):
+        raise APIError("Range is limited to 400 days")
+    base = _accessible_query(user).filter(Note.deleted_at.is_(None))
+    reminders = base.filter(Note.reminder_at >= start, Note.reminder_at <= end).order_by(Note.reminder_at).all()
+    notes = base.filter(db.or_(Note.created_at.between(start, end), Note.updated_at.between(start, end))) \
+        .order_by(Note.updated_at.desc()).limit(1000).all()
+    return jsonify({
+        "from": iso(start), "to": iso(end),
+        "reminders": [n.to_dict() for n in reminders],
+        "notes": [n.to_dict() for n in notes],
+    })

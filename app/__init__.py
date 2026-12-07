@@ -38,7 +38,7 @@ def create_app(config_overrides=None):
         max_age=86400,
     )
 
-    from . import admin, auth, notes, push, transfer, uploads
+    from . import admin, auth, backups, marketplace, notes, push, transfer, uploads
     from .cli import register_cli
 
     app.register_blueprint(auth.bp)
@@ -47,6 +47,8 @@ def create_app(config_overrides=None):
     app.register_blueprint(admin.bp)
     app.register_blueprint(push.bp)
     app.register_blueprint(transfer.bp)
+    app.register_blueprint(marketplace.bp)
+    app.register_blueprint(backups.bp)
     register_cli(app)
 
     @app.get("/api/health")

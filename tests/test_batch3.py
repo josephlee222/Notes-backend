@@ -1,0 +1,183 @@
+import io
+import os
+import tarfile
+import uuid
+from datetime import timedelta
+from unittest import mock
+
+from PIL import Image
+
+from app.backups import maybe_run_backups
+from app.extensions import db
+from app.models import BackupRun, utcnow
+from app.ocr import process_pending_ocr
+
+
+def _reg(client, name):
+    r = client.post("/api/auth/register", json={"username": name, "password": "secret1"})
+    return {"Authorization": f"Bearer {r.get_json()['token']}"}
+
+
+def _note(client, h, **kw):
+    r = client.put(f"/api/notes/{uuid.uuid4()}", headers=h, json=kw)
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()
+
+
+def test_bulk(client, user_h):
+    a, b = _note(client, user_h, title="a"), _note(client, user_h, title="b")
+    bob_h = _reg(client, "bob")
+    other = _note(client, bob_h, title="bob's")
+    ids = [a["id"], b["id"], other["id"]]
+    r = client.post("/api/notes/bulk", headers=user_h, json={"ids": ids, "action": "add_tags", "value": ["x", "y"]}).get_json()
+    assert len(r["notes"]) == 2 and r["errors"][0]["id"] == other["id"]
+    assert all(n["tags"] == ["x", "y"] for n in r["notes"])
+    for action, value, check in [("archive", None, lambda n: n["archived"]), ("pin", None, lambda n: n["pinned"]),
+                                 ("color", "red", lambda n: n["color"] == "red"),
+                                 ("remove_tags", ["x"], lambda n: n["tags"] == ["y"]),
+                                 ("set_folder", "F", lambda n: n["folder"] == "F"),
+                                 ("delete", None, lambda n: n["deleted"]), ("restore", None, lambda n: not n["deleted"]),
+                                 ("purge", None, lambda n: n["purged"])]:
+        r = client.post("/api/notes/bulk", headers=user_h, json={"ids": ids[:2], "action": action, "value": value})
+        assert r.status_code == 200 and all(check(n) for n in r.get_json()["notes"]), action
+    assert client.post("/api/notes/bulk", headers=user_h, json={"ids": ids, "action": "nope"}).status_code == 400
+
+
+def test_links(client, user_h):
+    target = _note(client, user_h, title="Project Plan", content="the plan")
+    _note(client, user_h, title="Ref by title", content="see [[project plan]] and [[Other]]")
+    _note(client, user_h, title="Ref by id", content=f"see [[{target['id']}|alias]]")
+    _note(client, user_h, title="No ref", content="project plan without brackets")
+    bl = client.get(f"/api/notes/{target['id']}/backlinks", headers=user_h).get_json()["notes"]
+    assert {n["title"] for n in bl} == {"Ref by title", "Ref by id"}
+    assert client.get("/api/notes/resolve?title=PROJECT%20PLAN", headers=user_h).get_json()["id"] == target["id"]
+    assert client.get("/api/notes/resolve?title=missing", headers=user_h).status_code == 404
+
+
+def test_encryption(app, client, user_h):
+    app.config["VERSION_INTERVAL_SECONDS"] = 0
+    n = _note(client, user_h, title="secret", content="plain")
+    client.put(f"/api/notes/{n['id']}", headers=user_h, json={"content": "plain 2"})
+    client.post(f"/api/notes/{n['id']}/share", headers=user_h)
+    bob_h = _reg(client, "bob")
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob"})
+    assert len(client.get(f"/api/notes/{n['id']}/versions", headers=user_h).get_json()["versions"]) == 1
+
+    r = client.put(f"/api/notes/{n['id']}", headers=user_h, json={"title": "", "content": "", "encrypted": '{"ct":"abc"}'})
+    e = r.get_json()
+    assert e["encrypted"] == '{"ct":"abc"}' and e["share_id"] is None and e["collaborator_count"] == 0
+    assert client.get(f"/api/notes/{n['id']}/versions", headers=user_h).get_json()["versions"] == []
+    client.put(f"/api/notes/{n['id']}", headers=user_h, json={"encrypted": '{"ct":"def"}'})
+    assert client.get(f"/api/notes/{n['id']}/versions", headers=user_h).get_json()["versions"] == []
+    assert client.post(f"/api/notes/{n['id']}/share", headers=user_h).status_code == 409
+    assert client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob"}).status_code == 409
+    assert client.get(f"/api/notes/{n['id']}", headers=bob_h).status_code == 404
+    assert client.get("/api/notes?q=abc", headers=user_h).get_json()["notes"] == []
+    d = client.put(f"/api/notes/{n['id']}", headers=user_h, json={"encrypted": None, "content": "back"}).get_json()
+    assert d["encrypted"] is None and d["content"] == "back"
+
+
+def _png():
+    buf = io.BytesIO()
+    Image.new("RGB", (30, 30), "white").save(buf, "PNG")
+    buf.seek(0)
+    return buf
+
+
+def test_ocr(app, client, user_h):
+    up = client.post("/api/uploads", headers=user_h, data={"file": (_png(), "receipt.png")},
+                     content_type="multipart/form-data").get_json()
+    assert up["ocr_status"] == "pending"
+    n = _note(client, user_h, title="Receipt", content=f"![r]({up['url']})")
+    since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+    with app.app_context(), mock.patch("pytesseract.image_to_string", return_value="TOTAL  $42.00\nCoffee Shop"):
+        assert process_pending_ocr() == 1
+    got = client.get(f"/api/uploads/{up['id']}", headers=user_h).get_json()
+    assert got["ocr_status"] == "done" and got["ocr_text"] == "TOTAL $42.00 Coffee Shop"
+    changed = client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]
+    assert changed[0]["id"] == n["id"] and "Coffee" in changed[0]["ocr_text"]
+    assert [x["id"] for x in client.get("/api/notes?q=coffee", headers=user_h).get_json()["notes"]] == [n["id"]]
+    # audio is skipped
+    a = client.post("/api/uploads", headers=user_h, data={"file": (io.BytesIO(b"OggS" + b"\0" * 40), "v.ogg")},
+                    content_type="multipart/form-data").get_json()
+    assert a["ocr_status"] == "skipped"
+
+
+def test_calendar(client, user_h):
+    soon = (utcnow() + timedelta(days=3)).isoformat() + "Z"
+    far = (utcnow() + timedelta(days=90)).isoformat() + "Z"
+    _note(client, user_h, title="soon", reminder_at=soon)
+    _note(client, user_h, title="far", reminder_at=far)
+    r = client.get("/api/calendar", headers=user_h).get_json()
+    assert [n["title"] for n in r["reminders"]] == ["soon"] and len(r["notes"]) == 2
+    start = (utcnow() + timedelta(days=80)).isoformat() + "Z"
+    end = (utcnow() + timedelta(days=100)).isoformat() + "Z"
+    r = client.get(f"/api/calendar?from={start}&to={end}", headers=user_h).get_json()
+    assert [n["title"] for n in r["reminders"]] == ["far"] and r["notes"] == []
+
+
+def test_marketplace(client, user_h, admin_h):
+    bob_h = _reg(client, "bob")
+    r = client.post("/api/marketplace", headers=user_h, json={
+        "title": "Weekly plan", "description": "Plan your week", "content": "## Mon\n- [ ] ", "tags": ["plan"],
+        "color": "amber", "category": "planning"})
+    assert r.status_code == 201
+    t = r.get_json()
+    assert t["mine"] and t["author_name"] == "alice" and t["installs"] == 0
+    tn = _note(client, user_h, title="Study notes", content="# Topic", is_template=True)
+    r = client.post("/api/marketplace", headers=user_h, json={"note_id": tn["id"], "category": "study"})
+    assert r.status_code == 201 and r.get_json()["content"] == "# Topic"
+    assert client.post("/api/marketplace", headers=user_h, json={"title": "x", "content": "y", "category": "bad"}).status_code == 400
+    assert client.post("/api/marketplace", headers=bob_h, json={"note_id": tn["id"]}).status_code == 404
+
+    b = client.get("/api/marketplace?sort=new", headers=bob_h).get_json()
+    assert b["total"] == 2 and not b["templates"][0]["mine"]
+    assert {c["name"]: c["count"] for c in b["categories"]}["planning"] == 1
+    assert client.get("/api/marketplace?q=week", headers=bob_h).get_json()["total"] == 1
+    assert client.get("/api/marketplace?category=study", headers=bob_h).get_json()["total"] == 1
+    assert client.post(f"/api/marketplace/{t['id']}/install", headers=bob_h).get_json()["installs"] == 1
+    assert client.get("/api/marketplace", headers=bob_h).get_json()["templates"][0]["id"] == t["id"]  # popular first
+
+    assert client.put(f"/api/marketplace/{t['id']}", headers=bob_h, json={"title": "hack"}).status_code == 403
+    assert client.put(f"/api/marketplace/{t['id']}", headers=user_h, json={"title": "Week plan"}).get_json()["title"] == "Week plan"
+    assert client.delete(f"/api/marketplace/{t['id']}", headers=bob_h).status_code == 403
+
+    client.post(f"/api/marketplace/{t['id']}/report", headers=bob_h, json={"reason": "spam"})
+    adm = client.get("/api/admin/marketplace?reported=true", headers=admin_h).get_json()["templates"]
+    assert len(adm) == 1 and adm[0]["report_count"] == 1
+    client.patch(f"/api/admin/marketplace/{t['id']}", headers=admin_h, json={"hidden": True})
+    assert client.get("/api/marketplace", headers=bob_h).get_json()["total"] == 1
+    assert client.get(f"/api/marketplace/{t['id']}", headers=bob_h).status_code == 404
+    assert client.get("/api/marketplace/mine", headers=user_h).get_json()["templates"][0]["hidden"] in (True, False)
+    assert client.get("/api/admin/marketplace", headers=user_h).status_code == 403
+    assert client.delete(f"/api/marketplace/{t['id']}", headers=admin_h).status_code == 200
+    assert client.get("/api/admin/stats", headers=admin_h).get_json()["listings_total"] == 1
+
+
+def test_backups(app, client, admin_h, user_h, tmp_path):
+    app.config.update(BACKUP_DIR=str(tmp_path / "backups"), BACKUP_KEEP=2)
+    _note(client, user_h, title="keep me")
+    client.post("/api/uploads", headers=user_h, data={"file": (_png(), "p.png")}, content_type="multipart/form-data")
+    s = client.get("/api/admin/backups", headers=admin_h).get_json()
+    assert s["destination"] == "local" and s["last"] is None and s["enabled"]
+    assert client.get("/api/admin/backups", headers=user_h).status_code == 403
+    assert client.post("/api/admin/backups/run", headers=admin_h).status_code == 202
+    assert client.post("/api/admin/backups/run", headers=admin_h).status_code == 409
+    with app.app_context():
+        maybe_run_backups(now=utcnow().replace(hour=(app.config["BACKUP_HOUR_UTC"] + 1) % 24))
+    s = client.get("/api/admin/backups", headers=admin_h).get_json()
+    assert s["last"]["status"] == "success" and s["last"]["size"] > 0
+    files = os.listdir(tmp_path / "backups")
+    with tarfile.open(tmp_path / "backups" / files[0]) as tar:
+        names = tar.getnames()
+    assert "notes.db" in names and any(n.startswith("uploads/") for n in names)
+    # nightly schedule runs once in its hour, and pruning keeps BACKUP_KEEP archives
+    with app.app_context():
+        at = utcnow().replace(hour=app.config["BACKUP_HOUR_UTC"])
+        assert maybe_run_backups(now=at) == 1
+        assert maybe_run_backups(now=at) == 0
+        db.session.add(BackupRun(status="queued", trigger="manual"))
+        db.session.commit()
+        import time; time.sleep(1.1)
+        maybe_run_backups(now=at)
+    assert len(os.listdir(tmp_path / "backups")) == 2

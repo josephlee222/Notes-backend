@@ -36,7 +36,17 @@ pip install pytest && pytest -q
 | `VAPID_SUBJECT` | `https://notes.cat2.link` | `mailto:` or https contact for push services. |
 | `REMINDER_POLL_SECONDS` | `30` | How often the worker checks for due reminders. |
 
-The container also runs `flask worker` in the background, which sends due reminders and purges old trash.
+| `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). |
+| `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB and uploads. |
+| `BACKUP_DIR` | `$DATA_DIR/backups` | Where archives are written (`/backups` volume in production). |
+| `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep. |
+| `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
+
+The container also runs `flask worker` in the background, which sends due reminders, purges old trash,
+runs OCR on new images, and runs backups.
+
+To restore a backup: stop the app, extract the archive, copy `notes.db` and `uploads/` into the `/data` volume,
+and start the app again.
 
 Admin from the CLI: `flask create-admin <username>` (prompts for a password).
 
@@ -69,6 +79,7 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
   "share_id": null, "purged": false,
   "archived": false, "color": "amber", "is_template": false, "locked": false,
   "owner_id": 1, "owner_name": "alice", "permission": "owner", "collaborator_count": 0,
+  "encrypted": null, "ocr_text": null,
   "created_at": "...", "updated_at": "...", "deleted": false, "deleted_at": null }
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
 // /api/auth/me and login/register also return "lock" (opaque client JSON, set via PUT /api/auth/me {lock})
@@ -123,6 +134,57 @@ Notes also accept `tags` (string array), `folder` (string or null) and `reminder
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
 Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
 `?q=words` (case-insensitive, every word must match title, content or tags). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+
+### Bulk actions, links, calendar, encryption
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/api/notes/bulk` | `{ids, action, value?}` | `{notes: [updated], errors: [{id, error, status}]}` |
+| GET | `/api/notes/<id>/backlinks` | | `{notes: [{id, title, updated_at}]}` |
+| GET | `/api/notes/resolve?title=X` | | note (by case-insensitive title or id), 404 if none |
+| GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/updated in range]}` (default ±31 days) |
+
+Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags` / `remove_tags` (value: string[]),
+`set_folder` (value), `delete`, `restore`, `purge` (the last three need ownership). Up to 500 ids.
+
+Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
+
+Encrypted notes: set `encrypted` to an opaque ciphertext string (with empty `title`/`content`). While it is set,
+no versions are kept (existing ones are deleted when a note becomes encrypted), the public link and collaborators
+are removed, `share` and adding collaborators return 409, and the note is excluded from search and backlinks.
+Send `encrypted: null` to decrypt.
+
+OCR: image uploads get `ocr_status` (`pending` → `done` / `failed`; `skipped` for audio) and `ocr_text`, and each
+note's `ocr_text` holds the text of the images it embeds. `?q=` search includes it. When OCR finishes, affected notes
+show up in the next `?since`.
+
+### Template marketplace
+
+Template = `{id, title, description, content, tags, color, category, author_id, author_name, installs, created_at, updated_at, mine, hidden}`.
+Categories: `work`, `personal`, `study`, `planning`, `other`.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/marketplace?q=&category=&sort=popular\|new&page=&per_page=` | | `{templates, total, page, per_page, categories: [{name, count}]}` |
+| GET | `/api/marketplace/mine` | | `{templates}` (includes hidden ones) |
+| GET | `/api/marketplace/<id>` | | template |
+| POST | `/api/marketplace` | `{title, description, content, tags, color, category}` or `{note_id, ...overrides}` | 201 template |
+| PUT | `/api/marketplace/<id>` | any of the above, or `{resync: true}` to copy the source note again | template (author only) |
+| DELETE | `/api/marketplace/<id>` | | `{ok}` (author or admin) |
+| POST | `/api/marketplace/<id>/install` | | template, `installs` incremented (the client creates the note) |
+| POST | `/api/marketplace/<id>/report` | `{reason}` | 201 `{ok}` |
+| GET | `/api/admin/marketplace?q=&reported=true` | | `{templates}` with `report_count`, `reports` (admin) |
+| PATCH | `/api/admin/marketplace/<id>` | `{hidden?, clear_reports?, category?}` | template (admin) |
+| DELETE | `/api/admin/marketplace/<id>` | | `{ok}` (admin) |
+
+Hidden templates disappear from browsing for everyone but their author and admins.
+
+### Backups (admin)
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/api/admin/backups` | `{enabled, destination, off_server, schedule, hour_utc, keep, last: {at, status, size, error, ...}, last_success_at, pending, history}` |
+| POST | `/api/admin/backups/run` | 202 queued run (the worker starts it within ~30 s); 409 if one is already queued/running |
 
 ### Collaboration
 

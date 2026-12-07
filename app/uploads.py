@@ -56,6 +56,8 @@ def _image_dict(img):
         "mime_type": img.mime_type,
         "size": img.size,
         "created_at": iso(img.created_at),
+        "ocr_status": img.ocr_status,
+        "ocr_text": img.ocr_text,
     }
 
 
@@ -99,6 +101,7 @@ def upload(user):
         original_name=os.path.basename(file.filename)[:255],
         mime_type=mime,
         size=os.path.getsize(path),
+        ocr_status="pending" if (mime.startswith("image/") and current_app.config["OCR_ENABLED"]) else "skipped",
     )
     db.session.add(img)
     db.session.commit()
@@ -110,6 +113,15 @@ def upload(user):
 def list_uploads(user):
     imgs = user.images.order_by(Image.created_at.desc()).all()
     return jsonify({"images": [_image_dict(i) for i in imgs]})
+
+
+@bp.get("/api/uploads/<image_id>")
+@login_required
+def get_upload(user, image_id):
+    img = db.session.get(Image, image_id)
+    if img is None or img.user_id != user.id:
+        raise APIError("Image not found", 404)
+    return jsonify(_image_dict(img))
 
 
 @bp.delete("/api/uploads/<image_id>")

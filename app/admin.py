@@ -3,7 +3,7 @@ from flask import Blueprint, jsonify, request
 from .extensions import db
 from datetime import timedelta
 
-from .models import Image, Note, User, iso, utcnow
+from .models import Image, Note, TemplateListing, User, iso, utcnow
 from .utils import (APIError, admin_required, default_quota, delete_user_files, parse_quota,
                     validate_password, validate_username)
 
@@ -144,6 +144,8 @@ def stats(admin):
         "notes_in_trash": Note.query.filter(Note.deleted_at.isnot(None), Note.purged.is_(False)).count(),
         "notes_shared": Note.query.filter(Note.share_id.isnot(None)).count(),
         "uploads_total": Image.query.count(),
+        "listings_total": TemplateListing.query.count(),
+        "templates_published": TemplateListing.query.filter(TemplateListing.hidden.is_(False)).count(),
         "storage_used_total": db.session.query(db.func.coalesce(db.func.sum(Image.size), 0)).scalar(),
         "signups_by_day": _by_day(signups, 30, now),
         "notes_by_day": _by_day(created, 30, now),

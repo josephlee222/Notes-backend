@@ -117,7 +117,9 @@ def send_due_reminders(now=None):
 
 def run_worker():
     """Background loop: send due reminders and purge expired trash."""
+    from .backups import maybe_run_backups
     from .notes import purge_expired_trash
+    from .ocr import process_pending_ocr
 
     interval = current_app.config["REMINDER_POLL_SECONDS"]
     last_purge = 0
@@ -130,6 +132,9 @@ def run_worker():
             if time.time() - last_purge > 3600:
                 purge_expired_trash()
                 last_purge = time.time()
+            if current_app.config["OCR_ENABLED"]:
+                process_pending_ocr()
+            maybe_run_backups()
         except Exception:  # noqa: BLE001
             log.exception("Worker iteration failed")
             db.session.rollback()

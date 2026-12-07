@@ -43,5 +43,18 @@ class Config:
     VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "https://notes.cat2.link")
     REMINDER_POLL_SECONDS = int(os.environ.get("REMINDER_POLL_SECONDS", "30"))
 
+    OCR_ENABLED = _bool("OCR_ENABLED", True)
+    OCR_LANG = os.environ.get("OCR_LANG", "eng")
+    BACKUP_ENABLED = _bool("BACKUP_ENABLED", True)
+    BACKUP_DIR = os.environ.get("BACKUP_DIR", os.path.join(DATA_DIR, "backups"))
+    BACKUP_HOUR_UTC = int(os.environ.get("BACKUP_HOUR_UTC", "18"))
+    BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "14"))
+    BACKUP_S3_BUCKET = os.environ.get("BACKUP_S3_BUCKET", "")
+    BACKUP_S3_ENDPOINT = os.environ.get("BACKUP_S3_ENDPOINT", "")
+    BACKUP_S3_REGION = os.environ.get("BACKUP_S3_REGION", "auto")
+    BACKUP_S3_ACCESS_KEY = os.environ.get("BACKUP_S3_ACCESS_KEY", "")
+    BACKUP_S3_SECRET_KEY = os.environ.get("BACKUP_S3_SECRET_KEY", "")
+    BACKUP_S3_PREFIX = os.environ.get("BACKUP_S3_PREFIX", "notes-api/")
+
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")
