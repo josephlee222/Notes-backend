@@ -1,0 +1,83 @@
+import os
+
+from flask import Flask, jsonify
+from flask_jwt_extended.exceptions import JWTExtendedException
+from jwt.exceptions import PyJWTError
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from .config import Config
+from .extensions import cors, db, jwt, migrate
+from .models import iso, utcnow
+from .utils import APIError
+
+MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "migrations")
+
+
+def create_app(config_overrides=None):
+    app = Flask(__name__)
+    app.config.from_object(Config)
+    if config_overrides:
+        app.config.update(config_overrides)
+
+    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+    uri = app.config["SQLALCHEMY_DATABASE_URI"]
+    if uri.startswith("sqlite:///") and not uri.startswith("sqlite:///:memory:"):
+        os.makedirs(os.path.dirname(uri[len("sqlite:///"):]) or ".", exist_ok=True)
+
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+    db.init_app(app)
+    migrate.init_app(app, db, directory=MIGRATIONS_DIR, render_as_batch=True)
+    jwt.init_app(app)
+    cors.init_app(
+        app,
+        resources={r"/api/*": {"origins": app.config["CORS_ORIGINS"]}, r"/uploads/*": {"origins": "*"}},
+        allow_headers=["Authorization", "Content-Type"],
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        max_age=86400,
+    )
+
+    from . import admin, auth, notes, uploads
+    from .cli import register_cli
+
+    app.register_blueprint(auth.bp)
+    app.register_blueprint(notes.bp)
+    app.register_blueprint(uploads.bp)
+    app.register_blueprint(admin.bp)
+    register_cli(app)
+
+    @app.get("/api/health")
+    def health():
+        db.session.execute(db.text("SELECT 1"))
+        return jsonify({"status": "ok", "time": iso(utcnow())})
+
+    @app.get("/api/config")
+    def public_config():
+        return jsonify({"allow_registration": app.config["ALLOW_REGISTRATION"]})
+
+    @app.get("/")
+    def index():
+        return jsonify({"name": "notes-api", "docs": "See README.md", "health": "/api/health"})
+
+    @app.errorhandler(APIError)
+    def handle_api_error(e):
+        return jsonify({"error": e.message}), e.status
+
+    @app.errorhandler(HTTPException)
+    def handle_http(e):
+        return jsonify({"error": e.description or e.name}), e.code
+
+    def _auth_error(msg):
+        return jsonify({"error": msg}), 401
+
+    jwt.unauthorized_loader(lambda reason: _auth_error("Missing or invalid Authorization header"))
+    jwt.invalid_token_loader(lambda reason: _auth_error("Invalid token"))
+    jwt.expired_token_loader(lambda header, payload: _auth_error("Token expired"))
+
+    @app.errorhandler(JWTExtendedException)
+    @app.errorhandler(PyJWTError)
+    def handle_jwt(e):
+        return _auth_error("Invalid token")
+
+    return app

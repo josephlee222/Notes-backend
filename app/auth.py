@@ -1,0 +1,62 @@
+from flask import Blueprint, current_app, jsonify, request
+from flask_jwt_extended import create_access_token
+
+from .extensions import db
+from .models import User
+from .utils import APIError, login_required, validate_password, validate_username
+
+bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+
+
+def _token_response(user, status=200):
+    token = create_access_token(identity=str(user.id))
+    return jsonify({"token": token, "user": user.to_dict()}), status
+
+
+@bp.post("/register")
+def register():
+    if not current_app.config["ALLOW_REGISTRATION"]:
+        raise APIError("Registration is disabled", 403)
+    data = request.get_json(silent=True) or {}
+    username = validate_username(data.get("username"))
+    password = validate_password(data.get("password"))
+    if User.query.filter(db.func.lower(User.username) == username.lower()).first():
+        raise APIError("Username already taken", 409)
+    user = User(username=username, display_name=(data.get("display_name") or None))
+    user.set_password(password)
+    db.session.add(user)
+    db.session.commit()
+    return _token_response(user, 201)
+
+
+@bp.post("/login")
+def login():
+    data = request.get_json(silent=True) or {}
+    username = (data.get("username") or "").strip()
+    password = data.get("password") or ""
+    user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+    if not user or not user.check_password(password):
+        raise APIError("Invalid username or password", 401)
+    if not user.is_active:
+        raise APIError("Account disabled", 403)
+    return _token_response(user)
+
+
+@bp.get("/me")
+@login_required
+def me(user):
+    return jsonify(user.to_dict())
+
+
+@bp.put("/me")
+@login_required
+def update_me(user):
+    data = request.get_json(silent=True) or {}
+    if "display_name" in data:
+        user.display_name = (data.get("display_name") or "").strip() or None
+    if data.get("new_password"):
+        if not user.check_password(data.get("current_password") or ""):
+            raise APIError("Current password is incorrect", 403)
+        user.set_password(validate_password(data["new_password"]))
+    db.session.commit()
+    return jsonify(user.to_dict())

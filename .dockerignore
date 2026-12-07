@@ -1,0 +1,9 @@
+.git
+__pycache__
+*.pyc
+data
+uploads
+.venv
+venv
+.pytest_cache
+tests
