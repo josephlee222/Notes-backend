@@ -109,6 +109,51 @@ def _by_day(rows, days, now):
              "count": counts.get((start + timedelta(days=i)).isoformat(), 0)} for i in range(days)]
 
 
+def _activity(limit, offset):
+    """Merged, newest-first feed of signups, note creations/deletions and uploads."""
+    n = limit + offset
+    events = []
+    for u in User.query.order_by(User.created_at.desc()).limit(n):
+        events.append({"type": "signup", "username": u.username, "at": u.created_at, "detail": "Account created"})
+    for note in Note.query.filter(Note.purged.is_(False)).order_by(Note.created_at.desc()).limit(n):
+        events.append({"type": "note_created", "username": note.user.username, "at": note.created_at,
+                       "detail": "Encrypted note" if note.encrypted else (note.title or "Untitled")})
+    for note in Note.query.filter(Note.deleted_at.isnot(None)).order_by(Note.deleted_at.desc()).limit(n):
+        events.append({"type": "note_deleted", "username": note.user.username, "at": note.deleted_at,
+                       "detail": "Encrypted note" if note.encrypted else (note.title or "Untitled")})
+    for i in Image.query.order_by(Image.created_at.desc()).limit(n):
+        events.append({"type": "upload", "username": i.user.username, "at": i.created_at,
+                       "detail": i.original_name or i.filename})
+    for t in TemplateListing.query.order_by(TemplateListing.created_at.desc()).limit(n):
+        events.append({"type": "template_published", "username": t.author.username, "at": t.created_at,
+                       "detail": t.title})
+    events.sort(key=lambda e: e["at"], reverse=True)
+    page = events[offset:offset + limit]
+    for e in page:
+        e["at"] = iso(e["at"])
+    return page
+
+
+def _activity_total():
+    return (User.query.count() + Note.query.filter(Note.purged.is_(False)).count()
+            + Note.query.filter(Note.deleted_at.isnot(None)).count() + Image.query.count()
+            + TemplateListing.query.count())
+
+
+@bp.get("/activity")
+@admin_required
+def activity(admin):
+    try:
+        limit = min(100, max(1, int(request.args.get("limit", 20))))
+        offset = max(0, int(request.args.get("offset", 0)))
+    except ValueError:
+        raise APIError("limit and offset must be integers")
+    total = _activity_total()
+    items = _activity(limit, offset)
+    return jsonify({"activity": items, "total": total, "limit": limit, "offset": offset,
+                    "has_more": offset + len(items) < total})
+
+
 @bp.get("/stats")
 @admin_required
 def stats(admin):
@@ -118,22 +163,7 @@ def stats(admin):
     signups = db.session.query(User.created_at).filter(User.created_at >= since30).all()
     created = db.session.query(Note.created_at).filter(Note.created_at >= since30, Note.purged.is_(False)).all()
 
-    events = []
-    for u in User.query.order_by(User.created_at.desc()).limit(20):
-        events.append({"type": "signup", "username": u.username, "at": u.created_at, "detail": "Account created"})
-    for n in Note.query.filter(Note.purged.is_(False)).order_by(Note.created_at.desc()).limit(20):
-        events.append({"type": "note_created", "username": n.user.username, "at": n.created_at,
-                       "detail": n.title or "Untitled"})
-    for n in Note.query.filter(Note.deleted_at.isnot(None)).order_by(Note.deleted_at.desc()).limit(20):
-        events.append({"type": "note_deleted", "username": n.user.username, "at": n.deleted_at,
-                       "detail": n.title or "Untitled"})
-    for i in Image.query.order_by(Image.created_at.desc()).limit(20):
-        events.append({"type": "upload", "username": i.user.username, "at": i.created_at,
-                       "detail": i.original_name or i.filename})
-    events.sort(key=lambda e: e["at"], reverse=True)
-    for e in events:
-        e["at"] = iso(e["at"])
-
+    events = _activity(20, 0)
     return jsonify({
         "users_total": User.query.count(),
         "users_admin": User.query.filter(User.is_admin.is_(True)).count(),
@@ -149,5 +179,5 @@ def stats(admin):
         "storage_used_total": db.session.query(db.func.coalesce(db.func.sum(Image.size), 0)).scalar(),
         "signups_by_day": _by_day(signups, 30, now),
         "notes_by_day": _by_day(created, 30, now),
-        "recent_activity": events[:20],
+        "recent_activity": events,
     })

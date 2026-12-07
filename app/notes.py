@@ -76,9 +76,15 @@ def clean_tags(value):
         if not isinstance(t, str):
             raise APIError("tags must be an array of strings")
         t = t.strip()[:64]
-        if t and t not in out:
+        if t and t.lower() not in {o.lower() for o in out}:
             out.append(t)
     return out[:MAX_TAGS]
+
+
+def fold_folder(tags, folder):
+    """Folders were merged into labels: add the folder name as a tag (case-insensitive dedupe)."""
+    folder = clean_folder(folder)
+    return clean_tags(list(tags) + [folder]) if folder else clean_tags(list(tags))
 
 
 def clean_folder(value):
@@ -175,8 +181,14 @@ def _apply(note, data, now, is_new=False, owner=True):
         note.pinned = bool(data.get("pinned"))
     if "tags" in data:
         note.tags = clean_tags(data.get("tags"))
-    if "folder" in data:
-        note.folder = clean_folder(data.get("folder"))
+    if "folder" in data or note.folder:
+        # Folders are now labels. Old clients may still send one: keep it as a tag.
+        incoming = clean_folder(data.get("folder")) if "folder" in data else None
+        tags = note.tags
+        for f in (note.folder, incoming):
+            tags = fold_folder(tags, f)
+        note.tags = tags
+        note.folder = None
     if "reminder_at" in data:
         new_rem = parse_dt(data.get("reminder_at"), "reminder_at")
         if new_rem != note.reminder_at:
@@ -212,7 +224,7 @@ def list_notes(user):
     if request.args.get("tag"):
         q = q.filter(Note.tags_json.like(f'%{_json_str(request.args["tag"])}%'))
     if request.args.get("folder"):
-        q = q.filter(Note.folder == request.args["folder"])
+        q = q.filter(Note.tags_json.like(f'%{_json_str(request.args["folder"])}%'))
     for flag in ("archived", "is_template"):
         if flag in request.args:
             q = q.filter(getattr(Note, flag).is_(request.args[flag].lower() in ("1", "true")))
@@ -485,8 +497,6 @@ def list_tags(user):
     for n in _live_notes(user):
         for t in n.tags:
             tags[t] = tags.get(t, 0) + 1
-        if n.folder:
-            folders[n.folder] = folders.get(n.folder, 0) + 1
     return jsonify({
         "tags": [{"name": k, "count": v} for k, v in sorted(tags.items(), key=lambda x: x[0].lower())],
         "folders": [{"name": k, "count": v} for k, v in sorted(folders.items(), key=lambda x: x[0].lower())],
@@ -498,18 +508,29 @@ def _all_user_notes(user):
 
 
 @bp.post("/tags/rename")
+@bp.post("/folders/rename")
 @login_required
 def rename_tag(user):
+    """Rename a label (case-insensitive). Nested labels ("old/child") are renamed too."""
     data = request.get_json(silent=True) or {}
     old = (data.get("from") or "").strip()
     new = clean_tags([data.get("to") or ""])
     if not old or not new:
         raise APIError("Both 'from' and 'to' are required")
+    new = new[0]
+    lo = old.lower()
     now, n_changed = utcnow(), 0
     for n in _all_user_notes(user):
-        if old in n.tags:
-            tags = [new[0] if t == old else t for t in n.tags]
-            n.tags = list(dict.fromkeys(tags))
+        tags = []
+        for t in n.tags:
+            if t.lower() == lo:
+                t = new
+            elif t.lower().startswith(lo + "/"):
+                t = (new + t[len(old):])[:64]
+            tags.append(t)
+        tags = clean_tags(tags)
+        if tags != n.tags:
+            n.tags = tags
             n.updated_at = now
             _touch(n, now)
             n_changed += 1
@@ -518,45 +539,17 @@ def rename_tag(user):
 
 
 @bp.delete("/tags/<path:name>")
-@login_required
-def delete_tag(user, name):
-    now, n_changed = utcnow(), 0
-    for n in _all_user_notes(user):
-        if name in n.tags:
-            n.tags = [t for t in n.tags if t != name]
-            n.updated_at = now
-            _touch(n, now)
-            n_changed += 1
-    db.session.commit()
-    return jsonify({"updated": n_changed})
-
-
-@bp.post("/folders/rename")
-@login_required
-def rename_folder(user):
-    data = request.get_json(silent=True) or {}
-    old = (data.get("from") or "").strip()
-    new = clean_folder(data.get("to"))
-    if not old or not new:
-        raise APIError("Both 'from' and 'to' are required")
-    now, n_changed = utcnow(), 0
-    for n in _all_user_notes(user):
-        if n.folder == old:
-            n.folder = new
-            n.updated_at = now
-            _touch(n, now)
-            n_changed += 1
-    db.session.commit()
-    return jsonify({"updated": n_changed})
-
-
 @bp.delete("/folders/<path:name>")
 @login_required
-def delete_folder(user, name):
+def delete_tag(user, name):
+    """Remove a label from all notes (case-insensitive). ?recursive=true also removes "name/..." labels."""
+    lo = name.strip().lower()
+    recursive = request.args.get("recursive", "").lower() in ("1", "true")
     now, n_changed = utcnow(), 0
     for n in _all_user_notes(user):
-        if n.folder == name:
-            n.folder = None
+        tags = [t for t in n.tags if t.lower() != lo and not (recursive and t.lower().startswith(lo + "/"))]
+        if tags != n.tags:
+            n.tags = tags
             n.updated_at = now
             _touch(n, now)
             n_changed += 1
@@ -704,11 +697,13 @@ def bulk(user):
             elif action == "color":
                 note.color = (value or "").strip()[:COLORS_MAX] or None
             elif action == "add_tags":
-                note.tags = list(dict.fromkeys(note.tags + value))[:MAX_TAGS]
+                note.tags = clean_tags(note.tags + value)
             elif action == "remove_tags":
-                note.tags = [t for t in note.tags if t not in value]
+                drop = {v.lower() for v in value}
+                note.tags = [t for t in note.tags if t.lower() not in drop]
             elif action == "set_folder":
-                note.folder = value
+                note.tags = fold_folder(note.tags, value)
+                note.folder = None
             elif action == "delete":
                 note.deleted_at = note.deleted_at or now
             elif action == "restore":

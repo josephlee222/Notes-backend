@@ -130,7 +130,10 @@ Sync model:
   response and pass it as the next `since`.
 - Deletes are soft (tombstones) so other devices learn about them. `PUT` with `deleted: false` restores.
 
-Notes also accept `tags` (string array), `folder` (string or null) and `reminder_at` (ISO or null).
+Notes also accept `tags` (string array) and `reminder_at` (ISO or null). Labels can nest with `/`
+(e.g. `Work/Projects`) and are deduplicated case-insensitively (first spelling wins).
+**Folders were merged into labels:** `folder` is always `null` now. If an old client sends a folder it is added
+to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
 Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
 `?q=words` (case-insensitive, every word must match title, content or tags). Checklists are plain Markdown (`- [ ]` / `- [x]`).
@@ -145,7 +148,7 @@ Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=
 | GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/updated in range]}` (default ±31 days) |
 
 Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags` / `remove_tags` (value: string[]),
-`set_folder` (value), `delete`, `restore`, `purge` (the last three need ownership). Up to 500 ids.
+`set_folder` (value, now adds it as a label), `delete`, `restore`, `purge` (the last three need ownership). Up to 500 ids.
 
 Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
 
@@ -205,11 +208,11 @@ collaborators. When someone loses access, their next `?since` includes `{id, del
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/tags` (or `/api/folders`) | | `{tags: [{name, count}], folders: [{name, count}]}` |
-| POST | `/api/tags/rename` | `{from, to}` | `{updated}` |
-| DELETE | `/api/tags/<name>` | | `{updated}` (removes the tag from all notes) |
-| POST | `/api/folders/rename` | `{from, to}` | `{updated}` |
-| DELETE | `/api/folders/<name>` | | `{updated}` (notes move to no folder) |
+| GET | `/api/tags` | | `{tags: [{name, count}], folders: []}` |
+| POST | `/api/tags/rename` | `{from, to}` | `{updated}`: case-insensitive; also renames nested `from/...` labels |
+| DELETE | `/api/tags/<name>[?recursive=true]` | | `{updated}`: removes the label (and nested ones with `recursive`) |
+
+The old `/api/folders/...` routes are aliases of the tag routes.
 
 ### Sharing
 
@@ -285,10 +288,11 @@ Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
 | GET | `/api/admin/users/<id>` | | user |
 | PATCH | `/api/admin/users/<id>` | `{username?, display_name?, password?, is_admin?, is_active?, storage_quota?}` | user |
 | DELETE | `/api/admin/users/<id>` | | `{ok: true}` (deletes their notes and images) |
+| GET | `/api/admin/activity?limit=20&offset=0` | | `{activity: [{type, username, at, detail}], total, limit, offset, has_more}` |
 | GET | `/api/admin/stats` | | `{users_total, users_admin, users_disabled, users_active_7d, notes_total, notes_archived, notes_in_trash, notes_shared, uploads_total, storage_used_total, signups_by_day, notes_by_day, recent_activity}` |
 
 `*_by_day` are 30 entries of `{date, count}`; `recent_activity` is the latest 20 `{type, username, at, detail}`
-with types `signup`, `note_created`, `note_deleted`, `upload`.
+with types `signup`, `note_created`, `note_deleted`, `upload`, `template_published`.
 
 The last active admin cannot be demoted, disabled or deleted, and admins cannot delete themselves.
 `storage_quota` is in bytes (`null` = unlimited); `storage_quota_mb` is also accepted.

@@ -10,7 +10,7 @@ from flask import Blueprint, current_app, jsonify, request, send_file
 
 from .extensions import db
 from .models import Image, Note, iso, utcnow
-from .notes import clean_folder, clean_tags
+from .notes import clean_tags, fold_folder
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("transfer", __name__, url_prefix="/api")
@@ -96,8 +96,8 @@ def _import_one(user, meta, title, content, now):
         created_at=min(_dt("created_at") or now, now), updated_at=now, synced_at=now,
     )
     try:
-        note.tags = clean_tags(meta.get("tags") if isinstance(meta.get("tags"), list) else [])
-        note.folder = clean_folder(meta.get("folder") if isinstance(meta.get("folder"), str) else None)
+        note.tags = fold_folder(clean_tags(meta.get("tags") if isinstance(meta.get("tags"), list) else []),
+                                meta.get("folder") if isinstance(meta.get("folder"), str) else None)
     except APIError:
         note.tags = []
     rem = _dt("reminder_at")

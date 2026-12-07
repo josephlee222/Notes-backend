@@ -20,21 +20,30 @@ def _note(client, h, **kw):
 
 
 def test_tags_and_folders(client, user_h):
-    a = _note(client, user_h, title="a", tags=["work", "todo", "work", " "], folder="Projects")
-    assert a["tags"] == ["work", "todo"] and a["folder"] == "Projects"
+    a = _note(client, user_h, title="a", tags=["work", "todo", "Work", " "], folder="Projects")
+    # folders are merged into labels; case-insensitive dedupe keeps the first spelling
+    assert a["tags"] == ["work", "todo", "Projects"] and a["folder"] is None
     _note(client, user_h, title="b", tags=["todo"])
     t = client.get("/api/tags", headers=user_h).get_json()
-    assert {x["name"]: x["count"] for x in t["tags"]} == {"todo": 2, "work": 1}
-    assert t["folders"] == [{"name": "Projects", "count": 1}]
+    assert {x["name"]: x["count"] for x in t["tags"]} == {"todo": 2, "work": 1, "Projects": 1}
+    assert t["folders"] == []
     assert len(client.get("/api/notes?tag=todo", headers=user_h).get_json()["notes"]) == 2
-    client.post("/api/tags/rename", headers=user_h, json={"from": "todo", "to": "tasks"})
-    client.delete("/api/tags/work", headers=user_h)
-    assert client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["tags"] == ["tasks"]
-    client.post("/api/folders/rename", headers=user_h, json={"from": "Projects", "to": "Work"})
-    assert client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["folder"] == "Work"
-    client.delete("/api/folders/Work", headers=user_h)
-    assert client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["folder"] is None
+    client.post("/api/tags/rename", headers=user_h, json={"from": "TODO", "to": "tasks"})
+    client.delete("/api/tags/WORK", headers=user_h)
+    assert client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["tags"] == ["tasks", "Projects"]
     assert client.put(f"/api/notes/{a['id']}", headers=user_h, json={"tags": "nope"}).status_code == 400
+
+
+def test_old_client_folder_and_nested_labels(client, user_h):
+    n = _note(client, user_h, title="n", tags=["Work/Projects", "work/notes"])
+    r = client.put(f"/api/notes/{n['id']}", headers=user_h, json={"folder": "work/projects", "title": "n2"}).get_json()
+    assert r["tags"] == ["Work/Projects", "work/notes"] and r["folder"] is None
+    r = client.put(f"/api/notes/{n['id']}", headers=user_h, json={"folder": "Archive"}).get_json()
+    assert r["tags"][-1] == "Archive"
+    client.post("/api/tags/rename", headers=user_h, json={"from": "work", "to": "Job"})
+    assert client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()["tags"] == ["Job/Projects", "Job/notes", "Archive"]
+    client.delete("/api/tags/job?recursive=true", headers=user_h)
+    assert client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()["tags"] == ["Archive"]
 
 
 def test_share(client, user_h):
@@ -113,14 +122,14 @@ def test_export_import(client, user_h):
     assert r.mimetype == "application/zip"
     zf = zipfile.ZipFile(io.BytesIO(r.data))
     names = zf.namelist()
-    assert "notes/Life/Groceries.md" in names and f"images/{up['filename']}" in names
-    assert "tags:\n- home" in zf.read("notes/Life/Groceries.md").decode()
+    assert "notes/Groceries.md" in names and f"images/{up['filename']}" in names
+    assert "tags:\n- home\n- Life" in zf.read("notes/Groceries.md").decode()
 
     r = client.post("/api/import", headers=user_h, data={"file": (io.BytesIO(r.data), "e.zip")},
                     content_type="multipart/form-data")
     assert r.get_json() == {"imported": 1}
     notes = client.get("/api/notes", headers=user_h).get_json()["notes"]
-    assert len(notes) == 2 and all(n["tags"] == ["home"] for n in notes)
+    assert len(notes) == 2 and all(n["tags"] == ["home", "Life"] for n in notes)
 
     md = b"# Plain title\n\nbody"
     r = client.post("/api/import", headers=user_h, data={"file": (io.BytesIO(md), "x.md")},

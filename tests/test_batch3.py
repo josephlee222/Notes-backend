@@ -35,7 +35,8 @@ def test_bulk(client, user_h):
     for action, value, check in [("archive", None, lambda n: n["archived"]), ("pin", None, lambda n: n["pinned"]),
                                  ("color", "red", lambda n: n["color"] == "red"),
                                  ("remove_tags", ["x"], lambda n: n["tags"] == ["y"]),
-                                 ("set_folder", "F", lambda n: n["folder"] == "F"),
+                                 ("set_folder", "F", lambda n: n["folder"] is None and n["tags"] == ["y", "F"]),
+                                 ("add_tags", ["f", "Z"], lambda n: n["tags"] == ["y", "F", "Z"]),
                                  ("delete", None, lambda n: n["deleted"]), ("restore", None, lambda n: not n["deleted"]),
                                  ("purge", None, lambda n: n["purged"])]:
         r = client.post("/api/notes/bulk", headers=user_h, json={"ids": ids[:2], "action": action, "value": value})
@@ -181,3 +182,43 @@ def test_backups(app, client, admin_h, user_h, tmp_path):
         import time; time.sleep(1.1)
         maybe_run_backups(now=at)
     assert len(os.listdir(tmp_path / "backups")) == 2
+
+
+def test_admin_activity(client, admin_h, user_h):
+    for i in range(5):
+        _note(client, user_h, title=f"n{i}")
+    first = client.get("/api/admin/activity?limit=3", headers=admin_h).get_json()
+    assert len(first["activity"]) == 3 and first["has_more"] and first["total"] == 7
+    rest = client.get("/api/admin/activity?limit=10&offset=3", headers=admin_h).get_json()
+    assert len(rest["activity"]) == 4 and not rest["has_more"]
+    ats = [e["at"] for e in first["activity"] + rest["activity"]]
+    assert ats == sorted(ats, reverse=True)
+    assert client.get("/api/admin/activity", headers=user_h).status_code == 403
+
+
+def test_folder_migration(app, tmp_path):
+    import json
+    import sqlite3
+
+    from flask_migrate import upgrade
+
+    db_path = tmp_path / "m.db"
+    from app import create_app
+    a = create_app({"SQLALCHEMY_DATABASE_URI": f"sqlite:///{db_path}", "UPLOAD_FOLDER": str(tmp_path / "u")})
+    with a.app_context():
+        upgrade(revision="382be305ac15")
+    c = sqlite3.connect(db_path)
+    c.execute("INSERT INTO users (username, password_hash, is_admin, is_active, created_at, updated_at) "
+              "VALUES ('u', 'x', 0, 1, '2026-01-01', '2026-01-01')")
+    for nid, tags, folder in [("a", '["Work"]', "work"), ("b", '["x"]', "Projects"), ("c", "[]", None)]:
+        c.execute("INSERT INTO notes (id, user_id, title, content, pinned, created_at, updated_at, synced_at, tags, "
+                  "folder, purged, archived, is_template, locked) VALUES (?, 1, '', '', 0, '2026-01-01', '2026-01-01', "
+                  "'2026-01-01', ?, ?, 0, 0, 0, 0)", (nid, tags, folder))
+    c.commit()
+    c.close()
+    with a.app_context():
+        upgrade()
+    c = sqlite3.connect(db_path)
+    rows = {r[0]: (json.loads(r[1]), r[2], r[3]) for r in c.execute("SELECT id, tags, folder, synced_at FROM notes")}
+    assert rows["a"][:2] == (["Work"], None) and rows["b"][:2] == (["x", "Projects"], None)
+    assert rows["b"][2] > "2026-06" and rows["c"][2].startswith("2026-01-01")
