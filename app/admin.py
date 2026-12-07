@@ -1,7 +1,9 @@
 from flask import Blueprint, jsonify, request
 
 from .extensions import db
-from .models import User
+from datetime import timedelta
+
+from .models import Image, Note, User, iso, utcnow
 from .utils import (APIError, admin_required, default_quota, delete_user_files, parse_quota,
                     validate_password, validate_username)
 
@@ -95,3 +97,55 @@ def delete_user(admin, user_id):
     db.session.delete(user)
     db.session.commit()
     return jsonify({"ok": True})
+
+
+def _by_day(rows, days, now):
+    counts = {}
+    for (dt,) in rows:
+        key = dt.date().isoformat()
+        counts[key] = counts.get(key, 0) + 1
+    start = (now - timedelta(days=days - 1)).date()
+    return [{"date": (start + timedelta(days=i)).isoformat(),
+             "count": counts.get((start + timedelta(days=i)).isoformat(), 0)} for i in range(days)]
+
+
+@bp.get("/stats")
+@admin_required
+def stats(admin):
+    now = utcnow()
+    since30 = (now - timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0)
+    live = Note.query.filter(Note.deleted_at.is_(None))
+    signups = db.session.query(User.created_at).filter(User.created_at >= since30).all()
+    created = db.session.query(Note.created_at).filter(Note.created_at >= since30, Note.purged.is_(False)).all()
+
+    events = []
+    for u in User.query.order_by(User.created_at.desc()).limit(20):
+        events.append({"type": "signup", "username": u.username, "at": u.created_at, "detail": "Account created"})
+    for n in Note.query.filter(Note.purged.is_(False)).order_by(Note.created_at.desc()).limit(20):
+        events.append({"type": "note_created", "username": n.user.username, "at": n.created_at,
+                       "detail": n.title or "Untitled"})
+    for n in Note.query.filter(Note.deleted_at.isnot(None)).order_by(Note.deleted_at.desc()).limit(20):
+        events.append({"type": "note_deleted", "username": n.user.username, "at": n.deleted_at,
+                       "detail": n.title or "Untitled"})
+    for i in Image.query.order_by(Image.created_at.desc()).limit(20):
+        events.append({"type": "upload", "username": i.user.username, "at": i.created_at,
+                       "detail": i.original_name or i.filename})
+    events.sort(key=lambda e: e["at"], reverse=True)
+    for e in events:
+        e["at"] = iso(e["at"])
+
+    return jsonify({
+        "users_total": User.query.count(),
+        "users_admin": User.query.filter(User.is_admin.is_(True)).count(),
+        "users_disabled": User.query.filter(User.is_active.is_(False)).count(),
+        "users_active_7d": User.query.filter(User.last_seen_at >= now - timedelta(days=7)).count(),
+        "notes_total": live.count(),
+        "notes_archived": live.filter(Note.archived.is_(True)).count(),
+        "notes_in_trash": Note.query.filter(Note.deleted_at.isnot(None), Note.purged.is_(False)).count(),
+        "notes_shared": Note.query.filter(Note.share_id.isnot(None)).count(),
+        "uploads_total": Image.query.count(),
+        "storage_used_total": db.session.query(db.func.coalesce(db.func.sum(Image.size), 0)).scalar(),
+        "signups_by_day": _by_day(signups, 30, now),
+        "notes_by_day": _by_day(created, 30, now),
+        "recent_activity": events[:20],
+    })

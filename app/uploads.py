@@ -19,6 +19,26 @@ ALLOWED_FORMATS = {
 }
 
 
+AUDIO_TYPES = {
+    "webm": "audio/webm", "ogg": "audio/ogg", "m4a": "audio/mp4", "mp3": "audio/mpeg", "wav": "audio/wav",
+}
+
+
+def sniff_audio(head):
+    """Identify an audio container from its first bytes. Returns an extension or None."""
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "webm"
+    if head.startswith(b"OggS"):
+        return "ogg"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        return "m4a"
+    if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        return "mp3"
+    if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
+        return "wav"
+    return None
+
+
 def _public_url(filename):
     base = current_app.config.get("PUBLIC_URL")
     if base:
@@ -28,6 +48,7 @@ def _public_url(filename):
 
 def _image_dict(img):
     return {
+        "kind": "audio" if (img.mime_type or "").startswith("audio/") else "image",
         "id": img.id,
         "url": _public_url(img.filename),
         "filename": img.filename,
@@ -44,15 +65,22 @@ def upload(user):
     file = request.files.get("file")
     if file is None or not file.filename:
         raise APIError("No file provided (use multipart field 'file')")
-    try:
-        with PILImage.open(file.stream) as im:
-            fmt = im.format
-            im.verify()
-    except Exception:
-        raise APIError("File is not a valid image", 415)
-    if fmt not in ALLOWED_FORMATS:
-        raise APIError("Unsupported image type (jpeg, png, gif, webp only)", 415)
-    ext, mime = ALLOWED_FORMATS[fmt]
+    head = file.stream.read(16)
+    file.stream.seek(0)
+    audio_ext = sniff_audio(head)
+    if audio_ext:
+        ext, mime = audio_ext, AUDIO_TYPES[audio_ext]
+    else:
+        try:
+            with PILImage.open(file.stream) as im:
+                fmt = im.format
+                im.verify()
+        except Exception:
+            raise APIError("Unsupported file: upload an image (jpeg, png, gif, webp) or audio "
+                           "(webm, ogg, m4a/mp4, mp3, wav)", 415)
+        if fmt not in ALLOWED_FORMATS:
+            raise APIError("Unsupported image type (jpeg, png, gif, webp only)", 415)
+        ext, mime = ALLOWED_FORMATS[fmt]
     image_id = str(uuid.uuid4())
     filename = f"{image_id}.{ext}"
     folder = current_app.config["UPLOAD_FOLDER"]
@@ -100,7 +128,8 @@ def delete_upload(user, image_id):
 
 @bp.get("/uploads/<path:filename>")
 def serve_upload(filename):
-    resp = send_from_directory(current_app.config["UPLOAD_FOLDER"], filename, max_age=31536000)
+    resp = send_from_directory(current_app.config["UPLOAD_FOLDER"], filename, max_age=31536000,
+                               conditional=True)
     resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"

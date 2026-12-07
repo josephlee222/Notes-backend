@@ -4,7 +4,8 @@ from datetime import timedelta
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db
-from .models import Note, NoteVersion, iso, new_share_id, utcnow
+from .models import (AccessRevocation, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
+                     new_share_id, utcnow)
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("notes", __name__, url_prefix="/api")
@@ -19,11 +20,33 @@ def _valid_id(note_id):
         raise APIError("Note id must be a UUID")
 
 
-def _get_owned(user, note_id):
+RANK = {"view": 1, "edit": 2, "owner": 3}
+COLORS_MAX = 32
+
+
+def _get_note(user, note_id, need="view"):
     note = db.session.get(Note, _valid_id(note_id))
-    if note is None or note.user_id != user.id:
+    perm = note.permission_for(user) if note is not None else None
+    if perm is None:
         raise APIError("Note not found", 404)
+    if RANK[perm] < RANK[need]:
+        raise APIError("Only the owner can do that" if need == "owner" else "You only have view access", 403)
     return note
+
+
+def _get_owned(user, note_id):
+    return _get_note(user, note_id, "owner")
+
+
+def _accessible_query(user):
+    shared_ids = db.session.query(NoteCollaborator.note_id).filter(NoteCollaborator.user_id == user.id)
+    return Note.query.filter(db.or_(Note.user_id == user.id, Note.id.in_(shared_ids)))
+
+
+def revoke_all_collaborators(note, now):
+    for c in note.collaborators.all():
+        db.session.add(AccessRevocation(note_id=note.id, user_id=c.user_id, created_at=now))
+        db.session.delete(c)
 
 
 def clean_tags(value):
@@ -81,15 +104,30 @@ def purge(note, now):
     note.pinned = False
     note.purged = True
     note.deleted_at = note.deleted_at or now
+    note.archived = False
+    note.color = None
+    note.is_template = False
+    note.locked = False
     for v in note.versions:
         db.session.delete(v)
+    revoke_all_collaborators(note, now)
     note.updated_at = now
     _touch(note, now)
 
 
-def _apply(note, data, now, is_new=False):
+def _apply(note, data, now, is_new=False, owner=True):
     if note.purged:
         return
+    if not owner and "deleted" in data and bool(data.get("deleted")) != (note.deleted_at is not None):
+        raise APIError("Only the owner can delete or restore this note", 403)
+    for flag in ("archived", "is_template", "locked"):
+        if flag in data:
+            setattr(note, flag, bool(data.get(flag)))
+    if "color" in data:
+        c = data.get("color")
+        if c is not None and not isinstance(c, str):
+            raise APIError("color must be a string or null")
+        note.color = (c or "").strip()[:COLORS_MAX] or None
     new_title = str(data.get("title") or "")[:255] if "title" in data else note.title
     new_content = str(data.get("content") or "") if "content" in data else note.content
     if not is_new and (new_title != note.title or new_content != note.content):
@@ -124,9 +162,12 @@ def _apply(note, data, now, is_new=False):
 def list_notes(user):
     now = utcnow()
     since = parse_dt(request.args.get("since"), "since")
-    q = Note.query.filter_by(user_id=user.id)
+    q = _accessible_query(user)
+    revoked = []
     if since:
         q = q.filter(Note.synced_at > since)
+        revoked = [r.note_id for r in AccessRevocation.query.filter(
+            AccessRevocation.user_id == user.id, AccessRevocation.created_at > since).all()]
     else:
         include_deleted = request.args.get("include_deleted", "false").lower() in ("1", "true")
         if not include_deleted:
@@ -135,8 +176,25 @@ def list_notes(user):
         q = q.filter(Note.tags_json.like(f'%{_json_str(request.args["tag"])}%'))
     if request.args.get("folder"):
         q = q.filter(Note.folder == request.args["folder"])
+    for flag in ("archived", "is_template"):
+        if flag in request.args:
+            q = q.filter(getattr(Note, flag).is_(request.args[flag].lower() in ("1", "true")))
+    if request.args.get("q"):
+        for term in request.args["q"].split()[:10]:
+            like = "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
+            q = q.filter(db.or_(Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
+                                Note.tags_json.ilike(like, escape="\\")))
     notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
-    return jsonify({"notes": [n.to_dict() for n in notes], "server_time": iso(now)})
+    out = [n.to_dict() for n in notes]
+    seen = {n["id"] for n in out}
+    for nid in dict.fromkeys(revoked):
+        if nid in seen:
+            continue
+        n = db.session.get(Note, nid)
+        if n is None or n.permission_for(user) is None:
+            out.append({"id": nid, "deleted": True, "purged": True, "revoked": True, "title": "",
+                        "content": "", "tags": [], "permission": None})
+    return jsonify({"notes": out, "server_time": iso(now)})
 
 
 def _json_str(s):
@@ -151,8 +209,11 @@ def create_note(user):
     note_id = _valid_id(data["id"]) if data.get("id") else str(uuid.uuid4())
     existing = db.session.get(Note, note_id)
     if existing is not None:
-        if existing.user_id != user.id:
+        perm = existing.permission_for(user)
+        if perm is None:
             raise APIError("Note id already in use", 409)
+        if perm == "view":
+            raise APIError("You only have view access", 403)
         return _upsert(user, existing, data)
     return _upsert(user, None, data, note_id=note_id)
 
@@ -160,7 +221,7 @@ def create_note(user):
 @bp.get("/notes/<note_id>")
 @login_required
 def get_note(user, note_id):
-    return jsonify(_get_owned(user, note_id).to_dict())
+    return jsonify(_get_note(user, note_id).to_dict())
 
 
 @bp.put("/notes/<note_id>")
@@ -169,15 +230,15 @@ def put_note(user, note_id):
     note_id = _valid_id(note_id)
     data = request.get_json(silent=True) or {}
     note = db.session.get(Note, note_id)
-    if note is not None and note.user_id != user.id:
-        raise APIError("Note not found", 404)
+    if note is not None:
+        note = _get_note(user, note_id, "edit")
     return _upsert(user, note, data, note_id=note_id)
 
 
 @bp.patch("/notes/<note_id>")
 @login_required
 def patch_note(user, note_id):
-    note = _get_owned(user, note_id)
+    note = _get_note(user, note_id, "edit")
     return _upsert(user, note, request.get_json(silent=True) or {})
 
 
@@ -196,7 +257,7 @@ def _upsert(user, note, data, note_id=None):
     if note.purged or (client_updated and client_updated < note.updated_at):
         # Server copy is newer (or permanently deleted): keep it and return it.
         return jsonify(note.to_dict()), 200
-    _apply(note, data, now)
+    _apply(note, data, now, owner=note.user_id == user.id)
     db.session.commit()
     return jsonify(note.to_dict()), 200
 
@@ -290,7 +351,7 @@ def restore_note(user, note_id):
 @bp.get("/notes/<note_id>/versions")
 @login_required
 def list_versions(user, note_id):
-    note = _get_owned(user, note_id)
+    note = _get_note(user, note_id)
     return jsonify({"versions": [v.to_dict() for v in note.versions.all()]})
 
 
@@ -304,14 +365,14 @@ def _get_version(note, version_id):
 @bp.get("/notes/<note_id>/versions/<int:version_id>")
 @login_required
 def get_version(user, note_id, version_id):
-    note = _get_owned(user, note_id)
+    note = _get_note(user, note_id)
     return jsonify(_get_version(note, version_id).to_dict())
 
 
 @bp.post("/notes/<note_id>/versions/<int:version_id>/restore")
 @login_required
 def restore_version(user, note_id, version_id):
-    note = _get_owned(user, note_id)
+    note = _get_note(user, note_id, "edit")
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
     v = _get_version(note, version_id)
@@ -461,3 +522,101 @@ def delete_folder(user, name):
             n_changed += 1
     db.session.commit()
     return jsonify({"updated": n_changed})
+
+
+# ---- collaboration ---------------------------------------------------------
+
+@bp.get("/notes/<note_id>/collaborators")
+@login_required
+def list_collaborators(user, note_id):
+    note = _get_note(user, note_id)
+    owner = note.user
+    return jsonify({
+        "owner": {"user_id": owner.id, "username": owner.username, "display_name": owner.display_name},
+        "collaborators": [c.to_dict() for c in note.collaborators.order_by(NoteCollaborator.created_at).all()],
+    })
+
+
+@bp.post("/notes/<note_id>/collaborators")
+@login_required
+def add_collaborator(user, note_id):
+    note = _get_owned(user, note_id)
+    if note.deleted_at is not None:
+        raise APIError("Cannot share a deleted note", 400)
+    data = request.get_json(silent=True) or {}
+    perm = data.get("permission", "edit")
+    if perm not in ("edit", "view"):
+        raise APIError("permission must be 'edit' or 'view'")
+    username = (data.get("username") or "").strip()
+    other = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+    if other is None or not other.is_active:
+        raise APIError("User not found", 404)
+    if other.id == user.id:
+        raise APIError("You already own this note", 400)
+    now = utcnow()
+    c = note.collaborators.filter_by(user_id=other.id).first()
+    status = 200
+    if c is None:
+        c = NoteCollaborator(note_id=note.id, user_id=other.id, permission=perm, created_at=now)
+        db.session.add(c)
+        status = 201
+    else:
+        c.permission = perm
+    _touch(note, now)
+    db.session.commit()
+    return jsonify(c.to_dict()), status
+
+
+@bp.delete("/notes/<note_id>/collaborators/<int:user_id>")
+@login_required
+def remove_collaborator(user, note_id, user_id):
+    note = _get_note(user, note_id)
+    if note.user_id != user.id and user_id != user.id:
+        raise APIError("Only the owner can remove other collaborators", 403)
+    c = note.collaborators.filter_by(user_id=user_id).first()
+    if c is None:
+        raise APIError("Collaborator not found", 404)
+    now = utcnow()
+    db.session.delete(c)
+    db.session.add(AccessRevocation(note_id=note.id, user_id=user_id, created_at=now))
+    NotePresence.query.filter_by(note_id=note.id, user_id=user_id).delete()
+    _touch(note, now)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+PRESENCE_WINDOW = 10
+
+
+@bp.post("/notes/<note_id>/presence")
+@login_required
+def presence(user, note_id):
+    from datetime import timedelta
+
+    note = _get_note(user, note_id)
+    now = utcnow()
+    p = db.session.get(NotePresence, (note.id, user.id))
+    if p is None:
+        db.session.add(NotePresence(note_id=note.id, user_id=user.id, last_seen=now))
+    else:
+        p.last_seen = now
+    cutoff = now - timedelta(seconds=PRESENCE_WINDOW)
+    NotePresence.query.filter(NotePresence.last_seen < now - timedelta(minutes=10)).delete()
+    db.session.commit()
+    rows = NotePresence.query.filter(
+        NotePresence.note_id == note.id, NotePresence.user_id != user.id, NotePresence.last_seen >= cutoff
+    ).all()
+    editors = []
+    for r in rows:
+        u = db.session.get(User, r.user_id)
+        if u:
+            editors.append({"user_id": u.id, "username": u.username, "display_name": u.display_name or u.username})
+    return jsonify({"note": note.to_dict(), "editors": editors, "server_time": iso(now)})
+
+
+@bp.delete("/notes/<note_id>/presence")
+@login_required
+def leave_presence(user, note_id):
+    NotePresence.query.filter_by(note_id=_valid_id(note_id), user_id=user.id).delete()
+    db.session.commit()
+    return jsonify({"ok": True})

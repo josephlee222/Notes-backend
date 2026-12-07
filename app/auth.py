@@ -10,7 +10,7 @@ bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 def _token_response(user, status=200):
     token = create_access_token(identity=str(user.id))
-    return jsonify({"token": token, "user": user.to_dict()}), status
+    return jsonify({"token": token, "user": _me(user)}), status
 
 
 @bp.post("/register")
@@ -43,10 +43,20 @@ def login():
     return _token_response(user)
 
 
+def _me(user):
+    import json
+    d = user.to_dict()
+    try:
+        d["lock"] = json.loads(user.lock_json) if user.lock_json else None
+    except ValueError:
+        d["lock"] = None
+    return d
+
+
 @bp.get("/me")
 @login_required
 def me(user):
-    return jsonify(user.to_dict())
+    return jsonify(_me(user))
 
 
 @bp.put("/me")
@@ -59,8 +69,18 @@ def update_me(user):
         if not user.check_password(data.get("current_password") or ""):
             raise APIError("Current password is incorrect", 403)
         user.set_password(validate_password(data["new_password"]))
+    if "lock" in data:
+        import json
+        lock = data.get("lock")
+        if lock is None:
+            user.lock_json = None
+        else:
+            raw = json.dumps(lock)
+            if len(raw) > 4096:
+                raise APIError("lock is too large")
+            user.lock_json = raw
     db.session.commit()
-    return jsonify(user.to_dict())
+    return jsonify(_me(user))
 
 
 @bp.delete("/me")

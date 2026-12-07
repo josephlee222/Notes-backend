@@ -3,7 +3,9 @@ from functools import wraps
 
 import os
 
-from flask import current_app, jsonify
+from datetime import timedelta
+
+from flask import current_app, g, jsonify
 from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
 
 from .extensions import db
@@ -43,6 +45,12 @@ def current_user():
         raise APIError("User not found", 401)
     if not user.is_active:
         raise APIError("Account disabled", 403)
+    g.user = user
+    from .models import utcnow
+    now = utcnow()
+    if user.last_seen_at is None or now - user.last_seen_at > timedelta(minutes=5):
+        user.last_seen_at = now
+        db.session.commit()
     return user
 
 

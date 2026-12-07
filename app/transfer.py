@@ -128,7 +128,10 @@ def import_notes(user):
             if info.filename.startswith("images/") and not info.is_dir():
                 base = os.path.basename(info.filename)
                 ext = os.path.splitext(base)[1].lower()
-                if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+                mimes = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+                         ".webp": "image/webp", ".webm": "audio/webm", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
+                         ".mp3": "audio/mpeg", ".wav": "audio/wav"}
+                if ext not in mimes:
                     continue
                 if db.session.query(Image.id).filter_by(filename=base).first():
                     continue  # already on this server, links still valid
@@ -139,7 +142,7 @@ def import_notes(user):
                 with zf.open(info) as src, open(os.path.join(upload_dir, new_name), "wb") as dst:
                     dst.write(src.read())
                 db.session.add(Image(id=new_id, user_id=user.id, filename=new_name, original_name=base,
-                                     mime_type=f"image/{ext.lstrip('.').replace('jpg', 'jpeg')}",
+                                     mime_type=mimes[ext],
                                      size=info.file_size))
                 db.session.flush()
                 renames[base] = new_name

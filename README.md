@@ -67,8 +67,11 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 { "id": "uuid", "title": "", "content": "markdown", "pinned": false,
   "tags": ["work"], "folder": "Projects", "reminder_at": null, "reminder_sent": false,
   "share_id": null, "purged": false,
+  "archived": false, "color": "amber", "is_template": false, "locked": false,
+  "owner_id": 1, "owner_name": "alice", "permission": "owner", "collaborator_count": 0,
   "created_at": "...", "updated_at": "...", "deleted": false, "deleted_at": null }
-// user also has storage_used (bytes) and storage_quota (bytes, null = unlimited)
+// user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
+// /api/auth/me and login/register also return "lock" (opaque client JSON, set via PUT /api/auth/me {lock})
 ```
 
 ### Public
@@ -117,7 +120,24 @@ Sync model:
 - Deletes are soft (tombstones) so other devices learn about them. `PUT` with `deleted: false` restores.
 
 Notes also accept `tags` (string array), `folder` (string or null) and `reminder_at` (ISO or null).
-Filter the list with `?tag=` or `?folder=`. Checklists are plain Markdown (`- [ ]` / `- [x]`).
+Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
+Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
+`?q=words` (case-insensitive, every word must match title, content or tags). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+
+### Collaboration
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/notes/<id>/collaborators` | | `{owner, collaborators: [{user_id, username, display_name, permission}]}` |
+| POST | `/api/notes/<id>/collaborators` | `{username, permission: "edit" \| "view"}` | 201 collaborator (owner only; re-POST changes permission) |
+| DELETE | `/api/notes/<id>/collaborators/<user_id>` | | `{ok}`: owner removes anyone, a collaborator can remove themself |
+| POST | `/api/notes/<id>/presence` | | `{note, editors: [{user_id, username, display_name}], server_time}` (call every ~3 s) |
+| DELETE | `/api/notes/<id>/presence` | | `{ok}` when closing the editor |
+
+Shared notes appear in the collaborator's `GET /api/notes` and `?since`. `edit` collaborators can update and
+restore versions; `view` gets 403 on writes. Only the owner can trash, purge, restore, public-share or manage
+collaborators. When someone loses access, their next `?since` includes `{id, deleted: true, purged: true, revoked: true}`.
+`editors` lists other users with presence in the last 10 seconds.
 
 ### Tags and folders
 
@@ -191,6 +211,9 @@ Changing `reminder_at` re-arms it.
 `url` is absolute, e.g. `https://notes-api.cat2.link/uploads/<uuid>.png`; embed it in markdown as `![alt](url)`.
 Image URLs are public (unguessable names) so `<img>` tags work without auth headers.
 
+Uploads also accept audio for voice notes: webm, ogg, m4a/mp4, mp3, wav (detected from the file content).
+Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
+
 ### Admin (requires `is_admin`)
 
 | Method | Path | Body | Response |
@@ -200,6 +223,10 @@ Image URLs are public (unguessable names) so `<img>` tags work without auth head
 | GET | `/api/admin/users/<id>` | | user |
 | PATCH | `/api/admin/users/<id>` | `{username?, display_name?, password?, is_admin?, is_active?, storage_quota?}` | user |
 | DELETE | `/api/admin/users/<id>` | | `{ok: true}` (deletes their notes and images) |
+| GET | `/api/admin/stats` | | `{users_total, users_admin, users_disabled, users_active_7d, notes_total, notes_archived, notes_in_trash, notes_shared, uploads_total, storage_used_total, signups_by_day, notes_by_day, recent_activity}` |
+
+`*_by_day` are 30 entries of `{date, count}`; `recent_activity` is the latest 20 `{type, username, at, detail}`
+with types `signup`, `note_created`, `note_deleted`, `upload`.
 
 The last active admin cannot be demoted, disabled or deleted, and admins cannot delete themselves.
 `storage_quota` is in bytes (`null` = unlimited); `storage_quota_mb` is also accepted.
