@@ -68,5 +68,26 @@ class Config:
     PUBLIC_MAX_PER_MINUTE = int(os.environ.get("PUBLIC_MAX_PER_MINUTE", "120"))
     OG_MAX_PER_MINUTE = int(os.environ.get("OG_MAX_PER_MINUTE", "600"))
 
+    # ---- MCP server and its OAuth authorization server ----
+    # Global switch; admins can also turn MCP off at runtime from the Admin hub.
+    MCP_ENABLED = _bool("MCP_ENABLED", True)
+    # The MCP endpoint's exact URL: the OAuth "resource" that tokens are bound to.
+    MCP_RESOURCE_URL = os.environ.get("MCP_RESOURCE_URL", "https://notes-mcp.cat2.link/mcp").rstrip("/")
+    # OAuth issuer: this API's public origin.
+    OAUTH_ISSUER = os.environ.get("OAUTH_ISSUER", "https://notes-api.cat2.link").rstrip("/")
+    MCP_PORT = int(os.environ.get("MCP_PORT", "8001"))
+    MCP_ACCESS_TOKEN_SECONDS = int(os.environ.get("MCP_ACCESS_TOKEN_SECONDS", "3600"))
+    MCP_REFRESH_TOKEN_DAYS = int(os.environ.get("MCP_REFRESH_TOKEN_DAYS", "60"))
+    MCP_IDLE_REVOKE_DAYS = int(os.environ.get("MCP_IDLE_REVOKE_DAYS", "90"))
+    MCP_AUDIT_RETENTION_DAYS = int(os.environ.get("MCP_AUDIT_RETENTION_DAYS", "90"))
+    MCP_CALLS_PER_MINUTE = int(os.environ.get("MCP_CALLS_PER_MINUTE", "120"))
+    MCP_WRITES_PER_MINUTE = int(os.environ.get("MCP_WRITES_PER_MINUTE", "30"))
+    MCP_WRITES_PER_DAY = int(os.environ.get("MCP_WRITES_PER_DAY", "1000"))
+    MCP_TRASH_PER_HOUR = int(os.environ.get("MCP_TRASH_PER_HOUR", "50"))
+    MCP_UPLOADS_PER_HOUR = int(os.environ.get("MCP_UPLOADS_PER_HOUR", "20"))
+    OAUTH_MAX_PER_MINUTE = int(os.environ.get("OAUTH_MAX_PER_MINUTE", "20"))
+    # Tests set this to allow http:// CIMD URLs on localhost; never in production.
+    OAUTH_CIMD_ALLOW_PRIVATE = _bool("OAUTH_CIMD_ALLOW_PRIVATE", False)
+
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")

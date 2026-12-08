@@ -46,6 +46,16 @@ pip install pytest && pytest -q
 | `TRUST_CF_CONNECTING_IP` | `true` | Use Cloudflare's `CF-Connecting-IP` as the visitor IP. |
 | `WORKER_CHECK_ENABLED` / `WORKER_STALE_SECONDS` | `true` in Docker / `300` | `/api/health` returns 503 if a worker heartbeat is stale. |
 
+| `MCP_ENABLED` | `true` | Starts the MCP server for AI apps. Admins can also switch it off at runtime in the Admin hub. |
+| `MCP_RESOURCE_URL` | `https://notes-mcp.cat2.link/mcp` | The MCP endpoint's public URL; OAuth tokens are bound to it. |
+| `OAUTH_ISSUER` | `https://notes-api.cat2.link` | This API's public origin, the OAuth issuer for AI apps. |
+| `MCP_PORT` | `8001` | Port the MCP server listens on inside the container. |
+| `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | resource host / `https://claude.ai,https://notes.cat2.link` | Extra Host headers and browser origins the MCP server accepts. |
+| `MCP_ACCESS_TOKEN_SECONDS` / `MCP_REFRESH_TOKEN_DAYS` / `MCP_IDLE_REVOKE_DAYS` | `3600` / `60` / `90` | Token lifetimes; connections unused this many days are disconnected. |
+| `MCP_CALLS_PER_MINUTE` / `MCP_WRITES_PER_MINUTE` / `MCP_WRITES_PER_DAY` | `120` / `30` / `1000` | Per-connection limits. |
+| `MCP_TRASH_PER_HOUR` / `MCP_UPLOADS_PER_HOUR` / `OAUTH_MAX_PER_MINUTE` | `50` / `20` / `20` | More limits; the last is per IP for `/oauth/register` and `/oauth/token`. |
+| `MCP_AUDIT_RETENTION_DAYS` | `90` | How long the AI activity log is kept. |
+
 The container runs two supervised background workers (restarted automatically if they exit):
 `flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups), so long jobs never delay
 reminders. `/api/health` includes `workers: {main, slow}` with heartbeat age.
@@ -340,3 +350,43 @@ with types `signup`, `note_created`, `note_deleted`, `upload`, `template_publish
 The last active admin cannot be demoted, disabled or deleted, and admins cannot delete themselves.
 `storage_quota` is in bytes (`null` = unlimited); `storage_quota_mb` is also accepted.
 Disabling a user (`is_active: false`) blocks login and makes their existing tokens return 403.
+
+
+## MCP server (AI apps)
+
+A third supervised process, `uvicorn mcp_server.asgi:app` on `MCP_PORT` (8001), serves the
+[Model Context Protocol](https://modelcontextprotocol.io) at `https://notes-mcp.cat2.link/mcp` so Claude and
+other AI apps can search, read and edit a user's notes. It uses the official MCP Python SDK (stateless
+Streamable HTTP, JSON responses; answers both 2026-07-28 and 2025-11-25 clients) and shares this app's models,
+`app/services/` functions and SQLite database. `/api/health` also checks its heartbeat (`workers.mcp`).
+
+**Sign-in.** This API is the OAuth 2.1 authorization server (`app/oauth.py`): metadata at
+`/.well-known/oauth-authorization-server`, `/oauth/authorize` (sends the browser to the PWA's consent page at
+`/oauth/authorize`), `/oauth/token` (PKCE S256 only, rotating refresh tokens), `/oauth/register` (DCR) and
+`/oauth/revoke`. Client ID Metadata Documents are supported. Personal access tokens (`ntp_...`) are made in
+Settings and sent as `Authorization: Bearer`. MCP tokens only work on the MCP server, and app JWTs never do.
+
+**Scopes.** `notes:read` (always), `notes:write`, `notes:trash`, `notes:share`, plus `offline_access`. There
+is no tool for permanent deletion, emptying the trash, lock/unlock, publishing, the marketplace, account or
+admin actions. Locked notes are never readable. Every AI edit saves a version first (`note_versions.source`
+names the app), and trash, label renames, version restores and sharing return a preview plus a
+`confirm_token` that must be sent back after the user agrees.
+
+**Users and admins.** Each user turns on "Allow AI apps" (`users.mcp_enabled`); changing the password or
+signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit` (ids and counts, never
+note text).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET/PUT /api/mcp/settings` | `{enabled}` switch, server URL, scopes |
+| `GET /api/mcp/apps` | Connected OAuth apps |
+| `GET /api/mcp/grants/<id>/activity` | Last 50 calls for one app or token |
+| `DELETE /api/mcp/grants/<id>` | Disconnect an app or revoke a token |
+| `GET/POST /api/mcp/tokens` | List / create personal access tokens (`{name, scopes, days: 30|90|365}`; the token is shown once) |
+| `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page |
+| `GET/PUT /api/admin/mcp` | Usage overview and the global switch |
+| `DELETE /api/admin/users/<id>/mcp` | Disconnect all of a user's AI apps (`?disable=true` also turns their switch off) |
+
+Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
+From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add
+`--header "Authorization: Bearer ntp_..."`.

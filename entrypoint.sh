@@ -14,6 +14,21 @@ supervise() {
 supervise main &
 supervise slow &
 
+# MCP server for AI apps (notes-mcp.cat2.link -> port MCP_PORT), restarted if it exits.
+# It writes the "mcp" heartbeat that /api/health checks.
+supervise_mcp() {
+  while true; do
+    uvicorn mcp_server.asgi:app --host 0.0.0.0 --port "${MCP_PORT:-8001}" --proxy-headers \
+      --forwarded-allow-ips '*' --no-access-log --timeout-graceful-shutdown 10 \
+      || echo "[supervisor] mcp server exited with $?, restarting in 5s" >&2
+    sleep 5
+  done
+}
+case "$(echo "${MCP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|no|off) echo "[entrypoint] MCP_ENABLED is off; not starting the MCP server" ;;
+  *) supervise_mcp & ;;
+esac
+
 # Real visitor IP (Cloudflare) in access logs; health checks are not logged.
 exec gunicorn --bind "0.0.0.0:${PORT:-5000}" --workers "${WEB_WORKERS:-2}" --threads "${WEB_THREADS:-4}" \
   --config gunicorn.conf.py wsgi:app

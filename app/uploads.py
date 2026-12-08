@@ -1,8 +1,6 @@
 import os
-import uuid
 
 from flask import Blueprint, current_app, jsonify, request, send_from_directory, url_for
-from PIL import Image as PILImage
 
 from .extensions import db
 from .models import Image, iso
@@ -64,47 +62,12 @@ def _image_dict(img):
 @bp.post("/api/uploads")
 @login_required
 def upload(user):
+    from .services.notes import save_upload
+
     file = request.files.get("file")
     if file is None or not file.filename:
         raise APIError("No file provided (use multipart field 'file')")
-    head = file.stream.read(16)
-    file.stream.seek(0)
-    audio_ext = sniff_audio(head)
-    if audio_ext:
-        ext, mime = audio_ext, AUDIO_TYPES[audio_ext]
-    else:
-        try:
-            with PILImage.open(file.stream) as im:
-                fmt = im.format
-                im.verify()
-        except Exception:
-            raise APIError("Unsupported file: upload an image (jpeg, png, gif, webp) or audio "
-                           "(webm, ogg, m4a/mp4, mp3, wav)", 415)
-        if fmt not in ALLOWED_FORMATS:
-            raise APIError("Unsupported image type (jpeg, png, gif, webp only)", 415)
-        ext, mime = ALLOWED_FORMATS[fmt]
-    image_id = str(uuid.uuid4())
-    filename = f"{image_id}.{ext}"
-    folder = current_app.config["UPLOAD_FOLDER"]
-    os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, filename)
-    file.stream.seek(0, os.SEEK_END)
-    size = file.stream.tell()
-    file.stream.seek(0)
-    if user.storage_quota is not None and user.storage_used + size > user.storage_quota:
-        raise APIError("Storage quota exceeded", 413)
-    file.save(path)
-    img = Image(
-        id=image_id,
-        user_id=user.id,
-        filename=filename,
-        original_name=os.path.basename(file.filename)[:255],
-        mime_type=mime,
-        size=os.path.getsize(path),
-        ocr_status="pending" if (mime.startswith("image/") and current_app.config["OCR_ENABLED"]) else "skipped",
-    )
-    db.session.add(img)
-    db.session.commit()
+    img = save_upload(user, file.stream, file.filename)
     return jsonify(_image_dict(img)), 201
 
 
