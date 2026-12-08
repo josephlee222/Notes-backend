@@ -45,10 +45,15 @@ def _public_url(filename):
 
 
 def _image_dict(img):
+    url = _public_url(img.filename)
+    is_image = (img.mime_type or "").startswith("image/")
     return {
         "kind": "audio" if (img.mime_type or "").startswith("audio/") else "image",
         "id": img.id,
-        "url": _public_url(img.filename),
+        "url": url,
+        # Resized WebP versions (the original is served if resizing wouldn't help).
+        "thumb_url": f"{url}?w=320" if is_image else None,
+        "preview_url": f"{url}?w=960" if is_image else None,
         "filename": img.filename,
         "original_name": img.original_name,
         "mime_type": img.mime_type,
@@ -96,6 +101,8 @@ def delete_upload(user, image_id):
     path = os.path.join(current_app.config["UPLOAD_FOLDER"], img.filename)
     if os.path.exists(path):
         os.remove(path)
+    from .thumbs import remove_all
+    remove_all(img)
     db.session.delete(img)
     db.session.commit()
     return jsonify({"ok": True})
@@ -103,8 +110,27 @@ def delete_upload(user, image_id):
 
 @bp.get("/uploads/<path:filename>")
 def serve_upload(filename):
-    resp = send_from_directory(current_app.config["UPLOAD_FOLDER"], filename, max_age=31536000,
-                               conditional=True)
+    """An uploaded file. ?w=320 or ?w=960 serves a resized WebP copy of an image instead (made on first
+    request if needed), or the original when resizing wouldn't help."""
+    from .thumbs import WIDTHS, make_thumb, thumb_dir
+    folder = current_app.config["UPLOAD_FOLDER"]
+    width = request.args.get("w", type=int)
+    if width is not None and "/" not in filename:
+        if width not in WIDTHS:
+            raise APIError(f"w must be one of {', '.join(map(str, WIDTHS))}")
+        img = Image.query.filter_by(filename=filename).first()
+        path = make_thumb(img, width) if img is not None else None
+        if path:
+            resp = send_from_directory(thumb_dir(), os.path.basename(path), max_age=31536000, conditional=True,
+                                       mimetype="image/webp")
+            return _upload_headers(resp)
+    if filename.startswith("thumbs/"):
+        raise APIError("Not found", 404)
+    resp = send_from_directory(folder, filename, max_age=31536000, conditional=True)
+    return _upload_headers(resp)
+
+
+def _upload_headers(resp):
     resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"

@@ -64,15 +64,29 @@ def _main_iteration(state):
         prune_attempts(utcnow())
         from .mcp_auth import prune as prune_mcp
         prune_mcp(utcnow())
+        optimize_database()
         state["last_hourly"] = time.time()
+
+
+def optimize_database():
+    """Refresh SQLite's query planner statistics (cheap; only re-analyses tables that changed) and fold the
+    write-ahead log back into the database file."""
+    if not db.engine.url.drivername.startswith("sqlite"):
+        return
+    with db.engine.connect() as conn:
+        conn.exec_driver_sql("PRAGMA optimize")
+        conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
 
 
 def _slow_iteration(state):
     from .backups import maybe_run_backups
     from .ocr import process_pending_ocr
 
+    from .thumbs import backfill
+
     if current_app.config["OCR_ENABLED"]:
         process_pending_ocr(limit=3)
+    backfill(limit=20)
     maybe_run_backups()
 
 

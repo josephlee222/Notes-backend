@@ -82,6 +82,9 @@ class Config:
     # disconnecting the app.
     MCP_REFRESH_GRACE_SECONDS = int(os.environ.get("MCP_REFRESH_GRACE_SECONDS", "30"))
     MCP_ACCESS_LOG = _bool("MCP_ACCESS_LOG", True)
+    # MCP requests running longer than this are cut off with a 504; ones over MCP_SLOW_REQUEST_MS log a warning.
+    MCP_REQUEST_TIMEOUT_SECONDS = int(os.environ.get("MCP_REQUEST_TIMEOUT_SECONDS", "120"))
+    MCP_SLOW_REQUEST_MS = int(os.environ.get("MCP_SLOW_REQUEST_MS", "2000"))
     MCP_IDLE_REVOKE_DAYS = int(os.environ.get("MCP_IDLE_REVOKE_DAYS", "90"))
     MCP_AUDIT_RETENTION_DAYS = int(os.environ.get("MCP_AUDIT_RETENTION_DAYS", "90"))
     MCP_CALLS_PER_MINUTE = int(os.environ.get("MCP_CALLS_PER_MINUTE", "120"))

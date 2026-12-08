@@ -20,4 +20,10 @@ def _sqlite_pragmas(dbapi_conn, _record):
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")
         cur.execute("PRAGMA busy_timeout=5000")
+        # Safe with WAL: a power cut can lose the last commits but never corrupts the database, and each
+        # commit no longer waits for a disk sync.
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.execute("PRAGMA cache_size=-16000")  # 16 MB page cache per connection
+        cur.execute("PRAGMA mmap_size=134217728")  # read through a 128 MB memory map
+        cur.execute("PRAGMA temp_store=MEMORY")
         cur.close()

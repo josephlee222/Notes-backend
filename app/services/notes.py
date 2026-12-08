@@ -387,6 +387,9 @@ def save_upload(user, stream, original_name):
     )
     db.session.add(img)
     db.session.commit()
+    if mime.startswith("image/"):
+        from ..thumbs import make_all
+        make_all(img)
     return img
 
 

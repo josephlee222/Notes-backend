@@ -1,6 +1,10 @@
 # Notes API
 
 Flask + SQLite (SQLAlchemy, Alembic via Flask-Migrate) backend for the cloud notepad.
+
+SQLite runs in WAL mode with `synchronous=NORMAL` (commits don't wait for a disk sync; a power cut can lose
+the last few commits but can't corrupt the file), a 16 MB page cache, a 128 MB memory map and in-memory temp
+tables. The main worker runs `PRAGMA optimize` and a WAL checkpoint every hour.
 Production: `https://notes-api.cat2.link`. Frontend: `https://notes.cat2.link`.
 
 ## Running locally
@@ -56,6 +60,7 @@ pip install pytest && pytest -q
 | `MCP_TRASH_PER_HOUR` / `MCP_UPLOADS_PER_HOUR` / `OAUTH_MAX_PER_MINUTE` | `50` / `20` / `20` | More limits; the last is per IP for `/oauth/register` and `/oauth/token`. |
 | `MCP_AUDIT_RETENTION_DAYS` | `90` | How long the AI activity log is kept. |
 | `MCP_REFRESH_GRACE_SECONDS` | `30` | A rotated refresh token sent again within this time (a retry) gets new tokens; later reuse disconnects the app. |
+| `MCP_REQUEST_TIMEOUT_SECONDS` / `MCP_SLOW_REQUEST_MS` | `120` / `2000` | MCP requests longer than the first are cut off with a 504; longer than the second are logged as warnings. Each MCP log line names the JSON-RPC method and tool. |
 | `MCP_ACCESS_LOG` | `true` | One log line per MCP request and per tool call (tool, outcome, time taken; never note text or tokens). |
 
 The container runs two supervised background workers (restarted automatically if they exit):
@@ -113,7 +118,7 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 | GET | `/api/config` | | `{allow_registration, push_enabled, vapid_public_key, trash_retention_days}` |
 | POST | `/api/auth/register` | `{username, password, display_name?}` | 201 `{token, user}` |
 | POST | `/api/auth/login` | `{username, password}` | `{token, user}` |
-| GET | `/uploads/<filename>` | | image file (public, immutable cache) |
+| GET | `/uploads/<filename>` | | image file (public, immutable cache); `?w=320` or `?w=960` gives a resized WebP copy |
 | GET | `/api/shared/<share_id>` | | `{title, content, tags, updated_at, author_name}`; 404 if unshared/deleted |
 | GET | `/api/push/vapid-public-key` | | `{key, public_key, enabled}` |
 
@@ -332,6 +337,11 @@ Changing `reminder_at` re-arms it.
 | DELETE | `/api/uploads/<id>` | | `{ok: true}` |
 
 `url` is absolute, e.g. `https://notes-api.cat2.link/uploads/<uuid>.png`; embed it in markdown as `![alt](url)`.
+Images also have `thumb_url` (`url?w=320`) and `preview_url` (`url?w=960`), `null` for audio: resized WebP copies
+for lists and previews. They are made on upload (older images by the slow worker, or on first request) and
+stored in `UPLOAD_FOLDER/thumbs/`; when resizing wouldn't help (small, animated or already compact images) the
+same URL serves the original. Any `/uploads/<file>` URL works with `?w=`, so the app can add it to image URLs
+inside note Markdown too. Thumbnails aren't backed up or counted towards quotas: they can always be rebuilt.
 Image URLs are public (unguessable names) so `<img>` tags work without auth headers.
 
 Uploads also accept audio for voice notes: webm, ogg, m4a/mp4, mp3, wav (detected from the file content).

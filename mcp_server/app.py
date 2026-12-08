@@ -6,6 +6,7 @@ mcp_tokens table. The OAuth authorization server itself is the Flask API (app/oa
 """
 import logging
 import os
+import re
 import threading
 import time
 from urllib.parse import urlparse
@@ -27,6 +28,8 @@ from .tools import register
 
 log = logging.getLogger("notes.mcp")
 access = logging.getLogger("notes.mcp.access")
+METHOD_RE = re.compile(rb'"method"\s*:\s*"([A-Za-z0-9_/.\-]{1,64})"')
+TOOL_RE = re.compile(rb'"name"\s*:\s*"([A-Za-z0-9_\-]{1,64})"')
 
 INSTRUCTIONS = """Notes is the user's personal notepad (Markdown notes with labels, reminders, comments,
 version history, templates and sharing).
@@ -107,6 +110,8 @@ def build(flask_app=None):
     )
     trust_cf = cfg.get("TRUST_CF_CONNECTING_IP", True)
     access_log = cfg.get("MCP_ACCESS_LOG", True)
+    request_timeout = cfg.get("MCP_REQUEST_TIMEOUT_SECONDS", 120)
+    slow_ms = cfg.get("MCP_SLOW_REQUEST_MS", 2000)
     path = urlparse(cfg["MCP_RESOURCE_URL"]).path or "/mcp"
     prm_paths = {"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource" + path}
     prm = JSONResponse({
@@ -134,20 +139,46 @@ def build(flask_app=None):
         await inner(scope, receive, send)
 
     async def _logged(scope, receive, send, ip):
-        """One access-log line per request, in the same shape as the API's gunicorn log."""
+        """One access-log line per request, in the same shape as the API's gunicorn log, naming the JSON-RPC
+        method (and tool), with a time limit so a stuck request can't hold a connection for minutes."""
         started = time.monotonic()
-        status = {"code": 0}
+        state = {"code": 0, "started": False, "head": b""}
+
+        async def peek():
+            message = await receive()
+            if message["type"] == "http.request" and len(state["head"]) < 2048:
+                state["head"] += (message.get("body") or b"")[:2048 - len(state["head"])]
+            return message
 
         async def capture(message):
             if message["type"] == "http.response.start":
-                status["code"] = message["status"]
+                state["code"] = message["status"]
+                state["started"] = True
             await send(message)
+
+        timed_out = False
         try:
-            await inner(scope, receive, capture)
+            with anyio.move_on_after(request_timeout) as scope_cancel:
+                await inner(scope, peek, capture)
+            if scope_cancel.cancelled_caught:
+                timed_out = True
+                if not state["started"]:
+                    await JSONResponse({"jsonrpc": "2.0", "id": None,
+                                        "error": {"code": -32000, "message": "Request took too long"}},
+                                       status_code=504)(scope, receive, capture)
         finally:
-            ua = dict(scope.get("headers") or []).get(b"user-agent", b"-").decode(errors="replace")[:200]
-            access.info('%s "%s %s" %s %dms "%s"', ip or "-", scope["method"], scope["path"], status["code"],
-                        (time.monotonic() - started) * 1000, ua)
+            headers = dict(scope.get("headers") or [])
+            ua = headers.get(b"user-agent", b"-").decode(errors="replace")[:200]
+            m = METHOD_RE.search(state["head"])
+            what = m.group(1).decode() if m else "-"
+            t = TOOL_RE.search(state["head"]) if what == "tools/call" else None
+            if t:
+                what += ":" + t.group(1).decode()
+            ms = (time.monotonic() - started) * 1000
+            level = logging.WARNING if timed_out or ms > slow_ms else logging.INFO
+            access.log(level, '%s "%s %s" %s %dms rpc=%s%s "%s"', ip or "-", scope["method"], scope["path"],
+                       state["code"], ms, what, " TIMED OUT" if timed_out else (" SLOW" if ms > slow_ms else ""),
+                       ua)
 
     asgi.flask_app = flask_app
     asgi.mcp = mcp

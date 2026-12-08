@@ -86,6 +86,10 @@ class User(db.Model):
 
 class Note(db.Model):
     __tablename__ = "notes"
+    __table_args__ = (
+        db.Index("ix_notes_user_synced", "user_id", "synced_at"),    # sync: GET /api/notes?since=
+        db.Index("ix_notes_user_updated", "user_id", "updated_at"),  # lists, newest first
+    )
 
     id = db.Column(db.String(36), primary_key=True, default=new_id)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
@@ -203,6 +207,7 @@ def new_share_id():
 
 class NoteVersion(db.Model):
     __tablename__ = "note_versions"
+    __table_args__ = (db.Index("ix_note_versions_note_created", "note_id", "created_at"),)
 
     id = db.Column(db.Integer, primary_key=True)
     note_id = db.Column(db.String(36), db.ForeignKey("notes.id"), nullable=False, index=True)
