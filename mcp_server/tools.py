@@ -352,7 +352,7 @@ def register(mcp, run, flask_app):
                 data["color"] = color
             if reminder_at:
                 data["reminder_at"] = iso(_when(reminder_at, "reminder_at"))
-            n = svc.create(call.user, data, source=call.source)
+            n = svc.create(call.user, data, source=call.source, app_name=call.grant.name)
             call.touched(n.id)
             return f"Created \"{_title(n)}\" (id `{n.id}`, updated_at {iso(n.updated_at)}). {_link(call, n)}"
         return await run("create_note", "write", fn)

@@ -445,3 +445,25 @@ def test_prune(app, client, user_h):
         prune()
         assert db.session.get(McpGrant, g.id).revoked_at is not None
         assert db.session.get(User, g.user_id) is not None
+
+
+def test_created_by_app(client, user_h, mcp_client):
+    import uuid as _uuid
+    cid = register_client(client)
+    q, verifier, _ = authorize(client, user_h, cid)
+    tok = exchange(client, cid, q["code"], verifier).get_json()
+    text, err = call(mcp_client, tok["access_token"], "create_note", title="By Claude", content="hi")
+    assert not err
+    token = pat(client, user_h)
+    text, err = call(mcp_client, token, "create_note", title="By token", content="hi")
+    assert not err
+    since = "2000-01-01T00:00:00Z"
+    notes = {n["title"]: n for n in client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]}
+    assert notes["By Claude"]["created_by_app"] == "Claude"
+    assert notes["By token"]["created_by_app"] and "access token" not in notes["By token"]["created_by_app"]
+    # set once: user edits through the REST API can't change or clear it
+    nid = notes["By Claude"]["id"]
+    r = client.put(f"/api/notes/{nid}", headers=user_h, json={"title": "Edited", "created_by_app": None}).get_json()
+    assert r["created_by_app"] == "Claude"
+    mine = client.put(f"/api/notes/{_uuid.uuid4()}", headers=user_h, json={"title": "Mine", "created_by_app": "x"}).get_json()
+    assert mine["created_by_app"] is None

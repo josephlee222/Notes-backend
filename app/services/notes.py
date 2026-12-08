@@ -83,11 +83,15 @@ def labels(user):
     return sorted(counts.items(), key=lambda x: x[0].lower())
 
 
-def create(user, data, source=None):
-    """Create a note owned by the user from a dict of fields (title, content, tags, colour...)."""
+def create(user, data, source=None, app_name=None):
+    """Create a note owned by the user from a dict of fields (title, content, tags, colour...).
+
+    app_name: the AI app (MCP grant name) creating it, stored once as created_by_app.
+    """
     from ..notes import _apply
     now = utcnow()
-    note = Note(id=str(uuid.uuid4()), user_id=user.id, created_at=now)
+    note = Note(id=str(uuid.uuid4()), user_id=user.id, created_at=now,
+                created_by_app=str(app_name)[:255] if app_name else None)
     note.title, note.content, note.tags_json = "", "", "[]"
     _apply(note, data, now, is_new=True)
     db.session.add(note)

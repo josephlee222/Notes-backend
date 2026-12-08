@@ -111,6 +111,8 @@ class Note(db.Model):
     encrypted = db.Column(db.Text, nullable=True)
     # Text extracted from images the note embeds (for search).
     ocr_text = db.Column(db.Text, nullable=True)
+    # Name of the AI app (MCP grant / access token) that created the note; set once, never changed.
+    created_by_app = db.Column(db.String(255), nullable=True)
 
     collaborators = db.relationship(
         "NoteCollaborator", backref="note", cascade="all, delete-orphan", lazy="dynamic"
@@ -163,6 +165,7 @@ class Note(db.Model):
             "locked": self.locked,
             "encrypted": self.encrypted,
             "ocr_text": self.ocr_text,
+            "created_by_app": self.created_by_app,
             "title": self.title,
             "content": self.content,
             "pinned": self.pinned,

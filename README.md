@@ -97,7 +97,7 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
   "share_id": null, "purged": false,
   "archived": false, "color": "amber", "is_template": false, "locked": false,
   "owner_id": 1, "owner_name": "alice", "permission": "owner", "collaborator_count": 0,
-  "encrypted": null, "ocr_text": null,
+  "encrypted": null, "ocr_text": null, "created_by_app": null,
   "created_at": "...", "updated_at": "...", "deleted": false, "deleted_at": null }
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
 // /api/auth/me and login/register also return "lock" (opaque client JSON, set via PUT /api/auth/me {lock})
@@ -160,6 +160,9 @@ to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
 Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
 `?q=words` (case-insensitive, every word must match title, content or tags). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+
+`created_by_app` is the name of the AI app (MCP connection or access token) that created the note, or `null`.
+It is set once when the note is created over MCP and can't be changed through the API.
 
 ### Bulk actions, links, calendar, encryption
 
