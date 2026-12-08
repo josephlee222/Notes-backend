@@ -229,8 +229,31 @@ def _public_response(payload):
 def public_profile(username):
     u = _public_user(username)
     nbs = u.notebooks.order_by(Notebook.published_at.desc()).all()
-    return _public_response({"user": _public_user_dict(u), "notebooks": [
-        {k: v for k, v in _nb_dict(nb).items() if k != "id"} for nb in nbs]})
+    out = []
+    for nb in nbs:
+        notes = _notebook_notes(nb)
+        d = {k: v for k, v in _nb_dict(nb, count=len(notes)).items() if k != "id"}
+        d["chapters"] = chapters(nb.label, notes)
+        out.append(d)
+    return _public_response({"user": _public_user_dict(u), "notebooks": out})
+
+
+def _natural_key(s):
+    return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", s.casefold()) if p]
+
+
+def chapters(label, notes, limit=8):
+    """Distinct top-level sub-label names under `label` in these notes, naturally sorted.
+    The casing from the oldest note wins."""
+    prefix = label.lower() + "/"
+    seen = {}
+    for n in sorted(notes, key=lambda n: getattr(n, "created_at", None) or 0):
+        for t in n.tags:
+            if t.lower().startswith(prefix):
+                name = t[len(prefix):].split("/", 1)[0].strip()
+                if name and name.casefold() not in seen:
+                    seen[name.casefold()] = name
+    return sorted(seen.values(), key=_natural_key)[:limit]
 
 
 @bp.get("/public/u/<username>/<slug>")

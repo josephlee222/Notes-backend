@@ -239,7 +239,7 @@ collaborators. When someone loses access, their next `?since` includes `{id, del
 | POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook (slug defaults from the label; 409 if taken) |
 | PATCH | `/api/notebooks/<id>` | `{title?, description?, slug?}` | notebook |
 | DELETE | `/api/notebooks/<id>` | | `{ok}` (unpublish) |
-| GET | `/api/public/u/<username>` | | `{user, notebooks}` (no auth) |
+| GET | `/api/public/u/<username>` | | `{user, notebooks}` (no auth); each notebook adds `chapters`: up to 8 top-level sub-label names, naturally sorted |
 | GET | `/api/public/u/<username>/<slug>` | | `{user, notebook, notes: [{id, title, excerpt, tags, updated_at}]}` (no auth) |
 | GET | `/api/public/u/<username>/<slug>/notes/<note_id>` | | `{user, notebook, note: {id, title, content, tags, updated_at}}` (no auth) |
 | GET | `/api/notes/<id>/comments?since=` | | `{comments, server_time}` |

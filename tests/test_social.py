@@ -176,3 +176,19 @@ def test_og_has_separate_generous_limit(app, client, user_h):
         assert client.get("/api/public/og/u/alice", headers=ip).status_code == 200
     assert client.get("/api/public/og/u/alice", headers=ip).status_code == 429
     social._hits.clear()
+
+
+def test_public_profile_chapters(client, user_h):
+    from app import social
+    social._hits.clear()
+    for tags in (["travel/Japan 2027/Tokyo"], ["Travel/japan 2027/Kyoto"], ["travel/Packing"], ["travel"],
+                 ["travel/Day 10"], ["travel/day 2"], ["work/x"]):
+        _note(client, user_h, title="n", content="x", tags=tags)
+    _note(client, user_h, title="locked", content="x", tags=["travel/Secret"], locked=True)
+    client.post("/api/notebooks", headers=user_h, json={"label": "travel"})
+    client.post("/api/notebooks", headers=user_h, json={"label": "work/x"})
+    nbs = {nb["label"]: nb for nb in client.get("/api/public/u/alice").get_json()["notebooks"]}
+    assert nbs["travel"]["chapters"] == ["day 2", "Day 10", "Japan 2027", "Packing"]
+    assert nbs["work/x"]["chapters"] == []
+    assert len(social.chapters("a", [type("N", (), {"tags": [f"a/c{i}" for i in range(20)]})()])) == 8
+    social._hits.clear()
