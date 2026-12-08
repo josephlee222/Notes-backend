@@ -239,7 +239,8 @@ archived, locked and encrypted notes. Public endpoints allow any origin, are cac
 `PUBLIC_MAX_PER_MINUTE` (120) requests per IP. Content is raw Markdown: render it sanitized.
 
 Comment = `{id, note_id, user_id, username, display_name, body, anchor, resolved, created_at, updated_at, mine, can_edit, can_delete, can_resolve}`.
-Anyone with view access can read and post; encrypted notes return 409. Notes carry `comment_count`, and adding
+Anyone with view access can read and post; encrypted notes return 409. Deleted comments are tombstones:
+`?since=` returns them with `deleted: true` and an empty body. Notes carry `comment_count`, and adding
 or deleting a comment bumps the note in `?since`.
 
 ### Tags and folders

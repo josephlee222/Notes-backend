@@ -269,7 +269,7 @@ def _comment_note(user, note_id, need="view"):
 
 def _get_comment(note, cid):
     c = db.session.get(NoteComment, cid)
-    if c is None or c.note_id != note.id:
+    if c is None or c.note_id != note.id or c.deleted_at is not None:
         raise APIError("Comment not found", 404)
     return c
 
@@ -282,7 +282,9 @@ def list_comments(user, note_id):
     q = note.comments
     since = parse_dt(request.args.get("since"), "since")
     if since:
-        q = q.filter(NoteComment.updated_at > since)
+        q = q.filter(NoteComment.updated_at > since)  # includes tombstones (deleted: true)
+    else:
+        q = q.filter(NoteComment.deleted_at.is_(None))
     perm = note.permission_for(user)
     return jsonify({"comments": [c.to_dict(user, perm) for c in q.order_by(NoteComment.created_at).all()],
                     "server_time": iso(now)})
@@ -301,7 +303,7 @@ def add_comment(user, note_id):
     anchor = data.get("anchor")
     if anchor is not None and not isinstance(anchor, str):
         raise APIError("anchor must be a string")
-    if note.comments.count() >= 1000:
+    if note.comments.filter(NoteComment.deleted_at.is_(None)).count() >= 1000:
         raise APIError("This note has too many comments", 400)
     now = utcnow()
     c = NoteComment(note_id=note.id, user_id=user.id, body=body, anchor=(anchor or None) and anchor[:500],
@@ -343,7 +345,11 @@ def delete_comment(user, note_id, cid):
     c = _get_comment(note, cid)
     if c.user_id != user.id and note.user_id != user.id:
         raise APIError("Only the author or the note owner can delete this comment", 403)
-    db.session.delete(c)
-    _touch(note, utcnow())
+    now = utcnow()
+    c.deleted_at = now
+    c.updated_at = now
+    c.body = ""
+    c.anchor = None
+    _touch(note, now)
     db.session.commit()
     return jsonify({"ok": True})

@@ -153,7 +153,7 @@ class Note(db.Model):
             "collaborator_count": (self._pre["count"] if getattr(self, "_pre", None) is not None
                                    else self.collaborators.count()),
             "comment_count": (self._pre.get("comments", 0) if getattr(self, "_pre", None) is not None
-                              else self.comments.count()),
+                              else self.comments.filter(NoteComment.deleted_at.is_(None)).count()),
             "archived": self.archived,
             "color": self.color,
             "is_template": self.is_template,
@@ -386,7 +386,8 @@ def prefetch_notes(notes, viewer):
         counts.update(dict(db.session.query(NoteCollaborator.note_id, db.func.count())
                            .filter(NoteCollaborator.note_id.in_(chunk)).group_by(NoteCollaborator.note_id).all()))
         comments.update(dict(db.session.query(NoteComment.note_id, db.func.count())
-                             .filter(NoteComment.note_id.in_(chunk)).group_by(NoteComment.note_id).all()))
+                             .filter(NoteComment.note_id.in_(chunk), NoteComment.deleted_at.is_(None))
+                             .group_by(NoteComment.note_id).all()))
         if viewer is not None:
             perms.update(dict(db.session.query(NoteCollaborator.note_id, NoteCollaborator.permission)
                               .filter(NoteCollaborator.note_id.in_(chunk), NoteCollaborator.user_id == viewer.id).all()))
@@ -410,6 +411,7 @@ class NoteComment(db.Model):
     resolved = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    deleted_at = db.Column(db.DateTime, nullable=True)  # tombstone so ?since can report deletions
 
     author = db.relationship("User", backref=db.backref("comments", cascade="all, delete-orphan", lazy="dynamic"))
 
@@ -419,7 +421,8 @@ class NoteComment(db.Model):
             "id": self.id, "note_id": self.note_id, "user_id": self.user_id,
             "username": self.author.username if self.author else None,
             "display_name": (self.author.display_name or self.author.username) if self.author else None,
-            "body": self.body, "anchor": self.anchor, "resolved": self.resolved,
+            "body": "" if self.deleted_at else self.body, "anchor": None if self.deleted_at else self.anchor,
+            "resolved": self.resolved, "deleted": self.deleted_at is not None,
             "created_at": iso(self.created_at), "updated_at": iso(self.updated_at),
             "mine": mine, "can_edit": mine, "can_delete": mine or perm == "owner",
             "can_resolve": perm in ("owner", "edit"),

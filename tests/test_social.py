@@ -122,6 +122,10 @@ def test_comments(client, user_h):
 
     assert client.delete(f"/api/notes/{n['id']}/comments/{c2['id']}", headers=carol_h).status_code == 403
     assert client.delete(f"/api/notes/{n['id']}/comments/{c2['id']}", headers=user_h).status_code == 200
+    tomb = client.get(f"/api/notes/{n['id']}/comments?since={t}", headers=user_h).get_json()["comments"]
+    assert [(c["id"], c["deleted"], c["body"]) for c in tomb] == [(c2["id"], True, "")]
+    assert [c["id"] for c in client.get(f"/api/notes/{n['id']}/comments", headers=user_h).get_json()["comments"]] == [c1["id"]]
+    assert client.delete(f"/api/notes/{n['id']}/comments/{c2['id']}", headers=user_h).status_code == 404
     assert client.delete(f"/api/notes/{n['id']}/comments/{c1['id']}", headers=carol_h).status_code == 200
     assert client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()["comment_count"] == 0
 
