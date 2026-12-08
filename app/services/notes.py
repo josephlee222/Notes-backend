@@ -1,0 +1,391 @@
+"""Note operations shared by the REST API and the MCP server."""
+import base64
+import binascii
+import io
+import json
+import os
+import uuid
+from datetime import timedelta
+
+from flask import current_app
+
+from ..extensions import db
+from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComment, NotePresence, NoteVersion, User,
+                      iso, new_share_id, prefetch_notes, utcnow)
+from ..utils import APIError
+
+
+def _json_like(value):
+    return json.dumps(value).replace("%", r"\%")
+
+
+def _like(term):
+    return "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
+
+
+def filter_notes(q, label=None, folder=None, text=None, archived=None, is_template=None):
+    """Apply the list/search filters used by GET /api/notes and the MCP search tool."""
+    if label:
+        q = q.filter(Note.tags_json.like(f"%{_json_like(label)}%"))
+    if folder:
+        q = q.filter(Note.tags_json.like(f"%{_json_like(folder)}%"))
+    if archived is not None:
+        q = q.filter(Note.archived.is_(bool(archived)))
+    if is_template is not None:
+        q = q.filter(Note.is_template.is_(bool(is_template)))
+    if text:
+        for term in text.split()[:10]:
+            like = _like(term)
+            q = q.filter(Note.encrypted.is_(None), db.or_(
+                Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
+                Note.tags_json.ilike(like, escape="\\"), Note.ocr_text.ilike(like, escape="\\")))
+    return q
+
+
+def is_locked(note):
+    """Locked (PIN) or encrypted notes: their text is never handed to AI apps."""
+    return bool(note.encrypted or note.locked)
+
+
+def accessible_query(user):
+    from ..notes import _accessible_query
+    return _accessible_query(user)
+
+
+def get_note(user, note_id, need="view"):
+    from ..notes import _get_note
+    return _get_note(user, note_id, need)
+
+
+def search(user, text=None, label=None, archived=None, is_template=None, shared_with_me=None, updated_after=None,
+           limit=20, offset=0):
+    q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.purged.is_(False))
+    if text:
+        # Locked notes never match text search; they only show up in plain listings.
+        q = q.filter(Note.locked.is_(False))
+    q = filter_notes(q, label=label, text=text, archived=archived, is_template=is_template)
+    if shared_with_me is True:
+        q = q.filter(Note.user_id != user.id)
+    elif shared_with_me is False:
+        q = q.filter(Note.user_id == user.id)
+    if updated_after is not None:
+        q = q.filter(Note.updated_at > updated_after)
+    total = q.count()
+    notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).offset(offset).limit(limit).all()
+    return prefetch_notes(notes, user), total
+
+
+def labels(user):
+    counts = {}
+    for n in Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.purged.is_(False)).all():
+        for t in n.tags:
+            counts[t] = counts.get(t, 0) + 1
+    return sorted(counts.items(), key=lambda x: x[0].lower())
+
+
+def create(user, data, source=None):
+    """Create a note owned by the user from a dict of fields (title, content, tags, colour...)."""
+    from ..notes import _apply
+    now = utcnow()
+    note = Note(id=str(uuid.uuid4()), user_id=user.id, created_at=now)
+    note.title, note.content, note.tags_json = "", "", "[]"
+    _apply(note, data, now, is_new=True)
+    db.session.add(note)
+    db.session.commit()
+    return note
+
+
+def edit(user, note, data, source=None):
+    """Apply field changes to a note the user can edit, saving a version first when the text changes."""
+    from ..notes import _apply, snapshot
+    if note.purged:
+        raise APIError("Note was permanently deleted", 410)
+    now = utcnow()
+    if source and (("title" in data and data["title"] != note.title)
+                   or ("content" in data and data["content"] != note.content)):
+        snapshot(note, now, force=True, source=source)
+    _apply(note, data, now, owner=note.user_id == user.id)
+    db.session.commit()
+    return note
+
+
+def trash(user, note):
+    if note.user_id != user.id:
+        raise APIError("Only the owner can move this note to the trash", 403)
+    now = utcnow()
+    if note.deleted_at is None:
+        note.deleted_at = now
+    note.updated_at = now
+    note.synced_at = now
+    return note
+
+
+def restore(user, note):
+    if note.user_id != user.id:
+        raise APIError("Only the owner can restore this note", 403)
+    if note.purged:
+        raise APIError("Note was permanently deleted", 410)
+    now = utcnow()
+    note.deleted_at = None
+    note.updated_at = now
+    note.synced_at = now
+    db.session.commit()
+    return note
+
+
+def restore_version(user, note, version_id, source=None):
+    from ..notes import snapshot
+    if note.purged:
+        raise APIError("Note was permanently deleted", 410)
+    v = db.session.get(NoteVersion, version_id)
+    if v is None or v.note_id != note.id:
+        raise APIError("Version not found", 404)
+    now = utcnow()
+    snapshot(note, now, force=True, source=source)
+    note.title, note.content = v.title, v.content
+    note.updated_at = now
+    note.synced_at = now
+    db.session.commit()
+    return note
+
+
+def rename_label(user, old, new):
+    """Rename a label (case-insensitive) on all the user's notes; nested "old/child" labels follow."""
+    from ..notes import clean_tags
+    old = (old or "").strip()
+    new = clean_tags([new or ""])
+    if not old or not new:
+        raise APIError("Both 'from' and 'to' are required")
+    new = new[0]
+    lo = old.lower()
+    now, changed = utcnow(), 0
+    for n in Note.query.filter(Note.user_id == user.id, Note.purged.is_(False)).all():
+        tags = []
+        for t in n.tags:
+            if t.lower() == lo:
+                t = new
+            elif t.lower().startswith(lo + "/"):
+                t = (new + t[len(old):])[:64]
+            tags.append(t)
+        tags = clean_tags(tags)
+        if tags != n.tags:
+            n.tags = tags
+            n.updated_at = now
+            n.synced_at = now
+            changed += 1
+    db.session.commit()
+    return changed
+
+
+def backlinks(user, note):
+    from ..notes import WIKI_LINK, _live_accessible
+    pats = ["%[[" + note.id + "%"]
+    if note.title and not note.encrypted:
+        pats.append("%[[" + note.title.replace("%", r"\%").replace("_", r"\_") + "%")
+    q = _live_accessible(user).filter(Note.id != note.id, db.or_(*[Note.content.ilike(p, escape="\\") for p in pats]))
+    out = []
+    targets = {note.id.lower(), (note.title or "").strip().lower()} - {""}
+    for n in q.order_by(Note.updated_at.desc()).limit(200).all():
+        found = {m.strip().lower() for m in WIKI_LINK.findall(n.content or "")}
+        if found & targets:
+            out.append(n)
+    return out
+
+
+# ---- comments ----------------------------------------------------------------
+
+MAX_COMMENT = 5000
+
+
+def comment_note(user, note_id, need="view"):
+    note = get_note(user, note_id, need)
+    if note.encrypted:
+        raise APIError("Encrypted notes cannot have comments", 409)
+    if note.purged:
+        raise APIError("Note was permanently deleted", 410)
+    return note
+
+
+def add_comment(user, note, body, anchor=None):
+    body = str(body or "").strip()
+    if not body:
+        raise APIError("Comment cannot be empty")
+    if len(body) > MAX_COMMENT:
+        raise APIError(f"Comments are limited to {MAX_COMMENT} characters")
+    if anchor is not None and not isinstance(anchor, str):
+        raise APIError("anchor must be a string")
+    if note.comments.filter(NoteComment.deleted_at.is_(None)).count() >= 1000:
+        raise APIError("This note has too many comments", 400)
+    now = utcnow()
+    c = NoteComment(note_id=note.id, user_id=user.id, body=body, anchor=(anchor or None) and anchor[:500],
+                    created_at=now, updated_at=now)
+    db.session.add(c)
+    note.synced_at = now  # so other devices see the new comment_count on their next sync
+    db.session.commit()
+    return c
+
+
+def set_comment_resolved(user, note, comment_id, resolved):
+    c = db.session.get(NoteComment, comment_id)
+    if c is None or c.note_id != note.id or c.deleted_at is not None:
+        raise APIError("Comment not found", 404)
+    if note.permission_for(user) not in ("owner", "edit"):
+        raise APIError("Only the owner or editors can resolve comments", 403)
+    c.resolved = bool(resolved)
+    c.updated_at = utcnow()
+    db.session.commit()
+    return c
+
+
+# ---- sharing -----------------------------------------------------------------
+
+def add_collaborator(user, note, username, permission="edit"):
+    if note.user_id != user.id:
+        raise APIError("Only the owner can do that", 403)
+    if note.deleted_at is not None:
+        raise APIError("Cannot share a deleted note", 400)
+    if note.encrypted:
+        raise APIError("Encrypted notes cannot have collaborators", 409)
+    if permission not in ("edit", "view"):
+        raise APIError("permission must be 'edit' or 'view'")
+    username = (username or "").strip()
+    other = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+    if other is None or not other.is_active:
+        raise APIError("User not found", 404)
+    if other.id == user.id:
+        raise APIError("You already own this note", 400)
+    now = utcnow()
+    c = note.collaborators.filter_by(user_id=other.id).first()
+    created = c is None
+    if created:
+        c = NoteCollaborator(note_id=note.id, user_id=other.id, permission=permission, created_at=now)
+        db.session.add(c)
+    else:
+        c.permission = permission
+    note.synced_at = now
+    db.session.commit()
+    return c, created
+
+
+def remove_collaborator(user, note, user_id):
+    if note.user_id != user.id and user_id != user.id:
+        raise APIError("Only the owner can remove other collaborators", 403)
+    c = note.collaborators.filter_by(user_id=user_id).first()
+    if c is None:
+        raise APIError("Collaborator not found", 404)
+    now = utcnow()
+    db.session.delete(c)
+    db.session.add(AccessRevocation(note_id=note.id, user_id=user_id, created_at=now))
+    NotePresence.query.filter_by(note_id=note.id, user_id=user_id).delete()
+    note.synced_at = now
+    db.session.commit()
+
+
+def share_link(user, note, enabled):
+    if note.user_id != user.id:
+        raise APIError("Only the owner can do that", 403)
+    now = utcnow()
+    if enabled:
+        if note.deleted_at is not None:
+            raise APIError("Cannot share a deleted note", 400)
+        if note.encrypted:
+            raise APIError("Encrypted notes cannot be shared publicly", 409)
+        if not note.share_id:
+            note.share_id = new_share_id()
+            note.synced_at = now
+    elif note.share_id:
+        note.share_id = None
+        note.synced_at = now
+    db.session.commit()
+    return note.share_id
+
+
+def share_url(share_id):
+    return f"{current_app.config['FRONTEND_URL']}/s/{share_id}"
+
+
+# ---- uploads -----------------------------------------------------------------
+
+def save_upload(user, stream, original_name):
+    """Validate and store an uploaded image or audio file from a binary stream. Returns the Image row."""
+    from PIL import Image as PILImage
+
+    from ..uploads import ALLOWED_FORMATS, AUDIO_TYPES, sniff_audio
+    head = stream.read(16)
+    stream.seek(0)
+    audio_ext = sniff_audio(head)
+    if audio_ext:
+        ext, mime = audio_ext, AUDIO_TYPES[audio_ext]
+    else:
+        try:
+            with PILImage.open(stream) as im:
+                fmt = im.format
+                im.verify()
+        except Exception:
+            raise APIError("Unsupported file: upload an image (jpeg, png, gif, webp) or audio "
+                           "(webm, ogg, m4a/mp4, mp3, wav)", 415)
+        if fmt not in ALLOWED_FORMATS:
+            raise APIError("Unsupported image type (jpeg, png, gif, webp only)", 415)
+        ext, mime = ALLOWED_FORMATS[fmt]
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    stream.seek(0)
+    if size > current_app.config["MAX_CONTENT_LENGTH"]:
+        raise APIError("File is too large", 413)
+    if user.storage_quota is not None and user.storage_used + size > user.storage_quota:
+        raise APIError("Storage quota exceeded", 413)
+    image_id = str(uuid.uuid4())
+    filename = f"{image_id}.{ext}"
+    folder = current_app.config["UPLOAD_FOLDER"]
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, filename)
+    with open(path, "wb") as f:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+    img = Image(
+        id=image_id, user_id=user.id, filename=filename,
+        original_name=os.path.basename(original_name or filename)[:255], mime_type=mime,
+        size=os.path.getsize(path),
+        ocr_status="pending" if (mime.startswith("image/") and current_app.config["OCR_ENABLED"]) else "skipped",
+    )
+    db.session.add(img)
+    db.session.commit()
+    return img
+
+
+def save_base64_image(user, data_b64, filename):
+    if not isinstance(data_b64, str) or not data_b64:
+        raise APIError("data must be base64 text")
+    if data_b64.startswith("data:") and "," in data_b64:
+        data_b64 = data_b64.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(data_b64, validate=False)
+    except (binascii.Error, ValueError):
+        raise APIError("data is not valid base64")
+    if not raw:
+        raise APIError("data is empty")
+    img = save_upload(user, io.BytesIO(raw), filename or "image")
+    if not (img.mime_type or "").startswith("image/"):
+        raise APIError("Only images can be uploaded here", 415)
+    return img
+
+
+# ---- reminders ---------------------------------------------------------------
+
+def reminders_between(user, start, end):
+    base = accessible_query(user).filter(Note.deleted_at.is_(None))
+    return prefetch_notes(base.filter(Note.reminder_at >= start, Note.reminder_at <= end)
+                          .order_by(Note.reminder_at).all(), user)
+
+
+def trash_list(user):
+    days = current_app.config["TRASH_RETENTION_DAYS"]
+    notes = Note.query.filter(Note.user_id == user.id, Note.deleted_at.isnot(None), Note.purged.is_(False)) \
+        .order_by(Note.deleted_at.desc()).all()
+    return [(n, n.deleted_at + timedelta(days=days)) for n in notes]
+
+
+__all__ = ["filter_notes", "is_locked", "search", "labels", "create", "edit", "trash", "restore", "iso"]

@@ -11,3 +11,5 @@ pywebpush==2.5.0
 PyYAML==6.0.4
 pytesseract==0.3.13
 boto3==1.44.19
+mcp==2.3.0
+uvicorn==0.56.0

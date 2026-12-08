@@ -78,6 +78,7 @@ def test_health_reports_workers(app, client, tmp_path):
     with app.app_context():
         worker.beat("main")
         worker.beat("slow")
+        worker.beat("mcp")  # the MCP server process beats too
     r = client.get("/api/health")
     assert r.status_code == 200 and r.get_json()["workers"]["slow"]["ok"]
     old = time.time() - 120

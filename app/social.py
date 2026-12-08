@@ -301,24 +301,11 @@ def list_comments(user, note_id):
 @bp.post("/notes/<note_id>/comments")
 @login_required
 def add_comment(user, note_id):
+    from .services.notes import add_comment as add
+
     note = _comment_note(user, note_id)
     data = request.get_json(silent=True) or {}
-    body = str(data.get("body") or "").strip()
-    if not body:
-        raise APIError("Comment cannot be empty")
-    if len(body) > MAX_COMMENT:
-        raise APIError(f"Comments are limited to {MAX_COMMENT} characters")
-    anchor = data.get("anchor")
-    if anchor is not None and not isinstance(anchor, str):
-        raise APIError("anchor must be a string")
-    if note.comments.filter(NoteComment.deleted_at.is_(None)).count() >= 1000:
-        raise APIError("This note has too many comments", 400)
-    now = utcnow()
-    c = NoteComment(note_id=note.id, user_id=user.id, body=body, anchor=(anchor or None) and anchor[:500],
-                    created_at=now, updated_at=now)
-    db.session.add(c)
-    _touch(note, now)  # so other devices see the new comment_count on their next sync
-    db.session.commit()
+    c = add(user, note, data.get("body"), data.get("anchor"))
     return jsonify(c.to_dict(user, note.permission_for(user))), 201
 
 

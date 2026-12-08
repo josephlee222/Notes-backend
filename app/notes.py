@@ -6,7 +6,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
-                     new_share_id, utcnow)
+                     utcnow)
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("notes", __name__, url_prefix="/api")
@@ -99,17 +99,23 @@ def _touch(note, now):
     note.synced_at = now
 
 
-def snapshot(note, now, force=False):
-    """Save the note's current title/content as a version before it changes."""
+def snapshot(note, now, force=False, source=None):
+    """Save the note's current title/content as a version before it changes.
+
+    source: name of the AI app about to edit the note (MCP), shown in History.
+    """
     if note.encrypted or not (note.title or note.content):
         return
     latest = note.versions.first()
     if latest and latest.title == note.title and latest.content == note.content:
+        if source and not latest.source:
+            latest.source = source
         return
     interval = timedelta(seconds=current_app.config["VERSION_INTERVAL_SECONDS"])
     if not force and latest and now - latest.created_at < interval:
         return
-    db.session.add(NoteVersion(note_id=note.id, title=note.title, content=note.content, created_at=now))
+    db.session.add(NoteVersion(note_id=note.id, title=note.title, content=note.content, created_at=now,
+                               source=source))
     db.session.flush()
     limit = current_app.config["MAX_VERSIONS_PER_NOTE"]
     old = note.versions.offset(limit).all()
@@ -221,19 +227,11 @@ def list_notes(user):
         include_deleted = request.args.get("include_deleted", "false").lower() in ("1", "true")
         if not include_deleted:
             q = q.filter(Note.deleted_at.is_(None))
-    if request.args.get("tag"):
-        q = q.filter(Note.tags_json.like(f'%{_json_str(request.args["tag"])}%'))
-    if request.args.get("folder"):
-        q = q.filter(Note.tags_json.like(f'%{_json_str(request.args["folder"])}%'))
-    for flag in ("archived", "is_template"):
-        if flag in request.args:
-            q = q.filter(getattr(Note, flag).is_(request.args[flag].lower() in ("1", "true")))
-    if request.args.get("q"):
-        for term in request.args["q"].split()[:10]:
-            like = "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
-            q = q.filter(Note.encrypted.is_(None), db.or_(
-                Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
-                Note.tags_json.ilike(like, escape="\\"), Note.ocr_text.ilike(like, escape="\\")))
+    from .services.notes import filter_notes
+
+    flags = {f: request.args[f].lower() in ("1", "true") for f in ("archived", "is_template") if f in request.args}
+    q = filter_notes(q, label=request.args.get("tag") or None, folder=request.args.get("folder") or None,
+                     text=request.args.get("q") or None, **flags)
     notes = prefetch_notes(q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all(), user)
     out = [n.to_dict() for n in notes]
     seen = {n["id"] for n in out}
@@ -444,27 +442,20 @@ def _share_url(share_id):
 @bp.post("/notes/<note_id>/share")
 @login_required
 def share_note(user, note_id):
+    from .services.notes import share_link
+
     note = _get_owned(user, note_id)
-    if note.deleted_at is not None:
-        raise APIError("Cannot share a deleted note", 400)
-    if note.encrypted:
-        raise APIError("Encrypted notes cannot be shared publicly", 409)
-    now = utcnow()
-    if not note.share_id:
-        note.share_id = new_share_id()
-        _touch(note, now)
-        db.session.commit()
-    return jsonify({"share_id": note.share_id, "url": _share_url(note.share_id), "note": note.to_dict()})
+    share_id = share_link(user, note, True)
+    return jsonify({"share_id": share_id, "url": _share_url(share_id), "note": note.to_dict()})
 
 
 @bp.delete("/notes/<note_id>/share")
 @login_required
 def unshare_note(user, note_id):
+    from .services.notes import share_link
+
     note = _get_owned(user, note_id)
-    if note.share_id:
-        note.share_id = None
-        _touch(note, utcnow())
-        db.session.commit()
+    share_link(user, note, False)
     return jsonify(note.to_dict())
 
 
@@ -512,30 +503,10 @@ def _all_user_notes(user):
 @login_required
 def rename_tag(user):
     """Rename a label (case-insensitive). Nested labels ("old/child") are renamed too."""
+    from .services.notes import rename_label
+
     data = request.get_json(silent=True) or {}
-    old = (data.get("from") or "").strip()
-    new = clean_tags([data.get("to") or ""])
-    if not old or not new:
-        raise APIError("Both 'from' and 'to' are required")
-    new = new[0]
-    lo = old.lower()
-    now, n_changed = utcnow(), 0
-    for n in _all_user_notes(user):
-        tags = []
-        for t in n.tags:
-            if t.lower() == lo:
-                t = new
-            elif t.lower().startswith(lo + "/"):
-                t = (new + t[len(old):])[:64]
-            tags.append(t)
-        tags = clean_tags(tags)
-        if tags != n.tags:
-            n.tags = tags
-            n.updated_at = now
-            _touch(n, now)
-            n_changed += 1
-    db.session.commit()
-    return jsonify({"updated": n_changed})
+    return jsonify({"updated": rename_label(user, data.get("from"), data.get("to"))})
 
 
 @bp.delete("/tags/<path:name>")
@@ -573,50 +544,20 @@ def list_collaborators(user, note_id):
 @bp.post("/notes/<note_id>/collaborators")
 @login_required
 def add_collaborator(user, note_id):
+    from .services.notes import add_collaborator as add
+
     note = _get_owned(user, note_id)
-    if note.deleted_at is not None:
-        raise APIError("Cannot share a deleted note", 400)
-    if note.encrypted:
-        raise APIError("Encrypted notes cannot have collaborators", 409)
     data = request.get_json(silent=True) or {}
-    perm = data.get("permission", "edit")
-    if perm not in ("edit", "view"):
-        raise APIError("permission must be 'edit' or 'view'")
-    username = (data.get("username") or "").strip()
-    other = User.query.filter(db.func.lower(User.username) == username.lower()).first()
-    if other is None or not other.is_active:
-        raise APIError("User not found", 404)
-    if other.id == user.id:
-        raise APIError("You already own this note", 400)
-    now = utcnow()
-    c = note.collaborators.filter_by(user_id=other.id).first()
-    status = 200
-    if c is None:
-        c = NoteCollaborator(note_id=note.id, user_id=other.id, permission=perm, created_at=now)
-        db.session.add(c)
-        status = 201
-    else:
-        c.permission = perm
-    _touch(note, now)
-    db.session.commit()
-    return jsonify(c.to_dict()), status
+    c, created = add(user, note, data.get("username"), data.get("permission", "edit"))
+    return jsonify(c.to_dict()), 201 if created else 200
 
 
 @bp.delete("/notes/<note_id>/collaborators/<int:user_id>")
 @login_required
 def remove_collaborator(user, note_id, user_id):
-    note = _get_note(user, note_id)
-    if note.user_id != user.id and user_id != user.id:
-        raise APIError("Only the owner can remove other collaborators", 403)
-    c = note.collaborators.filter_by(user_id=user_id).first()
-    if c is None:
-        raise APIError("Collaborator not found", 404)
-    now = utcnow()
-    db.session.delete(c)
-    db.session.add(AccessRevocation(note_id=note.id, user_id=user_id, created_at=now))
-    NotePresence.query.filter_by(note_id=note.id, user_id=user_id).delete()
-    _touch(note, now)
-    db.session.commit()
+    from .services.notes import remove_collaborator as remove
+
+    remove(user, _get_note(user, note_id), user_id)
     return jsonify({"ok": True})
 
 
@@ -728,18 +669,11 @@ def _live_accessible(user):
 @bp.get("/notes/<note_id>/backlinks")
 @login_required
 def backlinks(user, note_id):
+    from .services.notes import backlinks as find
+
     note = _get_note(user, note_id)
-    pats = ["%[[" + note.id + "%"]
-    if note.title and not note.encrypted:
-        pats.append("%[[" + note.title.replace("%", r"\%").replace("_", r"\_") + "%")
-    q = _live_accessible(user).filter(Note.id != note.id, db.or_(*[Note.content.ilike(p, escape="\\") for p in pats]))
-    out = []
-    targets = {note.id.lower(), (note.title or "").strip().lower()} - {""}
-    for n in q.order_by(Note.updated_at.desc()).limit(200).all():
-        links = {m.strip().lower() for m in WIKI_LINK.findall(n.content or "")}
-        if links & targets:
-            out.append({"id": n.id, "title": n.title, "updated_at": iso(n.updated_at)})
-    return jsonify({"notes": out})
+    return jsonify({"notes": [{"id": n.id, "title": n.title, "updated_at": iso(n.updated_at)}
+                              for n in find(user, note)]})
 
 
 @bp.get("/notes/resolve")

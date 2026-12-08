@@ -2,6 +2,7 @@
 
 - "main": reminders (every REMINDER_POLL_SECONDS), hourly trash purge and auth-attempt pruning.
 - "slow": OCR of new images and backups, so long jobs never delay reminders.
+- "mcp": not a worker loop; the MCP server process (mcp_server/) writes this heartbeat while it runs.
 
 Each worker writes a heartbeat file; /api/health reports a stale or missing one. The entrypoint
 restarts a worker process if it exits.
@@ -17,7 +18,7 @@ from .extensions import db
 from .models import utcnow
 
 log = logging.getLogger(__name__)
-KINDS = ("main", "slow")
+KINDS = ("main", "slow", "mcp")
 STARTED_AT = time.time()
 
 
@@ -38,6 +39,8 @@ def worker_status():
     stale = current_app.config["WORKER_STALE_SECONDS"]
     out = {}
     for kind in KINDS:
+        if kind == "mcp" and not current_app.config.get("MCP_ENABLED", True):
+            continue  # the MCP server process is not started when MCP is off
         try:
             age = time.time() - os.path.getmtime(heartbeat_path(kind))
         except OSError:
@@ -59,6 +62,8 @@ def _main_iteration(state):
     if time.time() - state["last_hourly"] > 3600:
         purge_expired_trash()
         prune_attempts(utcnow())
+        from .mcp_auth import prune as prune_mcp
+        prune_mcp(utcnow())
         state["last_hourly"] = time.time()
 
 
@@ -72,7 +77,7 @@ def _slow_iteration(state):
 
 
 def run_worker(kind):
-    if kind not in KINDS:
+    if kind not in ("main", "slow"):
         raise ValueError(f"unknown worker kind {kind!r}")
     interval = current_app.config["REMINDER_POLL_SECONDS"] if kind == "main" else 30
     step = _main_iteration if kind == "main" else _slow_iteration

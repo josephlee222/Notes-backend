@@ -1,0 +1,168 @@
+"""Per-call checks for MCP tools: who is calling, scopes, switches, rate limits, audit, confirmations."""
+import contextvars
+import hashlib
+import json
+from datetime import timedelta
+
+import anyio
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.mcpserver.exceptions import ToolError
+
+from app.extensions import db
+from app.mcp_auth import grant_problem, mcp_globally_enabled, touch_grant
+from app.models import McpAudit, McpGrant, User, utcnow
+from app.utils import APIError
+
+client_ip_var = contextvars.ContextVar("client_ip", default=None)
+
+SCOPE_FOR = {"read": "notes:read", "write": "notes:write", "trash": "notes:trash", "share": "notes:share"}
+SCOPE_WORDS = {"notes:read": "read your notes", "notes:write": "create and edit notes",
+               "notes:trash": "move notes to the trash", "notes:share": "share notes with people"}
+CONFIRM_SECONDS = 300
+
+
+class Call:
+    """What a tool gets: the user, the grant, and places to record what it touched."""
+
+    def __init__(self, user, grant, cfg):
+        self.user, self.grant, self.cfg = user, grant, cfg
+        self.note_ids, self.count, self.summary, self.outcome = [], 0, None, "ok"
+
+    @property
+    def source(self):
+        return self.grant.name if self.grant.kind == "oauth" else f"{self.grant.name} (access token)"
+
+    def touched(self, *ids):
+        for i in ids:
+            if i and i not in self.note_ids:
+                self.note_ids.append(i)
+
+
+def _audit(user_id, grant, tool, kind, outcome, call=None, summary=None, ip=None):
+    db.session.add(McpAudit(
+        user_id=user_id, grant_id=grant.id if grant else None, client_name=grant.name if grant else None,
+        tool=tool, kind=kind, outcome=outcome,
+        note_ids=json.dumps(call.note_ids[:50]) if call and call.note_ids else None,
+        count=(call.count or len(call.note_ids)) if call else 0,
+        summary=(summary or (call.summary if call else None) or "")[:255] or None, ip=ip, created_at=utcnow()))
+    db.session.commit()
+
+
+def _rate_limited(cfg, grant, tool, kind, now, extra=0):
+    """Return a message if this call would exceed a limit, else None."""
+    q = McpAudit.query.filter(McpAudit.grant_id == grant.id)
+    minute = now - timedelta(minutes=1)
+    if q.filter(McpAudit.created_at > minute).count() >= cfg["MCP_CALLS_PER_MINUTE"]:
+        return "Too many requests: limit is {} calls a minute".format(cfg["MCP_CALLS_PER_MINUTE"]), 60
+    if kind != "read":
+        writes = q.filter(McpAudit.kind != "read", McpAudit.outcome == "ok")
+        if writes.filter(McpAudit.created_at > minute).count() >= cfg["MCP_WRITES_PER_MINUTE"]:
+            return "Too many changes: limit is {} a minute".format(cfg["MCP_WRITES_PER_MINUTE"]), 60
+        if writes.filter(McpAudit.created_at > now - timedelta(days=1)).count() >= cfg["MCP_WRITES_PER_DAY"]:
+            return "Daily limit of {} changes reached".format(cfg["MCP_WRITES_PER_DAY"]), 3600
+    if tool == "trash_note":
+        hour = q.filter(McpAudit.tool == "trash_note", McpAudit.outcome == "ok",
+                        McpAudit.created_at > now - timedelta(hours=1))
+        done = hour.with_entities(db.func.coalesce(db.func.sum(McpAudit.count), 0)).scalar()
+        if done + extra > cfg["MCP_TRASH_PER_HOUR"]:
+            return "At most {} notes an hour can be moved to the trash".format(cfg["MCP_TRASH_PER_HOUR"]), 3600
+    if tool == "upload_image":
+        n = q.filter(McpAudit.tool == "upload_image", McpAudit.outcome == "ok",
+                     McpAudit.created_at > now - timedelta(hours=1)).count()
+        if n >= cfg["MCP_UPLOADS_PER_HOUR"]:
+            return "At most {} uploads an hour".format(cfg["MCP_UPLOADS_PER_HOUR"]), 3600
+    return None
+
+
+def make_runner(flask_app):
+    async def run(tool, kind, fn, extra=0):
+        """Run fn(call) in a worker thread inside the Flask app context, with every check around it."""
+        token = get_access_token()
+        if token is None or not token.claims or "grant_id" not in token.claims:
+            raise ToolError("Not signed in")
+        grant_id = token.claims["grant_id"]
+        ip = client_ip_var.get()
+
+        def work():
+            with flask_app.app_context():
+                cfg = flask_app.config
+                grant = db.session.get(McpGrant, grant_id)
+                user = db.session.get(User, grant.user_id) if grant else None
+                problem = grant_problem(grant, user)
+                if problem:
+                    raise ToolError(problem)
+                if not mcp_globally_enabled():
+                    raise ToolError("AI app access is turned off on this Notes server.")
+                if not user.mcp_enabled:
+                    raise ToolError("AI app access is turned off in this user's Notes settings "
+                                    "(Settings > Use with AI > Allow AI apps).")
+                scope = SCOPE_FOR[kind]
+                if scope not in grant.scope_list:
+                    _audit(user.id, grant, tool, kind, "denied", summary=f"missing {scope}", ip=ip)
+                    raise ToolError(f"This connection isn't allowed to {SCOPE_WORDS[scope]}. The user can "
+                                    f"reconnect the app and turn on \"{SCOPE_WORDS[scope].capitalize()}\".")
+                now = utcnow()
+                limited = _rate_limited(cfg, grant, tool, kind, now, extra)
+                if limited:
+                    _audit(user.id, grant, tool, kind, "limited", summary=limited[0], ip=ip)
+                    raise ToolError(f"{limited[0]}. Try again in about {limited[1] // 60 or 1} minute(s).")
+                touch_grant(grant, ip)
+                call = Call(user, grant, cfg)
+                try:
+                    result = fn(call)
+                except ToolError as e:
+                    db.session.rollback()
+                    _audit(user.id, grant, tool, kind, "error", call, summary=str(e), ip=ip)
+                    raise
+                except APIError as e:
+                    db.session.rollback()
+                    _audit(user.id, grant, tool, kind, "error", call, summary=e.message, ip=ip)
+                    raise ToolError(e.message)
+                except Exception:
+                    db.session.rollback()
+                    _audit(user.id, grant, tool, kind, "error", call, summary="internal error", ip=ip)
+                    raise
+                _audit(user.id, grant, tool, kind, call.outcome, call, ip=ip)
+                return result
+
+        # The app context's teardown removes the thread's SQLAlchemy session.
+        return await anyio.to_thread.run_sync(work)
+
+    return run
+
+
+# ---- confirmation tokens -----------------------------------------------------
+
+def _serializer(flask_app):
+    return URLSafeTimedSerializer(flask_app.config["SECRET_KEY"], salt="mcp-confirm")
+
+
+def _digest(tool, args):
+    return hashlib.sha256(json.dumps([tool, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
+def confirm_token(flask_app, call, tool, args):
+    return _serializer(flask_app).dumps({"g": call.grant.id, "h": _digest(tool, args)})
+
+
+def check_confirm(flask_app, call, tool, args, token):
+    """True if token confirms exactly this call (same grant, tool and arguments, under 5 minutes old)."""
+    if not token:
+        return False
+    try:
+        data = _serializer(flask_app).loads(token, max_age=CONFIRM_SECONDS)
+    except BadSignature:
+        raise ToolError("confirm_token is invalid or older than 5 minutes. Call again without it to get a new "
+                        "preview, and confirm with the user.")
+    if data.get("g") != call.grant.id or data.get("h") != _digest(tool, args):
+        raise ToolError("confirm_token does not match these arguments. Call again without it to get a new preview.")
+    return True
+
+
+def needs_confirmation(call, preview, token):
+    call.outcome = "confirm"
+    call.summary = preview[:255]
+    return (f"Nothing has changed yet. {preview}\n\nShow this to the user and ask them to confirm. "
+            f"If they agree, call this tool again with the same arguments and confirm_token=\"{token}\" "
+            f"(valid for 5 minutes).")

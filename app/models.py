@@ -37,6 +37,8 @@ class User(db.Model):
     last_seen_at = db.Column(db.DateTime, nullable=True)
     # Bumped on password change / "sign out everywhere"; tokens carry it and older ones are rejected.
     token_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    # "Allow AI apps": the user's own switch for MCP access (off until they turn it on).
+    mcp_enabled = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
@@ -72,6 +74,7 @@ class User(db.Model):
             "storage_used": self.storage_used,
             "storage_quota": self.storage_quota,
             "last_seen_at": iso(self.last_seen_at),
+            "mcp_enabled": bool(self.mcp_enabled),
         }
         if with_stats:
             d["note_count"] = self.notes.filter(Note.deleted_at.is_(None)).count()
@@ -203,6 +206,8 @@ class NoteVersion(db.Model):
     title = db.Column(db.String(255), nullable=False, default="")
     content = db.Column(db.Text, nullable=False, default="")
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # Set when the version was saved just before an AI app (MCP) edited the note: the app's name.
+    source = db.Column(db.String(120), nullable=True)
 
     def to_dict(self):
         return {
@@ -211,6 +216,7 @@ class NoteVersion(db.Model):
             "content": self.content,
             "created_at": iso(self.created_at),
             "size": len(self.content or ""),
+            "source": self.source,
         }
 
 
@@ -444,3 +450,127 @@ class Notebook(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
     owner = db.relationship("User", backref=db.backref("notebooks", cascade="all, delete-orphan", lazy="dynamic"))
+
+
+# ---- MCP: OAuth clients, grants, tokens, audit -------------------------------
+
+class AppSetting(db.Model):
+    """Small runtime key/value settings an admin can change without a redeploy."""
+    __tablename__ = "app_settings"
+
+    key = db.Column(db.String(64), primary_key=True)
+    value = db.Column(db.Text, nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class OAuthClient(db.Model):
+    """An OAuth client: registered through DCR, or identified by a Client ID Metadata Document URL."""
+    __tablename__ = "oauth_clients"
+
+    client_id = db.Column(db.String(512), primary_key=True)
+    kind = db.Column(db.String(8), nullable=False)  # dcr | cimd
+    name = db.Column(db.String(255), nullable=False, default="")
+    redirect_uris_json = db.Column("redirect_uris", db.Text, nullable=False, default="[]")
+    client_uri = db.Column(db.String(512), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    fetched_at = db.Column(db.DateTime, nullable=True)  # CIMD: when the metadata document was last read
+
+    @property
+    def redirect_uris(self):
+        try:
+            return json.loads(self.redirect_uris_json or "[]")
+        except ValueError:
+            return []
+
+    @redirect_uris.setter
+    def redirect_uris(self, value):
+        self.redirect_uris_json = json.dumps(list(value or []))
+
+
+class OAuthCode(db.Model):
+    __tablename__ = "oauth_codes"
+
+    code_hash = db.Column(db.String(64), primary_key=True)
+    client_id = db.Column(db.String(512), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    grant_id = db.Column(db.Integer, db.ForeignKey("mcp_grants.id", ondelete="CASCADE"), nullable=False)
+    scopes = db.Column(db.String(255), nullable=False)
+    code_challenge = db.Column(db.String(128), nullable=False)
+    redirect_uri = db.Column(db.String(1024), nullable=False)
+    resource = db.Column(db.String(512), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    used = db.Column(db.Boolean, nullable=False, default=False)
+
+
+class McpGrant(db.Model):
+    """One connected app (OAuth) or personal access token. Revoking it kills all its tokens."""
+    __tablename__ = "mcp_grants"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = db.Column(db.String(8), nullable=False)  # oauth | pat
+    client_id = db.Column(db.String(512), nullable=True, index=True)
+    name = db.Column(db.String(255), nullable=False)
+    scopes = db.Column(db.String(255), nullable=False)
+    token_version = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    last_used_at = db.Column(db.DateTime, nullable=True)
+    last_ip = db.Column(db.String(64), nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=True)  # access tokens' hard expiry (PATs)
+    revoked_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship("User", backref=db.backref("mcp_grants", cascade="all, delete-orphan", lazy="dynamic"))
+
+    @property
+    def scope_list(self):
+        return [s for s in (self.scopes or "").split() if s]
+
+    def to_dict(self, prefix=None):
+        return {
+            "id": self.id, "kind": self.kind, "name": self.name, "scopes": self.scope_list,
+            "client_id": self.client_id if self.kind == "oauth" else None,
+            "created_at": iso(self.created_at), "last_used_at": iso(self.last_used_at),
+            "expires_at": iso(self.expires_at), "revoked": self.revoked_at is not None, "prefix": prefix,
+        }
+
+
+class McpToken(db.Model):
+    __tablename__ = "mcp_tokens"
+
+    token_hash = db.Column(db.String(64), primary_key=True)
+    grant_id = db.Column(db.Integer, db.ForeignKey("mcp_grants.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = db.Column(db.String(8), nullable=False)  # access | refresh | pat
+    prefix = db.Column(db.String(16), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # Refresh tokens: set when rotated. Presenting a rotated token again revokes the whole grant.
+    replaced_at = db.Column(db.DateTime, nullable=True)
+
+    grant = db.relationship("McpGrant", backref=db.backref("tokens", cascade="all, delete-orphan", lazy="dynamic"))
+
+
+class McpAudit(db.Model):
+    """One row per MCP tool call. Holds ids and counts, never note text."""
+    __tablename__ = "mcp_audit"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    grant_id = db.Column(db.Integer, db.ForeignKey("mcp_grants.id", ondelete="CASCADE"), nullable=True, index=True)
+    client_name = db.Column(db.String(255), nullable=True)
+    tool = db.Column(db.String(64), nullable=False)
+    kind = db.Column(db.String(8), nullable=False)  # read | write | trash | share
+    outcome = db.Column(db.String(16), nullable=False)  # ok | denied | confirm | limited | error
+    note_ids = db.Column(db.Text, nullable=True)  # JSON list
+    count = db.Column(db.Integer, nullable=False, default=0)
+    summary = db.Column(db.String(255), nullable=True)
+    ip = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+    def to_dict(self):
+        try:
+            ids = json.loads(self.note_ids) if self.note_ids else []
+        except ValueError:
+            ids = []
+        return {"id": self.id, "tool": self.tool, "kind": self.kind, "outcome": self.outcome, "note_ids": ids,
+                "count": self.count, "summary": self.summary, "client_name": self.client_name,
+                "created_at": iso(self.created_at)}
