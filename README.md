@@ -359,6 +359,8 @@ A third supervised process, `uvicorn mcp_server.asgi:app` on `MCP_PORT` (8001), 
 other AI apps can search, read and edit a user's notes. It uses the official MCP Python SDK (stateless
 Streamable HTTP, JSON responses; answers both 2026-07-28 and 2025-11-25 clients) and shares this app's models,
 `app/services/` functions and SQLite database. `/api/health` also checks its heartbeat (`workers.mcp`).
+Coolify sends both domains to port 5000, so `app/mcp_proxy.py` forwards any request whose Host is the
+`MCP_RESOURCE_URL` host on to uvicorn inside the container.
 
 **Sign-in.** This API is the OAuth 2.1 authorization server (`app/oauth.py`): metadata at
 `/.well-known/oauth-authorization-server`, `/oauth/authorize` (sends the browser to the PWA's consent page at
