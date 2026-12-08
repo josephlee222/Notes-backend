@@ -217,6 +217,31 @@ restore versions; `view` gets 403 on writes. Only the owner can trash, purge, re
 collaborators. When someone loses access, their next `?since` includes `{id, deleted: true, purged: true, revoked: true}`.
 `editors` lists other users with presence in the last 10 seconds.
 
+### Graph, public notebooks, comments
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/graph?label=&include_archived=false` | | `{nodes: [{id, title, tags, color, updated_at, links_out, links_in}], edges: [{source, target}], unresolved: [{source, title}]}` |
+| GET | `/api/notebooks` | | `{notebooks: [{id, label, slug, title, description, url, note_count, published_at, updated_at}]}` |
+| POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook (slug defaults from the label; 409 if taken) |
+| PATCH | `/api/notebooks/<id>` | `{title?, description?, slug?}` | notebook |
+| DELETE | `/api/notebooks/<id>` | | `{ok}` (unpublish) |
+| GET | `/api/public/u/<username>` | | `{user, notebooks}` (no auth) |
+| GET | `/api/public/u/<username>/<slug>` | | `{user, notebook, notes: [{id, title, excerpt, tags, updated_at}]}` (no auth) |
+| GET | `/api/public/u/<username>/<slug>/notes/<note_id>` | | `{user, notebook, note: {id, title, content, tags, updated_at}}` (no auth) |
+| GET | `/api/notes/<id>/comments?since=` | | `{comments, server_time}` |
+| POST | `/api/notes/<id>/comments` | `{body, anchor?}` | 201 comment |
+| PATCH | `/api/notes/<id>/comments/<cid>` | `{body}` (author) or `{resolved}` (owner/editor) | comment |
+| DELETE | `/api/notes/<id>/comments/<cid>` | | `{ok}` (author or note owner) |
+
+A notebook publishes the owner's notes tagged with its label or a nested `label/...`, excluding deleted,
+archived, locked and encrypted notes. Public endpoints allow any origin, are cached for 60 s and are limited to
+`PUBLIC_MAX_PER_MINUTE` (120) requests per IP. Content is raw Markdown: render it sanitized.
+
+Comment = `{id, note_id, user_id, username, display_name, body, anchor, resolved, created_at, updated_at, mine, can_edit, can_delete, can_resolve}`.
+Anyone with view access can read and post; encrypted notes return 409. Notes carry `comment_count`, and adding
+or deleting a comment bumps the note in `?since`.
+
 ### Tags and folders
 
 | Method | Path | Body | Response |

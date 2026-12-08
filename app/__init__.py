@@ -32,14 +32,15 @@ def create_app(config_overrides=None):
     jwt.init_app(app)
     cors.init_app(
         app,
-        resources={r"/api/*": {"origins": app.config["CORS_ORIGINS"]}, r"/uploads/*": {"origins": "*"}},
+        resources={r"/api/public/*": {"origins": "*"}, r"/api/*": {"origins": app.config["CORS_ORIGINS"]},
+                   r"/uploads/*": {"origins": "*"}},
         allow_headers=["Authorization", "Content-Type"],
         expose_headers=["Retry-After"],
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         max_age=86400,
     )
 
-    from . import admin, auth, backups, marketplace, notes, push, transfer, uploads
+    from . import admin, auth, backups, marketplace, notes, push, social, transfer, uploads
     from .cli import register_cli
 
     app.register_blueprint(auth.bp)
@@ -50,6 +51,7 @@ def create_app(config_overrides=None):
     app.register_blueprint(transfer.bp)
     app.register_blueprint(marketplace.bp)
     app.register_blueprint(backups.bp)
+    app.register_blueprint(social.bp)
     register_cli(app)
 
     @app.get("/api/health")

@@ -112,6 +112,7 @@ class Note(db.Model):
     collaborators = db.relationship(
         "NoteCollaborator", backref="note", cascade="all, delete-orphan", lazy="dynamic"
     )
+    comments = db.relationship("NoteComment", backref="note", cascade="all, delete-orphan", lazy="dynamic")
 
     def permission_for(self, user):
         if user is None:
@@ -151,6 +152,8 @@ class Note(db.Model):
             "permission": self.permission_for(viewer) if viewer else "owner",
             "collaborator_count": (self._pre["count"] if getattr(self, "_pre", None) is not None
                                    else self.collaborators.count()),
+            "comment_count": (self._pre.get("comments", 0) if getattr(self, "_pre", None) is not None
+                              else self.comments.count()),
             "archived": self.archived,
             "color": self.color,
             "is_template": self.is_template,
@@ -378,10 +381,12 @@ def prefetch_notes(notes, viewer):
     if not notes:
         return notes
     ids = [n.id for n in notes]
-    counts, perms = {}, {}
+    counts, perms, comments = {}, {}, {}
     for chunk in (ids[i:i + 500] for i in range(0, len(ids), 500)):
         counts.update(dict(db.session.query(NoteCollaborator.note_id, db.func.count())
                            .filter(NoteCollaborator.note_id.in_(chunk)).group_by(NoteCollaborator.note_id).all()))
+        comments.update(dict(db.session.query(NoteComment.note_id, db.func.count())
+                             .filter(NoteComment.note_id.in_(chunk)).group_by(NoteComment.note_id).all()))
         if viewer is not None:
             perms.update(dict(db.session.query(NoteCollaborator.note_id, NoteCollaborator.permission)
                               .filter(NoteCollaborator.note_id.in_(chunk), NoteCollaborator.user_id == viewer.id).all()))
@@ -389,6 +394,50 @@ def prefetch_notes(notes, viewer):
     if owner_ids:
         User.query.filter(User.id.in_(owner_ids)).all()  # warm the identity map for n.user
     for n in notes:
-        n._pre = {"count": counts.get(n.id, 0), "perm": perms.get(n.id),
+        n._pre = {"count": counts.get(n.id, 0), "perm": perms.get(n.id), "comments": comments.get(n.id, 0),
                   "viewer_id": viewer.id if viewer is not None else None}
     return notes
+
+
+class NoteComment(db.Model):
+    __tablename__ = "note_comments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    note_id = db.Column(db.String(36), db.ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    body = db.Column(db.Text, nullable=False)
+    anchor = db.Column(db.String(500), nullable=True)
+    resolved = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+    author = db.relationship("User", backref=db.backref("comments", cascade="all, delete-orphan", lazy="dynamic"))
+
+    def to_dict(self, viewer=None, perm=None):
+        mine = bool(viewer and viewer.id == self.user_id)
+        return {
+            "id": self.id, "note_id": self.note_id, "user_id": self.user_id,
+            "username": self.author.username if self.author else None,
+            "display_name": (self.author.display_name or self.author.username) if self.author else None,
+            "body": self.body, "anchor": self.anchor, "resolved": self.resolved,
+            "created_at": iso(self.created_at), "updated_at": iso(self.updated_at),
+            "mine": mine, "can_edit": mine, "can_delete": mine or perm == "owner",
+            "can_resolve": perm in ("owner", "edit"),
+        }
+
+
+class Notebook(db.Model):
+    """A label published as a read-only public site."""
+    __tablename__ = "notebooks"
+    __table_args__ = (db.UniqueConstraint("user_id", "slug", name="uq_notebook_slug"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    label = db.Column(db.String(64), nullable=False)
+    slug = db.Column(db.String(80), nullable=False)
+    title = db.Column(db.String(255), nullable=False)
+    description = db.Column(db.Text, nullable=False, default="")
+    published_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    owner = db.relationship("User", backref=db.backref("notebooks", cascade="all, delete-orphan", lazy="dynamic"))

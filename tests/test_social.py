@@ -1,0 +1,129 @@
+import uuid
+
+from .conftest import login
+
+
+def _reg(client, name):
+    r = client.post("/api/auth/register", json={"username": name, "password": "secret1"})
+    return {"Authorization": f"Bearer {r.get_json()['token']}"}
+
+
+def _note(client, h, **kw):
+    r = client.put(f"/api/notes/{uuid.uuid4()}", headers=h, json=kw)
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()
+
+
+def test_graph(client, user_h):
+    a = _note(client, user_h, title="Alpha", content="see [[Beta]] and [[gamma]] and [[Missing]]", tags=["proj"])
+    b = _note(client, user_h, title="Beta", content=f"back to [[{a['id']}|alpha]] and [[Beta]]", tags=["proj"])
+    c = _note(client, user_h, title="Gamma", content="[[Alpha]] [[Alpha]]")
+    _note(client, user_h, title="Secret", content="[[Alpha]]", encrypted="x")
+    _note(client, user_h, title="Old", content="[[Alpha]]", archived=True)
+    g = client.get("/api/graph", headers=user_h).get_json()
+    assert {n["title"] for n in g["nodes"]} == {"Alpha", "Beta", "Gamma"}
+    edges = {(e["source"], e["target"]) for e in g["edges"]}
+    assert edges == {(a["id"], b["id"]), (a["id"], c["id"]), (b["id"], a["id"]), (c["id"], a["id"])}
+    assert g["unresolved"] == [{"source": a["id"], "title": "Missing"}]
+    alpha = next(n for n in g["nodes"] if n["id"] == a["id"])
+    assert alpha["links_out"] == 2 and alpha["links_in"] == 2
+    g = client.get("/api/graph?label=proj", headers=user_h).get_json()
+    assert len(g["nodes"]) == 2 and len(g["edges"]) == 2
+    assert len(client.get("/api/graph?include_archived=true", headers=user_h).get_json()["nodes"]) == 4
+
+
+def test_public_notebooks(app, client, user_h):
+    pub = _note(client, user_h, title="Pad thai", content="# Pad thai\n![x](/uploads/a.png) Rice noodles **fried**",
+                tags=["Recipes/Asian"])
+    _note(client, user_h, title="Top", content="Soup", tags=["recipes"])
+    locked = _note(client, user_h, title="Locked", content="x", tags=["Recipes"], locked=True)
+    _note(client, user_h, title="Enc", content="", tags=["Recipes"], encrypted="c")
+    _note(client, user_h, title="Arch", content="x", tags=["Recipes"], archived=True)
+    _note(client, user_h, title="Other", content="x", tags=["Work"])
+    gone = _note(client, user_h, title="Gone", content="x", tags=["Recipes"])
+    client.delete(f"/api/notes/{gone['id']}", headers=user_h)
+
+    r = client.post("/api/notebooks", headers=user_h, json={"label": "Recipes", "description": "Food"})
+    assert r.status_code == 201
+    nb = r.get_json()
+    assert nb["slug"] == "recipes" and nb["url"].endswith("/u/alice/recipes") and nb["note_count"] == 2
+    assert client.post("/api/notebooks", headers=user_h, json={"label": "recipes"}).status_code == 409
+    assert client.post("/api/notebooks", headers=user_h, json={"label": "Recipes/Asian"}).get_json()["slug"] == "recipes-asian"
+    assert client.post("/api/notebooks", headers=user_h, json={"label": "x", "slug": "Bad Slug!"}).status_code == 400
+
+    # public, no auth, case-insensitive username
+    p = client.get("/api/public/u/ALICE").get_json()
+    assert p["user"]["username"] == "alice" and len(p["notebooks"]) == 2 and "id" not in p["notebooks"][0]
+    r = client.get("/api/public/u/alice/recipes", headers={"Origin": "https://example.com"})
+    assert r.headers["Access-Control-Allow-Origin"] in ("*", "https://example.com") and "max-age=60" in r.headers["Cache-Control"]
+    listing = r.get_json()
+    assert {n["title"] for n in listing["notes"]} == {"Pad thai", "Top"}
+    pt = next(n for n in listing["notes"] if n["title"] == "Pad thai")
+    assert pt["excerpt"] == "Pad thai Rice noodles fried" and "content" not in pt
+    full = client.get(f"/api/public/u/alice/recipes/notes/{pub['id']}").get_json()
+    assert full["note"]["content"].startswith("# Pad thai")
+    assert client.get(f"/api/public/u/alice/recipes/notes/{locked['id']}").status_code == 404
+    assert client.get("/api/public/u/alice/nope").status_code == 404
+    assert client.get("/api/public/u/nobody").status_code == 404
+
+    # rename slug, then unpublish
+    client.patch(f"/api/notebooks/{nb['id']}", headers=user_h, json={"slug": "food", "title": "My food"})
+    assert client.get("/api/public/u/alice/recipes").status_code == 404
+    assert client.get("/api/public/u/alice/food").get_json()["notebook"]["title"] == "My food"
+    bob_h = _reg(client, "bob")
+    assert client.delete(f"/api/notebooks/{nb['id']}", headers=bob_h).status_code == 404
+    assert client.delete(f"/api/notebooks/{nb['id']}", headers=user_h).status_code == 200
+    assert client.get("/api/public/u/alice/food").status_code == 404
+    assert len(client.get("/api/notebooks", headers=user_h).get_json()["notebooks"]) == 1
+
+
+def test_public_rate_limit(app, client, user_h):
+    from app import social
+    social._hits.clear()
+    app.config["PUBLIC_MAX_PER_MINUTE"] = 3
+    ip = {"CF-Connecting-IP": "203.0.113.50"}
+    for _ in range(3):
+        assert client.get("/api/public/u/alice", headers=ip).status_code == 200
+    r = client.get("/api/public/u/alice", headers=ip)
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) >= 1
+    assert client.get("/api/public/u/alice", headers={"CF-Connecting-IP": "203.0.113.51"}).status_code == 200
+    social._hits.clear()
+
+
+def test_comments(client, user_h):
+    bob_h, carol_h, dan_h = _reg(client, "bob"), _reg(client, "carol"), _reg(client, "dan")
+    n = _note(client, user_h, title="Plan", content="text")
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "carol", "permission": "view"})
+    since = client.get("/api/notes", headers=bob_h).get_json()["server_time"]
+
+    r = client.post(f"/api/notes/{n['id']}/comments", headers=carol_h, json={"body": " Looks good ", "anchor": "text"})
+    assert r.status_code == 201
+    c1 = r.get_json()
+    assert c1["body"] == "Looks good" and c1["mine"] and c1["can_edit"] and not c1["can_resolve"]
+    assert client.post(f"/api/notes/{n['id']}/comments", headers=dan_h, json={"body": "hi"}).status_code == 404
+    assert client.post(f"/api/notes/{n['id']}/comments", headers=bob_h, json={"body": "  "}).status_code == 400
+    c2 = client.post(f"/api/notes/{n['id']}/comments", headers=bob_h, json={"body": "Agreed"}).get_json()
+
+    # note bumped for sync and carries comment_count; text unchanged
+    changed = client.get(f"/api/notes?since={since}", headers=bob_h).get_json()["notes"]
+    assert changed[0]["comment_count"] == 2 and changed[0]["content"] == "text"
+
+    owner_view = client.get(f"/api/notes/{n['id']}/comments", headers=user_h).get_json()["comments"]
+    assert [c["body"] for c in owner_view] == ["Looks good", "Agreed"]
+    assert owner_view[0]["can_delete"] and not owner_view[0]["can_edit"] and owner_view[0]["can_resolve"]
+
+    assert client.patch(f"/api/notes/{n['id']}/comments/{c1['id']}", headers=bob_h, json={"body": "x"}).status_code == 403
+    assert client.patch(f"/api/notes/{n['id']}/comments/{c1['id']}", headers=carol_h, json={"resolved": True}).status_code == 403
+    assert client.patch(f"/api/notes/{n['id']}/comments/{c1['id']}", headers=bob_h, json={"resolved": True}).get_json()["resolved"]
+    assert client.patch(f"/api/notes/{n['id']}/comments/{c1['id']}", headers=carol_h, json={"body": "Edited"}).get_json()["body"] == "Edited"
+    t = client.get(f"/api/notes/{n['id']}/comments", headers=user_h).get_json()["server_time"]
+    assert client.get(f"/api/notes/{n['id']}/comments?since={t}", headers=user_h).get_json()["comments"] == []
+
+    assert client.delete(f"/api/notes/{n['id']}/comments/{c2['id']}", headers=carol_h).status_code == 403
+    assert client.delete(f"/api/notes/{n['id']}/comments/{c2['id']}", headers=user_h).status_code == 200
+    assert client.delete(f"/api/notes/{n['id']}/comments/{c1['id']}", headers=carol_h).status_code == 200
+    assert client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()["comment_count"] == 0
+
+    enc = _note(client, user_h, title="", content="", encrypted="c")
+    assert client.post(f"/api/notes/{enc['id']}/comments", headers=user_h, json={"body": "x"}).status_code == 409
