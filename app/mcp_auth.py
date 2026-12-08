@@ -131,12 +131,14 @@ def verify_access_token(raw):
     return grant, user
 
 
-def touch_grant(grant, ip):
+def touch_grant(grant, ip, commit=True):
+    """Update the grant's "last used" (at most once a minute). With commit=False the caller commits."""
     now = utcnow()
     if grant.last_used_at is None or now - grant.last_used_at > timedelta(minutes=1) or grant.last_ip != ip:
         grant.last_used_at = now
         grant.last_ip = (ip or "")[:64] or None
-        db.session.commit()
+        if commit:
+            db.session.commit()
 
 
 def prune(now=None):

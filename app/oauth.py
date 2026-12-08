@@ -426,11 +426,6 @@ def token():
         if tok is None or tok.kind != "refresh":
             raise OAuthError("invalid_grant", "Refresh token is invalid")
         grant = tok.grant
-        if tok.replaced_at is not None:
-            # Reuse of a rotated refresh token: assume theft and disconnect the app.
-            revoke_grant(grant, now)
-            db.session.commit()
-            raise OAuthError("invalid_grant", "Refresh token was already used")
         if tok.expires_at is not None and tok.expires_at < now:
             raise OAuthError("invalid_grant", "Refresh token expired")
         if f.get("client_id") and grant.client_id and f.get("client_id") != grant.client_id:
@@ -439,7 +434,20 @@ def token():
         problem = grant_problem(grant, user, now)
         if problem:
             raise OAuthError("invalid_grant", problem)
-        tok.replaced_at = now
+        # Claim the token atomically, so two refreshes at once can't both see it as unused.
+        claimed = db.session.execute(
+            db.update(McpToken).where(McpToken.token_hash == tok.token_hash, McpToken.replaced_at.is_(None))
+            .values(replaced_at=now)).rowcount
+        if not claimed:
+            db.session.refresh(tok)
+            grace = timedelta(seconds=current_app.config["MCP_REFRESH_GRACE_SECONDS"])
+            if tok.replaced_at is None or now - tok.replaced_at > grace:
+                # Reuse of a rotated refresh token long after rotation: assume theft and disconnect the app.
+                revoke_grant(grant, now)
+                db.session.commit()
+                raise OAuthError("invalid_grant", "Refresh token was already used")
+            # A retry or a parallel refresh within seconds of the first: hand out a fresh pair instead of
+            # disconnecting the app.
         out = issue_oauth_tokens(grant)
         db.session.commit()
         return _token_response(out)

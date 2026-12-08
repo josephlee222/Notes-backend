@@ -42,6 +42,31 @@ def filter_notes(q, label=None, folder=None, text=None, archived=None, is_templa
     return q
 
 
+def has_label(tags, label):
+    lo = label.lower()
+    return any(t.lower() == lo or t.lower().startswith(lo + "/") for t in tags)
+
+
+def in_labels(note, labels):
+    """True if labels is None (no limit) or the note carries one of them or a label nested under one."""
+    return labels is None or any(has_label(note.tags, lab) for lab in labels)
+
+
+def filter_labels_any(q, labels):
+    """SQL version of in_labels: notes carrying one of labels, or a label nested under one."""
+    if labels is None:
+        return q
+    if not labels:
+        return q.filter(db.false())
+    conds = []
+    for lab in labels:
+        exact = json.dumps(lab.lower())  # '"work"', as the label appears in the stored JSON list
+        exact = exact.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        conds.append(db.func.lower(Note.tags_json).like(f"%{exact}%", escape="\\"))
+        conds.append(db.func.lower(Note.tags_json).like(f"%{exact[:-1]}/%", escape="\\"))
+    return q.filter(db.or_(*conds))
+
+
 def is_locked(note):
     """Locked (PIN) or encrypted notes: their text is never handed to AI apps."""
     return bool(note.encrypted or note.locked)
@@ -58,8 +83,11 @@ def get_note(user, note_id, need="view"):
 
 
 def search(user, text=None, label=None, archived=None, is_template=None, shared_with_me=None, updated_after=None,
-           limit=20, offset=0):
+           limit=20, offset=0, within_labels=None, title=None):
     q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.purged.is_(False))
+    q = filter_labels_any(q, within_labels)
+    if title:
+        q = q.filter(Note.encrypted.is_(None), Note.title.ilike(_like(title), escape="\\"))
     if text:
         # Locked notes never match text search; they only show up in plain listings.
         q = q.filter(Note.locked.is_(False))
@@ -75,9 +103,11 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
     return prefetch_notes(notes, user), total
 
 
-def labels(user):
+def labels(user, within_labels=None):
     counts = {}
     for n in Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.purged.is_(False)).all():
+        if not in_labels(n, within_labels):
+            continue
         for t in n.tags:
             counts[t] = counts.get(t, 0) + 1
     return sorted(counts.items(), key=lambda x: x[0].lower())

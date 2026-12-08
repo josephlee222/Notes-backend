@@ -21,19 +21,20 @@ def _has_label(tags, label):
 
 # ---- graph -----------------------------------------------------------------
 
-@bp.get("/graph")
-@login_required
-def graph(user):
+def build_graph(user, label=None, include_archived=False, keep=None):
+    """Notes and [[wiki link]] edges among the notes the user can see. keep(note) narrows the visible notes."""
     q = _accessible_query(user).filter(Note.deleted_at.is_(None), Note.encrypted.is_(None))
-    if request.args.get("include_archived", "false").lower() not in ("1", "true"):
+    if not include_archived:
         q = q.filter(Note.archived.is_(False))
     notes = q.order_by(Note.updated_at.desc()).limit(5000).all()
+    if keep is not None:
+        notes = [n for n in notes if keep(n)]
     by_id = {n.id: n for n in notes}
     by_title = {}
     for n in notes:  # newest first, so the first one seen wins
         if n.title:
             by_title.setdefault(n.title.strip().lower(), n)
-    label = (request.args.get("label") or "").strip()
+    label = (label or "").strip()
     shown = [n for n in notes if not label or _has_label(n.tags, label)]
     shown_ids = {n.id for n in shown}
 
@@ -52,6 +53,15 @@ def graph(user):
             edges.append({"source": n.id, "target": target.id})
             out_deg[n.id] += 1
             in_deg[target.id] += 1
+    return shown, edges, unresolved, out_deg, in_deg
+
+
+@bp.get("/graph")
+@login_required
+def graph(user):
+    shown, edges, unresolved, out_deg, in_deg = build_graph(
+        user, request.args.get("label"),
+        request.args.get("include_archived", "false").lower() in ("1", "true"))
     nodes = [{"id": n.id, "title": n.title, "tags": n.tags, "color": n.color, "updated_at": iso(n.updated_at),
               "links_out": out_deg[n.id], "links_in": in_deg[n.id]} for n in shown]
     return jsonify({"nodes": nodes, "edges": edges, "unresolved": unresolved[:1000]})
@@ -102,10 +112,7 @@ def list_notebooks(user):
     return jsonify({"notebooks": [_nb_dict(nb) for nb in user.notebooks.order_by(Notebook.published_at.desc())]})
 
 
-@bp.post("/notebooks")
-@login_required
-def publish_notebook(user):
-    data = request.get_json(silent=True) or {}
+def create_notebook(user, data):
     label = (data.get("label") or "").strip()[:64]
     if not label:
         raise APIError("label is required")
@@ -119,42 +126,57 @@ def publish_notebook(user):
                   description=str(data.get("description") or "")[:2000])
     db.session.add(nb)
     db.session.commit()
-    return jsonify(_nb_dict(nb)), 201
+    return nb
 
 
-def _own_notebook(user, nb_id):
+def own_notebook(user, nb_id):
     nb = db.session.get(Notebook, nb_id)
     if nb is None or nb.user_id != user.id:
         raise APIError("Notebook not found", 404)
     return nb
 
 
-@bp.patch("/notebooks/<int:nb_id>")
-@bp.put("/notebooks/<int:nb_id>")
-@login_required
-def update_notebook(user, nb_id):
-    nb = _own_notebook(user, nb_id)
-    data = request.get_json(silent=True) or {}
-    if "slug" in data:
+_own_notebook = own_notebook
+
+
+def edit_notebook(user, nb, data):
+    if "slug" in data and data["slug"] is not None:
         slug = _clean_slug(data["slug"])
         if slug != nb.slug and user.notebooks.filter_by(slug=slug).first():
             raise APIError("You already have a notebook at that address", 409)
         nb.slug = slug
-    if "title" in data:
+    if "title" in data and data["title"] is not None:
         nb.title = str(data["title"] or "").strip()[:255] or nb.label
-    if "description" in data:
+    if "description" in data and data["description"] is not None:
         nb.description = str(data["description"] or "")[:2000]
     nb.updated_at = utcnow()
     db.session.commit()
-    return jsonify(_nb_dict(nb))
+    return nb
+
+
+def delete_notebook(user, nb):
+    db.session.delete(nb)
+    db.session.commit()
+
+
+@bp.post("/notebooks")
+@login_required
+def publish_notebook(user):
+    return jsonify(_nb_dict(create_notebook(user, request.get_json(silent=True) or {}))), 201
+
+
+@bp.patch("/notebooks/<int:nb_id>")
+@bp.put("/notebooks/<int:nb_id>")
+@login_required
+def update_notebook(user, nb_id):
+    nb = own_notebook(user, nb_id)
+    return jsonify(_nb_dict(edit_notebook(user, nb, request.get_json(silent=True) or {})))
 
 
 @bp.delete("/notebooks/<int:nb_id>")
 @login_required
 def unpublish_notebook(user, nb_id):
-    nb = _own_notebook(user, nb_id)
-    db.session.delete(nb)
-    db.session.commit()
+    delete_notebook(user, own_notebook(user, nb_id))
     return jsonify({"ok": True})
 
 
@@ -360,6 +382,12 @@ def edit_comment(user, note_id, cid):
 @login_required
 def delete_comment(user, note_id, cid):
     note = _comment_note(user, note_id)
+    remove_comment(user, note, cid)
+    return jsonify({"ok": True})
+
+
+def remove_comment(user, note, cid):
+    """Delete a comment (kept as a tombstone so other devices drop it on their next sync)."""
     c = _get_comment(note, cid)
     if c.user_id != user.id and note.user_id != user.id:
         raise APIError("Only the author or the note owner can delete this comment", 403)
@@ -370,7 +398,7 @@ def delete_comment(user, note_id, cid):
     c.anchor = None
     _touch(note, now)
     db.session.commit()
-    return jsonify({"ok": True})
+    return c
 
 
 # ---- link previews for crawlers (Open Graph) -------------------------------

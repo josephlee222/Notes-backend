@@ -60,6 +60,39 @@ def activity(user, grant_id):
     return jsonify({"grant": g.to_dict(), "activity": [r.to_dict() for r in rows]})
 
 
+def _clean_label_limit(value):
+    """None/[] for no limit, else a list of up to 20 distinct label names."""
+    if value is None or value == []:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise APIError("label_limit must be a list of label names, or null for no limit")
+    out = []
+    for v in value:
+        v = v.strip()[:64]
+        if v and v.lower() not in {o.lower() for o in out}:
+            out.append(v)
+    if len(out) > 20:
+        raise APIError("label_limit can hold at most 20 labels")
+    return out or None
+
+
+@bp.patch("/mcp/grants/<int:grant_id>")
+@login_required
+def update_grant(user, grant_id):
+    """Change a connection: its name, or the labels it is limited to (label_limit, null for every note)."""
+    g = _own_grant(user, grant_id)
+    data = request.get_json(silent=True) or {}
+    if "label_limit" in data:
+        g.label_limit = _clean_label_limit(data["label_limit"])
+    if "name" in data:
+        name = str(data["name"] or "").strip()[:80]
+        if not name:
+            raise APIError("name cannot be empty")
+        g.name = name
+    db.session.commit()
+    return jsonify(g.to_dict())
+
+
 @bp.delete("/mcp/grants/<int:grant_id>")
 @login_required
 def disconnect(user, grant_id):
@@ -93,7 +126,11 @@ def new_token(user):
         raise APIError("You can have at most 20 access tokens; revoke one first")
     if not user.mcp_enabled:
         user.mcp_enabled = True  # creating a token is an explicit opt-in
+    labels = _clean_label_limit(data.get("label_limit"))
     grant, raw = create_pat(user, name, data.get("scopes") or ["notes:read"], days)
+    if labels:
+        grant.label_limit = labels
+        db.session.commit()
     return jsonify({"token": raw, **grant.to_dict(prefix=raw[:12])}), 201
 
 
@@ -116,8 +153,24 @@ def admin_overview(user):
             users.append({"user_id": u.id, "username": u.username, "display_name": u.display_name,
                           "connections": n, "calls_7d": calls.get(uid, 0), "enabled": bool(u.mcp_enabled)})
     users.sort(key=lambda x: -x["calls_7d"])
+    since = now - timedelta(days=1)
+    outcomes = dict(db.session.query(McpAudit.outcome, db.func.count())
+                    .filter(McpAudit.created_at > since).group_by(McpAudit.outcome).all())
+    by_tool = db.session.query(McpAudit.tool, db.func.count(), db.func.avg(McpAudit.duration_ms),
+                               db.func.max(McpAudit.duration_ms)) \
+        .filter(McpAudit.created_at > since).group_by(McpAudit.tool).all()
+    errs = dict(db.session.query(McpAudit.tool, db.func.count())
+                .filter(McpAudit.created_at > since, McpAudit.outcome == "error").group_by(McpAudit.tool).all())
+    tools = sorted(({"tool": t, "calls": n, "errors": errs.get(t, 0),
+                     "avg_ms": round(avg) if avg is not None else None, "max_ms": mx}
+                    for t, n, avg, mx in by_tool), key=lambda x: (-x["errors"], -x["calls"]))
+    recent = McpAudit.query.filter(McpAudit.outcome == "error").order_by(McpAudit.created_at.desc()).limit(20).all()
     return jsonify({"enabled": mcp_globally_enabled(), "env_enabled": bool(current_app.config["MCP_ENABLED"]),
                     "calls_24h": day, "calls_7d": week, "server_url": current_app.config["MCP_RESOURCE_URL"],
+                    "errors_24h": outcomes.get("error", 0), "limited_24h": outcomes.get("limited", 0),
+                    "denied_24h": outcomes.get("denied", 0), "tools_24h": tools,
+                    "recent_errors": [dict(r.to_dict(), user_id=r.user_id, duration_ms=r.duration_ms)
+                                      for r in recent],
                     "users": users})
 
 

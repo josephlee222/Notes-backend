@@ -143,7 +143,18 @@ def test_full_oauth_flow_and_refresh_rotation(client, user_h, mcp_client):
     new = r.get_json()
     assert r.status_code == 200 and new["refresh_token"] != tok["refresh_token"]
     assert rpc(mcp_client, new["access_token"], "tools/list").status_code == 200
-    # Reusing the rotated refresh token revokes the whole connection.
+    # A retry within the grace window gets fresh tokens instead of disconnecting the app.
+    r = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
+    assert r.status_code == 200, r.get_json()
+    assert rpc(mcp_client, r.get_json()["access_token"], "tools/list").status_code == 200
+    # Reusing the rotated refresh token after the grace window revokes the whole connection.
+    from datetime import timedelta
+    from app.mcp_auth import hash_token
+    from app.models import McpToken
+    with client.application.app_context():
+        row = db.session.get(McpToken, hash_token(tok["refresh_token"]))
+        row.replaced_at = row.replaced_at - timedelta(minutes=5)
+        db.session.commit()
     r = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
     assert r.status_code == 400 and r.get_json()["error"] == "invalid_grant"
     assert rpc(mcp_client, new["access_token"], "tools/list").status_code == 401
@@ -247,7 +258,7 @@ def test_personal_access_tokens(client, user_h, mcp_client):
 def test_tool_list_and_annotations(client, user_h, mcp_client):
     token = pat(client, user_h)
     tools = {t["name"]: t for t in rpc(mcp_client, token, "tools/list").json()["result"]["tools"]}
-    assert len(tools) == 26
+    assert len(tools) == 41
     assert tools["get_note"]["annotations"]["readOnlyHint"] is True
     assert tools["trash_note"]["annotations"]["destructiveHint"] is True
     assert "permanent" not in " ".join(tools)
@@ -421,10 +432,10 @@ def test_modern_protocol_client(app, client, user_h):
             hc = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=asgi), base_url=MCP,
                                     headers={"Authorization": f"Bearer {token}"})
             async with Client(streamable_http_client(f"{MCP}/mcp", http_client=hc), mode=mode) as c:
-                assert len((await c.list_tools()).tools) == 26
+                assert len((await c.list_tools()).tools) == 41
                 r = await c.call_tool("create_note", {"title": mode, "content": "x"})
                 assert not r.is_error
-                assert len((await c.list_prompts()).prompts) == 4
+                assert len((await c.list_prompts()).prompts) == 7
 
     for mode in ("2026-07-28", "legacy"):
         anyio.run(go, mode)

@@ -521,6 +521,8 @@ class McpGrant(db.Model):
     last_ip = db.Column(db.String(64), nullable=True)
     expires_at = db.Column(db.DateTime, nullable=True)  # access tokens' hard expiry (PATs)
     revoked_at = db.Column(db.DateTime, nullable=True)
+    # JSON list of labels. When set, this connection only sees notes carrying one of them (or a nested child).
+    label_limit_json = db.Column(db.Text, nullable=True)
 
     user = db.relationship("User", backref=db.backref("mcp_grants", cascade="all, delete-orphan", lazy="dynamic"))
 
@@ -528,12 +530,25 @@ class McpGrant(db.Model):
     def scope_list(self):
         return [s for s in (self.scopes or "").split() if s]
 
+    @property
+    def label_limit(self):
+        try:
+            value = json.loads(self.label_limit_json) if self.label_limit_json else None
+        except ValueError:
+            return None
+        return [str(v) for v in value] if value else None
+
+    @label_limit.setter
+    def label_limit(self, labels):
+        self.label_limit_json = json.dumps(list(labels)) if labels else None
+
     def to_dict(self, prefix=None):
         return {
             "id": self.id, "kind": self.kind, "name": self.name, "scopes": self.scope_list,
             "client_id": self.client_id if self.kind == "oauth" else None,
             "created_at": iso(self.created_at), "last_used_at": iso(self.last_used_at),
             "expires_at": iso(self.expires_at), "revoked": self.revoked_at is not None, "prefix": prefix,
+            "label_limit": self.label_limit,
         }
 
 
@@ -555,6 +570,7 @@ class McpToken(db.Model):
 class McpAudit(db.Model):
     """One row per MCP tool call. Holds ids and counts, never note text."""
     __tablename__ = "mcp_audit"
+    __table_args__ = (db.Index("ix_mcp_audit_grant_created", "grant_id", "created_at"),)
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -567,6 +583,7 @@ class McpAudit(db.Model):
     count = db.Column(db.Integer, nullable=False, default=0)
     summary = db.Column(db.String(255), nullable=True)
     ip = db.Column(db.String(64), nullable=True)
+    duration_ms = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
 
     def to_dict(self):
@@ -576,4 +593,4 @@ class McpAudit(db.Model):
             ids = []
         return {"id": self.id, "tool": self.tool, "kind": self.kind, "outcome": self.outcome, "note_ids": ids,
                 "count": self.count, "summary": self.summary, "client_name": self.client_name,
-                "created_at": iso(self.created_at)}
+                "duration_ms": self.duration_ms, "created_at": iso(self.created_at)}

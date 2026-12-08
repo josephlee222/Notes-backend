@@ -78,6 +78,10 @@ class Config:
     MCP_PORT = int(os.environ.get("MCP_PORT", "8001"))
     MCP_ACCESS_TOKEN_SECONDS = int(os.environ.get("MCP_ACCESS_TOKEN_SECONDS", "3600"))
     MCP_REFRESH_TOKEN_DAYS = int(os.environ.get("MCP_REFRESH_TOKEN_DAYS", "60"))
+    # A rotated refresh token presented again within this many seconds (a retry) gets new tokens instead of
+    # disconnecting the app.
+    MCP_REFRESH_GRACE_SECONDS = int(os.environ.get("MCP_REFRESH_GRACE_SECONDS", "30"))
+    MCP_ACCESS_LOG = _bool("MCP_ACCESS_LOG", True)
     MCP_IDLE_REVOKE_DAYS = int(os.environ.get("MCP_IDLE_REVOKE_DAYS", "90"))
     MCP_AUDIT_RETENTION_DAYS = int(os.environ.get("MCP_AUDIT_RETENTION_DAYS", "90"))
     MCP_CALLS_PER_MINUTE = int(os.environ.get("MCP_CALLS_PER_MINUTE", "120"))

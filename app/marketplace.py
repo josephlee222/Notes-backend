@@ -21,6 +21,10 @@ def _color(value):
     return (value or "").strip()[:COLORS_MAX] or None
 
 
+def get_listing_for(user, listing_id):
+    return _get_listing(listing_id, user)
+
+
 def _get_listing(listing_id, user=None, allow_hidden=False):
     item = db.session.get(TemplateListing, listing_id)
     if item is None or (item.hidden and not allow_hidden and not (user and (user.id == item.author_id or user.is_admin))):
@@ -89,7 +93,10 @@ def get_listing(user, listing_id):
 @bp.post("/marketplace")
 @login_required
 def publish(user):
-    data = request.get_json(silent=True) or {}
+    return jsonify(publish_listing(user, request.get_json(silent=True) or {}).to_dict()), 201
+
+
+def publish_listing(user, data):
     note = None
     if data.get("note_id"):
         note = _get_note(user, data["note_id"], "owner")
@@ -114,7 +121,7 @@ def publish(user):
     item.tags = clean_tags(data["tags"]) if "tags" in data else (note.tags if note else [])
     db.session.add(item)
     db.session.commit()
-    return jsonify(item.to_dict()), 201
+    return item
 
 
 @bp.put("/marketplace/<listing_id>")

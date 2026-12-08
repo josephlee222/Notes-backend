@@ -698,6 +698,17 @@ def resolve(user):
 
 # ---- calendar --------------------------------------------------------------
 
+def calendar_range(user, start, end):
+    """(notes with reminders in the range, notes created or edited in it)."""
+    base = _accessible_query(user).filter(Note.deleted_at.is_(None))
+    reminders = prefetch_notes(base.filter(Note.reminder_at >= start, Note.reminder_at <= end)
+                               .order_by(Note.reminder_at).all(), user)
+    notes = base.filter(db.or_(Note.created_at.between(start, end), Note.updated_at.between(start, end))) \
+        .order_by(Note.updated_at.desc()).limit(1000).all()
+    prefetch_notes(notes, user)
+    return reminders, notes
+
+
 @bp.get("/calendar")
 @login_required
 def calendar(user):
@@ -708,12 +719,7 @@ def calendar(user):
         raise APIError("'to' must be after 'from'")
     if end - start > timedelta(days=400):
         raise APIError("Range is limited to 400 days")
-    base = _accessible_query(user).filter(Note.deleted_at.is_(None))
-    reminders = prefetch_notes(base.filter(Note.reminder_at >= start, Note.reminder_at <= end)
-                               .order_by(Note.reminder_at).all(), user)
-    notes = base.filter(db.or_(Note.created_at.between(start, end), Note.updated_at.between(start, end))) \
-        .order_by(Note.updated_at.desc()).limit(1000).all()
-    prefetch_notes(notes, user)
+    reminders, notes = calendar_range(user, start, end)
     return jsonify({
         "from": iso(start), "to": iso(end),
         "reminders": [n.to_dict() for n in reminders],

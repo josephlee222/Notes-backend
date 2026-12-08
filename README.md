@@ -55,6 +55,8 @@ pip install pytest && pytest -q
 | `MCP_CALLS_PER_MINUTE` / `MCP_WRITES_PER_MINUTE` / `MCP_WRITES_PER_DAY` | `120` / `30` / `1000` | Per-connection limits. |
 | `MCP_TRASH_PER_HOUR` / `MCP_UPLOADS_PER_HOUR` / `OAUTH_MAX_PER_MINUTE` | `50` / `20` / `20` | More limits; the last is per IP for `/oauth/register` and `/oauth/token`. |
 | `MCP_AUDIT_RETENTION_DAYS` | `90` | How long the AI activity log is kept. |
+| `MCP_REFRESH_GRACE_SECONDS` | `30` | A rotated refresh token sent again within this time (a retry) gets new tokens; later reuse disconnects the app. |
+| `MCP_ACCESS_LOG` | `true` | One log line per MCP request and per tool call (tool, outcome, time taken; never note text or tokens). |
 
 The container runs two supervised background workers (restarted automatically if they exit):
 `flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups), so long jobs never delay
@@ -367,15 +369,35 @@ Coolify sends both domains to port 5000, so `app/mcp_proxy.py` forwards any requ
 
 **Sign-in.** This API is the OAuth 2.1 authorization server (`app/oauth.py`): metadata at
 `/.well-known/oauth-authorization-server`, `/oauth/authorize` (sends the browser to the PWA's consent page at
-`/oauth/authorize`), `/oauth/token` (PKCE S256 only, rotating refresh tokens), `/oauth/register` (DCR) and
+`/oauth/authorize`), `/oauth/token` (PKCE S256 only, rotating refresh tokens with a short retry grace window), `/oauth/register` (DCR) and
 `/oauth/revoke`. Client ID Metadata Documents are supported. Personal access tokens (`ntp_...`) are made in
 Settings and sent as `Authorization: Bearer`. MCP tokens only work on the MCP server, and app JWTs never do.
 
 **Scopes.** `notes:read` (always), `notes:write`, `notes:trash`, `notes:share`, plus `offline_access`. There
-is no tool for permanent deletion, emptying the trash, lock/unlock, publishing, the marketplace, account or
-admin actions. Locked notes are never readable. Every AI edit saves a version first (`note_versions.source`
-names the app), and trash, label renames, version restores and sharing return a preview plus a
-`confirm_token` that must be sent back after the user agrees.
+is no tool for permanent deletion, emptying the trash, lock/unlock, account or admin actions. Publishing a
+notebook or a marketplace template needs `notes:share`. Locked notes are never readable. Every AI edit saves a
+version first (`note_versions.source` names the app), and trash, label renames, version restores, sharing,
+comment deletion, bulk changes and publishing return a preview plus a `confirm_token` that must be sent back
+after the user agrees.
+
+**Tools.** Read: `search_notes`, `list_notes`, `get_note`, `get_notes` (up to 20), `find_note` (by title),
+`list_labels`, `get_backlinks`, `note_links`, `graph_overview`, `agenda`, `list_reminders`, `list_versions`,
+`get_version`, `list_comments`, `list_templates`, `list_trash`, `list_notebooks`, `browse_marketplace`,
+`get_marketplace_template`. Write: `create_note`, `append_to_note`, `replace_in_note`, `update_note`,
+`set_note_properties` (up to 20 ids), `update_notes_matching` (by query/label, up to 200), `set_reminder`,
+`rename_label`, `add_comment`, `resolve_comment`, `delete_comment`, `restore_version`, `restore_from_trash`,
+`upload_image`, `install_template`. Trash: `trash_note`. Share: `share_note`, `unshare_note`,
+`publish_notebook`, `update_notebook`, `unpublish_notebook`, `publish_template`. Prompts: summarise a label,
+weekly review, daily plan, checklist from a note, meeting notes from a template, tidy my labels, draft a
+notebook chapter.
+
+**Label limits.** A connection (OAuth app or access token) can be limited to some labels
+(`mcp_grants.label_limit`). It then only sees notes carrying one of those labels or a label nested under one;
+other notes answer "not found", new notes get the first allowed label, and edits can't remove the last one.
+
+**Limits.** Per-minute call limits are counted in memory in the MCP process; change limits are checked against
+`mcp_audit` (indexed by grant and time) while holding a per-connection lock, so parallel calls can't slip past.
+Each audit row records `duration_ms`.
 
 **Users and admins.** Each user turns on "Allow AI apps" (`users.mcp_enabled`); changing the password or
 signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit` (ids and counts, never
@@ -386,10 +408,11 @@ note text).
 | `GET/PUT /api/mcp/settings` | `{enabled}` switch, server URL, scopes |
 | `GET /api/mcp/apps` | Connected OAuth apps |
 | `GET /api/mcp/grants/<id>/activity` | Last 50 calls for one app or token |
+| `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name}`: limit an app or token to some labels (max 20), or rename it |
 | `DELETE /api/mcp/grants/<id>` | Disconnect an app or revoke a token |
-| `GET/POST /api/mcp/tokens` | List / create personal access tokens (`{name, scopes, days: 30|90|365}`; the token is shown once) |
+| `GET/POST /api/mcp/tokens` | List / create personal access tokens (`{name, scopes, days: 30|90|365, label_limit?}`; the token is shown once). Apps and tokens include `label_limit`. |
 | `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page |
-| `GET/PUT /api/admin/mcp` | Usage overview and the global switch |
+| `GET/PUT /api/admin/mcp` | Usage overview and the global switch; also `errors_24h`, `limited_24h`, `denied_24h`, `tools_24h` (`[{tool, calls, errors, avg_ms, max_ms}]`) and `recent_errors` (last 20) |
 | `DELETE /api/admin/users/<id>/mcp` | Disconnect all of a user's AI apps (`?disable=true` also turns their switch off) |
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
