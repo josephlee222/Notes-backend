@@ -164,10 +164,11 @@ _hits = defaultdict(deque)
 _hits_lock = threading.Lock()
 
 
-def _public_rate_limit():
-    limit = current_app.config.get("PUBLIC_MAX_PER_MINUTE", 120)
+def _public_rate_limit(og=False):
+    # Link-preview crawlers arrive via the frontend server, so they share one IP: separate, generous bucket.
+    limit = current_app.config.get("OG_MAX_PER_MINUTE" if og else "PUBLIC_MAX_PER_MINUTE", 600 if og else 120)
     now = time.time()
-    ip = client_ip()
+    ip = ("og:" if og else "") + client_ip()
     with _hits_lock:
         q = _hits[ip]
         while q and now - q[0] > 60:
@@ -182,8 +183,8 @@ def _public_rate_limit():
                 del _hits[k]
 
 
-def _public_user(username):
-    _public_rate_limit()
+def _public_user(username, og=False):
+    _public_rate_limit(og)
     u = User.query.filter(db.func.lower(User.username) == username.lower()).first()
     if u is None or not u.is_active:
         raise APIError("Not found", 404)
@@ -440,7 +441,7 @@ def _name(u):
 @bp.get("/public/og/u/<username>")
 @_og_guard
 def og_user(username):
-    u = _public_user(username)
+    u = _public_user(username, og=True)
     n = u.notebooks.count()
     return _og_page(f"{_name(u)} · {SITE}", f"{n} public notebook{'s' if n != 1 else ''} by {_name(u)}",
                     _front(f"/u/{u.username}"))
@@ -449,7 +450,7 @@ def og_user(username):
 @bp.get("/public/og/u/<username>/<slug>")
 @_og_guard
 def og_notebook(username, slug):
-    u = _public_user(username)
+    u = _public_user(username, og=True)
     nb = _public_nb(u, slug)
     count = len(_notebook_notes(nb))
     desc = nb.description.strip() or f"{count} note{'s' if count != 1 else ''}"
@@ -460,7 +461,7 @@ def og_notebook(username, slug):
 @bp.get("/public/og/u/<username>/<slug>/notes/<note_id>")
 @_og_guard
 def og_note(username, slug, note_id):
-    u = _public_user(username)
+    u = _public_user(username, og=True)
     nb = _public_nb(u, slug)
     note = next((n for n in _notebook_notes(nb) if n.id == note_id.lower()), None)
     if note is None:

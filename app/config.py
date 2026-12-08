@@ -66,6 +66,7 @@ class Config:
     WORKER_CHECK_ENABLED = _bool("WORKER_CHECK_ENABLED", False)
 
     PUBLIC_MAX_PER_MINUTE = int(os.environ.get("PUBLIC_MAX_PER_MINUTE", "120"))
+    OG_MAX_PER_MINUTE = int(os.environ.get("OG_MAX_PER_MINUTE", "600"))
 
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")

@@ -240,7 +240,7 @@ Public notebook notes also include `preview`: the raw Markdown cut to 10 lines /
 
 A notebook publishes the owner's notes tagged with its label or a nested `label/...`, excluding deleted,
 archived, locked and encrypted notes. Public endpoints allow any origin, are cached for 60 s and are limited to
-`PUBLIC_MAX_PER_MINUTE` (120) requests per IP. Content is raw Markdown: render it sanitized.
+`PUBLIC_MAX_PER_MINUTE` (120) requests per IP; link-preview pages use a separate `OG_MAX_PER_MINUTE` (600) bucket. Content is raw Markdown: render it sanitized.
 
 Comment = `{id, note_id, user_id, username, display_name, body, anchor, resolved, created_at, updated_at, mine, can_edit, can_delete, can_resolve}`.
 Anyone with view access can read and post; encrypted notes return 409. Deleted comments are tombstones:

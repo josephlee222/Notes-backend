@@ -162,3 +162,17 @@ def test_public_preview_and_og(app, client, user_h):
     assert client.get(f"/api/public/og/u/alice/recipes/{uuid.uuid4()}").status_code == 404
     client.delete(f"/api/notebooks/{nb['id']}", headers=user_h)
     social._hits.clear()
+
+
+def test_og_has_separate_generous_limit(app, client, user_h):
+    from app import social
+    social._hits.clear()
+    app.config.update(PUBLIC_MAX_PER_MINUTE=2, OG_MAX_PER_MINUTE=5)
+    ip = {"CF-Connecting-IP": "203.0.113.77"}
+    for _ in range(2):
+        client.get("/api/public/u/alice", headers=ip)
+    assert client.get("/api/public/u/alice", headers=ip).status_code == 429
+    for _ in range(5):
+        assert client.get("/api/public/og/u/alice", headers=ip).status_code == 200
+    assert client.get("/api/public/og/u/alice", headers=ip).status_code == 429
+    social._hits.clear()
