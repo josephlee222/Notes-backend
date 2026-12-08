@@ -131,3 +131,34 @@ def test_comments(client, user_h):
 
     enc = _note(client, user_h, title="", content="", encrypted="c")
     assert client.post(f"/api/notes/{enc['id']}/comments", headers=user_h, json={"body": "x"}).status_code == 409
+
+
+def test_public_preview_and_og(app, client, user_h):
+    from app import social
+    social._hits.clear()
+    long = "\n".join(f"- [ ] item {i}" for i in range(30))
+    n = _note(client, user_h, title='Pad "thai" <b>', content=f"![p](/uploads/abc.png)\nNoodles & sauce\n{long}",
+              tags=["Recipes"])
+    nb = client.post("/api/notebooks", headers=user_h, json={"label": "Recipes", "description": ""}).get_json()
+    listing = client.get("/api/public/u/alice/recipes").get_json()
+    prev = listing["notes"][0]["preview"]
+    assert prev.startswith("![p](/uploads/abc.png)\nNoodles & sauce\n- [ ] item 0") and len(prev.splitlines()) == 10
+
+    r = client.get("/api/public/og/u/alice")
+    assert r.status_code == 200 and r.mimetype == "text/html"
+    assert "<title>alice · Cloud Notepad</title>" in r.text and "1 public notebook by alice" in r.text
+    r = client.get("/api/public/og/u/alice/recipes").text
+    assert "<title>Recipes · by alice</title>" in r and 'content="1 note"' in r and 'og:type" content="website"' in r
+    assert f'<link rel="canonical" href="{app.config["FRONTEND_URL"]}/u/alice/recipes">' in r
+    r = client.get(f"/api/public/og/u/alice/recipes/{n['id']}").text
+    assert "<title>Pad &quot;thai&quot; &lt;b&gt;</title>" in r and "<b>" not in r
+    assert 'og:type" content="article"' in r and "summary_large_image" in r
+    assert 'og:image" content="http' in r and "/uploads/abc.png" in r
+    assert "Noodles &amp; sauce" in r
+    assert f'og:url" content="{app.config["FRONTEND_URL"]}/u/alice/recipes/{n["id"]}"' in r
+    assert client.get(f"/api/public/og/u/alice/recipes/notes/{n['id']}").status_code == 200
+    nf = client.get("/api/public/og/u/alice/nope")
+    assert nf.status_code == 404 and nf.mimetype == "text/html" and "Not found" in nf.text
+    assert client.get(f"/api/public/og/u/alice/recipes/{uuid.uuid4()}").status_code == 404
+    client.delete(f"/api/notebooks/{nb['id']}", headers=user_h)
+    social._hits.clear()

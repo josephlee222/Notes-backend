@@ -234,6 +234,10 @@ collaborators. When someone loses access, their next `?since` includes `{id, del
 | PATCH | `/api/notes/<id>/comments/<cid>` | `{body}` (author) or `{resolved}` (owner/editor) | comment |
 | DELETE | `/api/notes/<id>/comments/<cid>` | | `{ok}` (author or note owner) |
 
+| GET | `/api/public/og/u/<username>[/<slug>[/<note_id>]]` | | `text/html` link-preview page (Open Graph / Twitter tags) for crawlers |
+
+Public notebook notes also include `preview`: the raw Markdown cut to 10 lines / 600 characters.
+
 A notebook publishes the owner's notes tagged with its label or a nested `label/...`, excluding deleted,
 archived, locked and encrypted notes. Public endpoints allow any origin, are cached for 60 s and are limited to
 `PUBLIC_MAX_PER_MINUTE` (120) requests per IP. Content is raw Markdown: render it sanitized.

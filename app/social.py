@@ -210,6 +210,13 @@ def _excerpt(content, n=240):
     return text[:n] + ("…" if len(text) > n else "")
 
 
+def _preview(content, max_chars=600, max_lines=10):
+    """Raw markdown cut to the first ~600 characters or 10 lines."""
+    lines = (content or "").splitlines()[:max_lines]
+    text = "\n".join(lines)
+    return text[:max_chars]
+
+
 def _public_response(payload):
     resp = jsonify(payload)
     resp.headers["Cache-Control"] = "public, max-age=60"
@@ -233,8 +240,8 @@ def public_notebook(username, slug):
     return _public_response({
         "user": _public_user_dict(u),
         "notebook": {k: v for k, v in _nb_dict(nb, count=len(notes)).items() if k != "id"},
-        "notes": [{"id": n.id, "title": n.title, "excerpt": _excerpt(n.content), "tags": n.tags,
-                   "updated_at": iso(n.updated_at)} for n in notes],
+        "notes": [{"id": n.id, "title": n.title, "excerpt": _excerpt(n.content), "preview": _preview(n.content),
+                   "tags": n.tags, "updated_at": iso(n.updated_at)} for n in notes],
     })
 
 
@@ -353,3 +360,111 @@ def delete_comment(user, note_id, cid):
     _touch(note, now)
     db.session.commit()
     return jsonify({"ok": True})
+
+
+# ---- link previews for crawlers (Open Graph) -------------------------------
+
+from html import escape as _esc  # noqa: E402
+
+IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
+SITE = "Cloud Notepad"
+
+
+def _abs_image(content):
+    m = IMG_RE.search(content or "")
+    if not m:
+        return None
+    url = m.group(1)
+    if url.startswith("https://") or url.startswith("http://"):
+        return url
+    if url.startswith("/uploads/"):
+        base = current_app.config.get("PUBLIC_URL") or request.host_url.rstrip("/")
+        return base + url
+    return None
+
+
+def _og_page(title, description, url, og_type="website", image=None, status=200):
+    desc = " ".join((description or "").split())
+    if len(desc) > 160:
+        desc = desc[:159].rstrip() + "…"
+    t, d, u = _esc(title), _esc(desc), _esc(url)
+    meta = [
+        f'<meta name="description" content="{d}">',
+        f'<meta property="og:title" content="{t}">',
+        f'<meta property="og:description" content="{d}">',
+        f'<meta property="og:type" content="{og_type}">',
+        f'<meta property="og:url" content="{u}">',
+        f'<meta property="og:site_name" content="{SITE}">',
+        f'<meta name="twitter:card" content="{"summary_large_image" if image else "summary"}">',
+        f'<meta name="twitter:title" content="{t}">',
+        f'<meta name="twitter:description" content="{d}">',
+    ]
+    if image:
+        meta += [f'<meta property="og:image" content="{_esc(image)}">',
+                 f'<meta name="twitter:image" content="{_esc(image)}">']
+    html = ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            f"<title>{t}</title>" + "".join(meta) + f'<link rel="canonical" href="{u}">'
+            + f'</head><body><h1>{t}</h1><p>{d}</p><p><a href="{u}">{u}</a></p></body></html>')
+    resp = current_app.response_class(html, status=status, mimetype="text/html")
+    resp.headers["Cache-Control"] = "public, max-age=60"
+    return resp
+
+
+def _og_not_found():
+    return _og_page(f"Not found · {SITE}", "This page doesn't exist or is no longer public.",
+                    current_app.config["FRONTEND_URL"], status=404)
+
+
+def _og_guard(fn):
+    from functools import wraps
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except APIError as e:
+            if e.status == 404:
+                return _og_not_found()
+            raise
+    return wrapper
+
+
+def _front(path):
+    return current_app.config["FRONTEND_URL"] + path
+
+
+def _name(u):
+    return u.display_name or u.username
+
+
+@bp.get("/public/og/u/<username>")
+@_og_guard
+def og_user(username):
+    u = _public_user(username)
+    n = u.notebooks.count()
+    return _og_page(f"{_name(u)} · {SITE}", f"{n} public notebook{'s' if n != 1 else ''} by {_name(u)}",
+                    _front(f"/u/{u.username}"))
+
+
+@bp.get("/public/og/u/<username>/<slug>")
+@_og_guard
+def og_notebook(username, slug):
+    u = _public_user(username)
+    nb = _public_nb(u, slug)
+    count = len(_notebook_notes(nb))
+    desc = nb.description.strip() or f"{count} note{'s' if count != 1 else ''}"
+    return _og_page(f"{nb.title} · by {_name(u)}", desc, _front(f"/u/{u.username}/{nb.slug}"))
+
+
+@bp.get("/public/og/u/<username>/<slug>/<note_id>")
+@bp.get("/public/og/u/<username>/<slug>/notes/<note_id>")
+@_og_guard
+def og_note(username, slug, note_id):
+    u = _public_user(username)
+    nb = _public_nb(u, slug)
+    note = next((n for n in _notebook_notes(nb) if n.id == note_id.lower()), None)
+    if note is None:
+        raise APIError("Not found", 404)
+    return _og_page(note.title or "Untitled note", _excerpt(note.content, 200),
+                    _front(f"/u/{u.username}/{nb.slug}/{note.id}"), og_type="article",
+                    image=_abs_image(note.content))
