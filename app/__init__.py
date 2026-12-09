@@ -1,6 +1,6 @@
 import os
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_jwt_extended.exceptions import JWTExtendedException
 from jwt.exceptions import PyJWTError
 from werkzeug.exceptions import HTTPException
@@ -63,6 +63,15 @@ def create_app(config_overrides=None):
     from . import live
     app.register_blueprint(live.bp)
     register_cli(app)
+
+    # Account data must never be cached by a browser or proxy: responses differ per signed-in user but
+    # share the same URL. Public pages set their own Cache-Control and keep it.
+    @app.after_request
+    def no_store_api(resp):
+        if request.path.startswith("/api/") and "Cache-Control" not in resp.headers:
+            resp.headers["Cache-Control"] = "no-store"
+            resp.vary.add("Authorization")
+        return resp
 
     @app.get("/api/health")
     def health():
