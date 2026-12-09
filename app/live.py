@@ -20,6 +20,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from .extensions import db
+from .merge import line_ops, merge3
 from .models import Note, NoteLiveClient, NoteLiveDoc, NoteLiveUpdate, User, iso, utcnow
 from .utils import APIError, login_required
 
@@ -34,8 +35,9 @@ MAX_CONTENT = 2_000_000
 TITLE_MAX = 255
 SERVER_CLIENT = "server"
 
-# Material colours that read on grey in both themes, picked per user so a person keeps one colour.
-COLORS = ["#e53935", "#1e88e5", "#43a047", "#8e24aa", "#00897b", "#f4511e", "#3949ab", "#c0ca33", "#d81b60", "#6d4c41"]
+# Dark Material shades (white text on them is at least 4.5:1), picked per user so a person keeps one colour.
+# Keep in sync with PERSON_COLORS in the web app's src/people.js.
+COLORS = ["#c62828", "#1565c0", "#2e7d32", "#6a1b9a", "#00695c", "#bf360c", "#283593", "#827717", "#ad1457", "#5d4037"]
 
 
 def color_for(user_id):
@@ -59,55 +61,19 @@ def _b(s):
     return len(s.encode("utf-8"))
 
 
-def _replace(ytext, old, new, start=None, end=None, ins=None):
-    """Change ytext from `old` to `new` with one delete and one insert (offsets are UTF-8 bytes in pycrdt)."""
-    if start is None:
-        n = min(len(old), len(new))
-        p = 0
-        while p < n and old[p] == new[p]:
-            p += 1
-        s = 0
-        while s < n - p and old[len(old) - 1 - s] == new[len(new) - 1 - s]:
-            s += 1
-        start, end, ins = p, len(old) - s, new[p:len(new) - s]
-    if end > start:
-        del ytext[_b(old[:start]):_b(old[:end])]
-    if ins:
-        ytext.insert(_b(old[:start]), ins)
+def _set_text(ytext, old, new):
+    """Turn ytext from `old` into `new` with small edits (pycrdt offsets are UTF-8 bytes)."""
+    for start, end, ins in line_ops(old, new):
+        if end > start:
+            del ytext[_b(old[:start]):_b(old[:end])]
+        if ins:
+            ytext.insert(_b(old[:start]), ins)
 
 
-def _region(a, b):
-    """The changed region from a to b: (start, end in a, inserted text)."""
-    n = min(len(a), len(b))
-    p = 0
-    while p < n and a[p] == b[p]:
-        p += 1
-    s = 0
-    while s < n - p and a[len(a) - 1 - s] == b[len(b) - 1 - s]:
-        s += 1
-    return p, len(a) - s, b[p:len(b) - s]
-
-
-def _merge_into(ytext, base, current, target):
-    """Apply the change base -> target to a text that is now `current` (base plus live edits).
-
-    When the outside change and the live edits touch different parts of the text, both are kept. When
-    they overlap, the outside change wins for that text.
-    """
-    if base == target:
-        return
-    a0, a1, ins = _region(base, target)
-    if base == current:
-        _replace(ytext, current, target, a0, a1, ins)
-        return
-    l0, l1, _ = _region(base, current)  # where live edits changed base
-    delta = len(current) - len(base)
-    if a1 <= l0:
-        _replace(ytext, current, None, a0, a1, ins)
-    elif a0 >= l1:
-        _replace(ytext, current, None, a0 + delta, a1 + delta, ins)
-    else:
-        _replace(ytext, current, target)
+def _merge_into(ytext, base, target):
+    """Apply the change base -> target to a text that now holds live edits too, keeping both sides."""
+    current = str(ytext)
+    _set_text(ytext, current, merge3(base, current, target))
 
 
 def _fresh_state(title, content):
@@ -232,6 +198,28 @@ def _peers(note, client, now):
     return out
 
 
+LIVE_PREFIX = "Live: "
+
+
+def _live_snapshot(note, ld, user, now, snapshot):
+    """One history version per live session: the text from before the session, named after everyone who
+    typed in it ("Live: Alice, Joseph")."""
+    from .models import NoteVersion
+    name = (user.display_name or user.username)[:40]
+    latest = note.versions.first()
+    if latest is not None and latest.created_at >= ld.created_at and (latest.source or "").startswith(LIVE_PREFIX):
+        names = [n for n in latest.source[len(LIVE_PREFIX):].split(", ") if n]
+        if name not in names and len(LIVE_PREFIX) + len(", ".join(names + [name])) <= 120:
+            latest.source = LIVE_PREFIX + ", ".join(names + [name])
+        return
+    before = note.versions.count()
+    snapshot(note, now, force=True, source=LIVE_PREFIX + name)
+    latest = note.versions.first()
+    if latest is not None and note.versions.count() == before and not latest.source and latest.created_at >= ld.created_at:
+        # The latest version already held this text; mark it as the start of the session.
+        latest.source = LIVE_PREFIX + name
+
+
 @bp.post("/notes/<note_id>/live")
 @login_required
 def live(user, note_id):
@@ -296,8 +284,11 @@ def live(user, note_id):
             sv = doc.get_state()
             base_t, base_c = ld.synced_title or "", ld.synced_content or ""
             with doc.transaction():
-                _merge_into(yt, base_t, str(yt), note.title or "")
-                _merge_into(yc, base_c, str(yc), note.content or "")
+                cur_t = str(yt)
+                # Titles are one line: take the outside title unless only the live one changed.
+                if (note.title or "") != base_t:
+                    _set_text(yt, cur_t, note.title or "")
+                _merge_into(yc, base_c, note.content or "")
             db.session.add(NoteLiveUpdate(note_id=note.id, client_id=SERVER_CLIENT, data=doc.get_update(sv),
                                           created_at=now))
             ld.updated_at = now
@@ -313,7 +304,7 @@ def live(user, note_id):
                 _touch(note, now)
     elif doc_hash != ld.synced_hash and doc_hash != note_hash:
         if _claim(ld, ld.synced_hash, doc_hash, title, content):
-            snapshot(note, now)
+            _live_snapshot(note, ld, user, now, snapshot)
             note.title, note.content = title, content
             refresh_ocr_text(note)
             note.updated_at = now

@@ -144,6 +144,20 @@ def purge(note, now):
     _touch(note, now)
 
 
+def _merge_base(note, data, new_title, new_content, is_new):
+    """A client that says which text its edit started from (base_title / base_content) gets a three-way
+    merge instead of last-write-wins, so edits made offline don't wipe what others wrote meanwhile."""
+    if is_new or note.encrypted or data.get("encrypted"):
+        return new_title, new_content
+    from .merge import merge3
+    base_c, base_t = data.get("base_content"), data.get("base_title")
+    if "content" in data and isinstance(base_c, str) and note.content != base_c:
+        new_content = merge3(base_c, note.content, new_content)
+    if "title" in data and isinstance(base_t, str) and note.title != base_t and new_title == base_t[:255]:
+        new_title = note.title  # only the other side changed the title
+    return new_title, new_content
+
+
 def _apply(note, data, now, is_new=False, owner=True):
     if note.purged:
         return
@@ -176,6 +190,7 @@ def _apply(note, data, now, is_new=False, owner=True):
         note.encrypted = enc
     new_title = str(data.get("title") or "")[:255] if "title" in data else note.title
     new_content = str(data.get("content") or "") if "content" in data else note.content
+    new_title, new_content = _merge_base(note, data, new_title, new_content, is_new)
     content_changed = new_content != note.content
     if not is_new and (new_title != note.title or content_changed):
         snapshot(note, now)
@@ -303,7 +318,15 @@ def _upsert(user, note, data, note_id=None):
         return jsonify(note.to_dict()), 201
     client_updated = parse_dt(data.get("updated_at"), "updated_at")
     if note.purged or (client_updated and client_updated < note.updated_at):
-        # Server copy is newer (or permanently deleted): keep it and return it.
+        # Server copy is newer (or permanently deleted): keep it and return it. If the client changed the
+        # text from a base it names, merge that text in anyway, so an older offline edit isn't dropped.
+        base_c = data.get("base_content")
+        if (not note.purged and isinstance(base_c, str) and "content" in data
+                and str(data.get("content") or "") != base_c and note.permission_for(user) in ("owner", "edit")):
+            _apply(note, {k: data[k] for k in ("title", "content", "base_title", "base_content") if k in data}, now,
+                   owner=note.user_id == user.id)
+            note.updated_at = max(note.updated_at, now)
+            db.session.commit()
         return jsonify(note.to_dict()), 200
     _apply(note, data, now, owner=note.user_id == user.id)
     db.session.commit()

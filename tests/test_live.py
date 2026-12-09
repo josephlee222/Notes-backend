@@ -159,3 +159,39 @@ def test_file_attachments(client, user_h):
     r = client.post("/api/uploads?kind=file", headers=user_h, data={"file": (io.BytesIO(b"a,b\n1,2\n"), "data.csv")})
     assert r.get_json()["filename"].endswith(".csv") and r.get_json()["mime_type"] == "text/csv"
     assert len(client.get("/api/uploads", headers=user_h).get_json()["images"]) == 3
+
+
+def test_offline_edit_with_base_is_merged_not_lost(client, user_h):
+    bob_h = _reg(client, "bob")
+    nid = _note(client, user_h, "Team handbook\nIntro\nRules\nEnd")
+    client.post(f"/api/notes/{nid}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    a = Ed(client, user_h, nid)
+    a.poll()
+    a.type(0, "ADMIN TOP\n")
+    a.poll()
+    # Bob edited offline earlier (older timestamp) from the original text, and now syncs it.
+    r = client.put(f"/api/notes/{nid}", headers=bob_h, json={
+        "content": "Team handbook\nIntro\nRules\nEnd [bob offline edit]", "base_content": "Team handbook\nIntro\nRules\nEnd",
+        "updated_at": "2020-01-01T00:00:00Z"})
+    assert r.get_json()["content"] == "ADMIN TOP\nTeam handbook\nIntro\nRules\nEnd [bob offline edit]"
+    a.poll()
+    assert a.text == "ADMIN TOP\nTeam handbook\nIntro\nRules\nEnd [bob offline edit]"
+    # A client without a base still gets last-write-wins, as before.
+    r = client.put(f"/api/notes/{nid}", headers=bob_h, json={"content": "replaced"})
+    assert r.get_json()["content"] == "replaced"
+
+
+def test_one_version_per_live_session(client, user_h):
+    bob_h = _reg(client, "bob")
+    nid = _note(client, user_h, "start")
+    client.post(f"/api/notes/{nid}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    a, b = Ed(client, user_h, nid), Ed(client, bob_h, nid)
+    a.poll()
+    b.poll()
+    for i in range(3):
+        a.type(len(a.text), " a")
+        a.poll()
+        b.type(0, "b ")
+        b.poll()
+    vs = client.get(f"/api/notes/{nid}/versions", headers=user_h).get_json()["versions"]
+    assert len(vs) == 1 and vs[0]["content"] == "start" and vs[0]["source"] == "Live: alice, bob"

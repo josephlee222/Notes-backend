@@ -254,10 +254,16 @@ open editors in the last 10 s with `{client, user_id, username, display_name, co
 
 The server copies the merged text into the note (so `?since` sync, search and history see it), so a live editor
 leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
-the Android app, an AI app) are merged into the live document; if they overlap live edits, the outside edit wins
-for that passage. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
+the Android app, an AI app) are merged into the live document with a three-way merge against the text they
+started from; where they overlap live edits, both are kept (the outside edit's lines are added, nothing is
+dropped). History keeps one version per live session, named `Live: alice, bob` after who took part. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
 `/presence` still works for clients without live editing.
+
+**Offline edits and `base_content`.** A `PUT` (or a sync upsert) may send `base_title` / `base_content`: the
+text the client last got from the server. When the note changed on the server since then, the server merges
+the client's edit into the current text instead of overwriting it (or, if the client's `updated_at` is older,
+dropping it), so edits made offline on one device survive changes made meanwhile elsewhere.
 
 ### Graph, public notebooks, comments
 
