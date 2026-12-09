@@ -15,7 +15,7 @@ class Config:
         "DATABASE_URL", "sqlite:///" + os.path.join(DATA_DIR, "notes.db")
     )
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", os.path.join(DATA_DIR, "uploads"))
-    MAX_CONTENT_LENGTH = int(os.environ.get("MAX_UPLOAD_MB", "10")) * 1024 * 1024
+    MAX_CONTENT_LENGTH = int(os.environ.get("MAX_UPLOAD_MB", "25")) * 1024 * 1024
 
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-change-me-please-0123456789")
     JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", SECRET_KEY)

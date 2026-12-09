@@ -31,7 +31,7 @@ pip install pytest && pytest -q
 | `CORS_ORIGINS` | `https://notes.cat2.link,http://localhost:5173` | Comma-separated. |
 | `PUBLIC_URL` | derived from request | Base for absolute image URLs, e.g. `https://notes-api.cat2.link`. |
 | `JWT_EXPIRES_DAYS` | `30` | |
-| `MAX_UPLOAD_MB` | `10` | |
+| `MAX_UPLOAD_MB` | `25` | |
 | `DEFAULT_STORAGE_QUOTA_MB` | `100` | Image quota for new users; `0` = unlimited. |
 | `FRONTEND_URL` | `https://notes.cat2.link` | Used for share links (`/s/<share_id>`). |
 | `TRASH_RETENTION_DAYS` | `30` | Deleted notes are purged after this. |
@@ -237,6 +237,28 @@ restore versions; `view` gets 403 on writes. Only the owner can trash, purge, re
 collaborators. When someone loses access, their next `?since` includes `{id, deleted: true, purged: true, revoked: true}`.
 `editors` lists other users with presence in the last 10 seconds.
 
+### Live editing
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/api/notes/<id>/live` | `{client, session, since, updates: [base64], cursor?}` | `{session, since, reset, permission, updates: [base64], state?, peers, updated_at}` |
+| DELETE | `/api/notes/<id>/live?client=` | | `{ok}` when the editor closes |
+
+Several people can type in a shared note at once. Each open editor holds a [Yjs](https://yjs.dev) document
+with two `Y.Text`s, `title` and `content`, and calls `POST /live` about once a second (right away after typing)
+with a random `client` id, the `session` and `since` from its last answer (`null` the first time) and the
+updates it made since then. The answer has the other editors' updates after `since`, or the whole document as
+`state` on the first call, after a compaction or when `session` changed (`reset: true`: start a new document
+from `state`). `cursor` is `{anchor, head, field}` with base64 Yjs relative positions; `peers` lists the other
+open editors in the last 10 s with `{client, user_id, username, display_name, color, cursor}`.
+
+The server copies the merged text into the note (so `?since` sync, search and history see it), so a live editor
+leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
+the Android app, an AI app) are merged into the live document; if they overlap live edits, the outside edit wins
+for that passage. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
+notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
+`/presence` still works for clients without live editing.
+
 ### Graph, public notebooks, comments
 
 | Method | Path | Body | Response |
@@ -343,6 +365,13 @@ stored in `UPLOAD_FOLDER/thumbs/`; when resizing wouldn't help (small, animated 
 same URL serves the original. Any `/uploads/<file>` URL works with `?w=`, so the app can add it to image URLs
 inside note Markdown too. Thumbnails aren't backed up or counted towards quotas: they can always be rebuilt.
 Image URLs are public (unguessable names) so `<img>` tags work without auth headers.
+
+**Attachments.** `POST /api/uploads?kind=file` also accepts any other file (PDF, documents, archives...), up to
+`MAX_UPLOAD_MB`, counted towards the quota, with `kind: "file"`. PDFs are served inline (`application/pdf`) so the
+app can preview them; other files always download with their original name (`Content-Disposition: attachment`,
+`CSP: sandbox`), and names that claim a media or script type are stored as `.bin`. Add `?download=1` to any
+upload URL to download it. Upload URLs send `Access-Control-Allow-Origin: *`. The app links attachments as
+`[📎 name](url "attachment 1.2 MB")`.
 
 Uploads also accept audio for voice notes: webm, ogg, m4a/mp4, mp3, wav (detected from the file content).
 Responses include `kind: "image" | "audio"`. Audio counts toward the quota.

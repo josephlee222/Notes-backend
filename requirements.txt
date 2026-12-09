@@ -13,3 +13,4 @@ pytesseract==0.3.13
 boto3==1.44.19
 mcp==2.3.0
 uvicorn==0.56.0
+pycrdt==0.14.13

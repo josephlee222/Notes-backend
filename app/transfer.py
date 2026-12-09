@@ -132,7 +132,10 @@ def import_notes(user):
                          ".webp": "image/webp", ".webm": "audio/webm", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
                          ".mp3": "audio/mpeg", ".wav": "audio/wav"}
                 if ext not in mimes:
-                    continue
+                    import mimetypes
+                    if not re.match(r"^\.[a-z0-9]{2,5}$", ext):
+                        continue
+                    mimes[ext] = mimetypes.guess_type(f"x{ext}")[0] or "application/octet-stream"
                 if db.session.query(Image.id).filter_by(filename=base).first():
                     continue  # already on this server, links still valid
                 if user.storage_quota is not None and user.storage_used + info.file_size > user.storage_quota:
