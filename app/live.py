@@ -35,8 +35,9 @@ MAX_CONTENT = 2_000_000
 TITLE_MAX = 255
 SERVER_CLIENT = "server"
 
-# Material colours that read on grey in both themes, picked per user so a person keeps one colour.
-COLORS = ["#e53935", "#1e88e5", "#43a047", "#8e24aa", "#00897b", "#f4511e", "#3949ab", "#c0ca33", "#d81b60", "#6d4c41"]
+# Dark Material shades (white text on them is at least 4.5:1), picked per user so a person keeps one colour.
+# Keep in sync with PERSON_COLORS in the web app's src/people.js.
+COLORS = ["#c62828", "#1565c0", "#2e7d32", "#6a1b9a", "#00695c", "#bf360c", "#283593", "#827717", "#ad1457", "#5d4037"]
 
 
 def color_for(user_id):
