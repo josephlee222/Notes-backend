@@ -104,3 +104,9 @@ def test_note_list_query_count(app, client, user_h):
 def test_retry_after_exposed(client):
     r = client.get("/api/health", headers={"Origin": "https://notes.cat2.link"})
     assert "Retry-After" in r.headers.get("Access-Control-Expose-Headers", "")
+
+
+def test_api_responses_are_not_cached(client):
+    res = client.get("/api/config")
+    assert res.headers["Cache-Control"] == "no-store"
+    assert "Authorization" in res.headers.get("Vary", "")
