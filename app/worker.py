@@ -64,6 +64,8 @@ def _main_iteration(state):
         prune_attempts(utcnow())
         from .mcp_auth import prune as prune_mcp
         prune_mcp(utcnow())
+        from .live import prune as prune_live
+        prune_live(utcnow())
         optimize_database()
         state["last_hourly"] = time.time()
 

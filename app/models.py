@@ -284,6 +284,47 @@ class NotePresence(db.Model):
     last_seen = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
 
 
+class NoteLiveDoc(db.Model):
+    """Shared Yjs document for live editing of a note: a compacted snapshot plus the updates after it."""
+    __tablename__ = "note_live_docs"
+
+    note_id = db.Column(db.String(36), db.ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True)
+    state = db.Column(db.LargeBinary, nullable=False)
+    # Highest NoteLiveUpdate.id already folded into `state`.
+    state_seq = db.Column(db.Integer, nullable=False, default=0)
+    # Hash of the title/content last copied between the document and the note row.
+    synced_hash = db.Column(db.String(64), nullable=False, default="")
+    synced_title = db.Column(db.Text, nullable=True)
+    synced_content = db.Column(db.Text, nullable=True)
+    # Changes when the session starts over; editors holding an older one reload the document.
+    session = db.Column(db.String(32), nullable=False, default="")
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class NoteLiveUpdate(db.Model):
+    __tablename__ = "note_live_updates"
+    __table_args__ = (db.Index("ix_note_live_updates_note_id_id", "note_id", "id"), {"sqlite_autoincrement": True})
+
+    id = db.Column(db.Integer, primary_key=True)
+    note_id = db.Column(db.String(36), db.ForeignKey("notes.id", ondelete="CASCADE"), nullable=False)
+    client_id = db.Column(db.String(64), nullable=False)
+    user_id = db.Column(db.Integer, nullable=True)
+    data = db.Column(db.LargeBinary, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class NoteLiveClient(db.Model):
+    """One open editor (a browser tab) in a live session, with its cursor."""
+    __tablename__ = "note_live_clients"
+
+    note_id = db.Column(db.String(36), db.ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True)
+    client_id = db.Column(db.String(64), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    cursor = db.Column(db.Text, nullable=True)
+    seen_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+
 TEMPLATE_CATEGORIES = ("work", "personal", "study", "planning", "other")
 
 

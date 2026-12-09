@@ -60,6 +60,8 @@ def create_app(config_overrides=None):
     app.register_blueprint(label_prefs.bp)
     app.register_blueprint(oauth.bp)
     app.register_blueprint(mcp_api.bp)
+    from . import live
+    app.register_blueprint(live.bp)
     register_cli(app)
 
     @app.get("/api/health")

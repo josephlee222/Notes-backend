@@ -342,27 +342,38 @@ def share_url(share_id):
 
 # ---- uploads -----------------------------------------------------------------
 
-def save_upload(user, stream, original_name):
-    """Validate and store an uploaded image or audio file from a binary stream. Returns the Image row."""
+def save_upload(user, stream, original_name, allow_files=False):
+    """Validate and store an uploaded image or audio file from a binary stream. Returns the Image row.
+
+    allow_files: also accept any other file (a PDF, document, archive...) as an attachment.
+    """
     from PIL import Image as PILImage
 
-    from ..uploads import ALLOWED_FORMATS, AUDIO_TYPES, sniff_audio
+    from ..uploads import ALLOWED_FORMATS, AUDIO_TYPES, file_type, sniff_audio
     head = stream.read(16)
     stream.seek(0)
     audio_ext = sniff_audio(head)
     if audio_ext:
         ext, mime = audio_ext, AUDIO_TYPES[audio_ext]
     else:
-        try:
-            with PILImage.open(stream) as im:
-                fmt = im.format
-                im.verify()
-        except Exception:
+        fmt = None
+        if not head.startswith(b"%PDF"):
+            try:
+                with PILImage.open(stream) as im:
+                    fmt = im.format
+                    im.verify()
+            except Exception:
+                fmt = None
+            stream.seek(0)
+        if fmt in ALLOWED_FORMATS:
+            ext, mime = ALLOWED_FORMATS[fmt]
+        elif allow_files:
+            ext, mime = file_type(original_name, head)
+        elif fmt:
+            raise APIError("Unsupported image type (jpeg, png, gif, webp only)", 415)
+        else:
             raise APIError("Unsupported file: upload an image (jpeg, png, gif, webp) or audio "
                            "(webm, ogg, m4a/mp4, mp3, wav)", 415)
-        if fmt not in ALLOWED_FORMATS:
-            raise APIError("Unsupported image type (jpeg, png, gif, webp only)", 415)
-        ext, mime = ALLOWED_FORMATS[fmt]
     stream.seek(0, os.SEEK_END)
     size = stream.tell()
     stream.seek(0)

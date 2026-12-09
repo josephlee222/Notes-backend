@@ -1,4 +1,7 @@
+import mimetypes
 import os
+import re
+from urllib.parse import quote
 
 from flask import Blueprint, current_app, jsonify, request, send_from_directory, url_for
 
@@ -37,6 +40,33 @@ def sniff_audio(head):
     return None
 
 
+# Attachments the browser may show in the page; every other file is always downloaded.
+INLINE_TYPES = ("image/", "audio/", "application/pdf")
+EXT_RE = re.compile(r"^[a-z0-9]{2,5}$")
+
+
+def file_type(original_name, head):
+    """(extension, mime type) for an attachment that isn't an image or audio."""
+    if head.startswith(b"%PDF"):
+        return "pdf", "application/pdf"
+    ext = os.path.splitext(original_name or "")[1].lower().lstrip(".")
+    if not EXT_RE.match(ext) or ext in ("jpg", "jpeg", "png", "gif", "webp", "webm", "ogg", "m4a", "mp3", "wav", "pdf",
+                                        "html", "htm", "svg", "xhtml", "xml", "js", "mjs"):
+        # Don't let a name claim a media type the content isn't, or a type browsers would run.
+        ext = "bin"
+    mime = mimetypes.guess_type(f"x.{ext}")[0] or "application/octet-stream"
+    return ext, mime[:64]
+
+
+def kind_of(mime):
+    mime = mime or ""
+    if mime.startswith("audio/"):
+        return "audio"
+    if mime.startswith("image/"):
+        return "image"
+    return "file"
+
+
 def _public_url(filename):
     base = current_app.config.get("PUBLIC_URL")
     if base:
@@ -48,7 +78,7 @@ def _image_dict(img):
     url = _public_url(img.filename)
     is_image = (img.mime_type or "").startswith("image/")
     return {
-        "kind": "audio" if (img.mime_type or "").startswith("audio/") else "image",
+        "kind": kind_of(img.mime_type),
         "id": img.id,
         "url": url,
         # Resized WebP versions (the original is served if resizing wouldn't help).
@@ -72,7 +102,8 @@ def upload(user):
     file = request.files.get("file")
     if file is None or not file.filename:
         raise APIError("No file provided (use multipart field 'file')")
-    img = save_upload(user, file.stream, file.filename)
+    # Images and recordings, and any other file when the app asks for an attachment (?kind=file).
+    img = save_upload(user, file.stream, file.filename, allow_files=request.args.get("kind") == "file")
     return jsonify(_image_dict(img)), 201
 
 
@@ -126,7 +157,18 @@ def serve_upload(filename):
             return _upload_headers(resp)
     if filename.startswith("thumbs/"):
         raise APIError("Not found", 404)
-    resp = send_from_directory(folder, filename, max_age=31536000, conditional=True)
+    img = Image.query.filter_by(filename=filename).first() if "/" not in filename else None
+    mime = img.mime_type if img is not None else None
+    inline = bool(mime) and mime.startswith(INLINE_TYPES) and not request.args.get("download")
+    if inline:
+        resp = send_from_directory(folder, filename, max_age=31536000, conditional=True, mimetype=mime)
+    else:
+        # Attachments (and anything we can't vouch for) download instead of opening on this origin.
+        name = (img.original_name if img is not None else None) or filename
+        resp = send_from_directory(folder, filename, max_age=31536000, conditional=True,
+                                   mimetype=mime if (mime and mime.startswith(INLINE_TYPES)) else "application/octet-stream")
+        resp.headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(name)}"
+        resp.headers["Content-Security-Policy"] = "sandbox"
     return _upload_headers(resp)
 
 
@@ -134,4 +176,6 @@ def _upload_headers(resp):
     resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+    # Public, unguessable URLs: let the app's PDF viewer fetch them.
+    resp.headers["Access-Control-Allow-Origin"] = "*"
     return resp
