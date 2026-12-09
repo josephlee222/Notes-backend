@@ -7,6 +7,7 @@ from collections import defaultdict, deque
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db
+from .label_prefs import colors_under
 from .models import Note, NoteComment, Notebook, User, iso, utcnow
 from .notes import WIKI_LINK, _accessible_query, _get_note, _touch
 from .utils import APIError, client_ip, login_required, parse_dt
@@ -288,6 +289,7 @@ def public_notebook(username, slug):
         "notebook": {k: v for k, v in _nb_dict(nb, count=len(notes)).items() if k != "id"},
         "notes": [{"id": n.id, "title": n.title, "excerpt": _excerpt(n.content), "preview": _preview(n.content),
                    "tags": n.tags, "updated_at": iso(n.updated_at)} for n in notes],
+        "label_colors": colors_under(u, nb.label),
     })
 
 
@@ -303,6 +305,7 @@ def public_note(username, slug, note_id):
         "notebook": {k: v for k, v in _nb_dict(nb).items() if k != "id"},
         "note": {"id": note.id, "title": note.title, "content": note.content, "tags": note.tags,
                  "updated_at": iso(note.updated_at)},
+        "label_colors": colors_under(u, nb.label),
     })
 
 

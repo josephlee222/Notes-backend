@@ -45,7 +45,7 @@ def create_app(config_overrides=None):
         max_age=86400,
     )
 
-    from . import admin, auth, backups, marketplace, mcp_api, notes, oauth, push, social, transfer, uploads
+    from . import admin, auth, backups, label_prefs, marketplace, mcp_api, notes, oauth, push, social, transfer, uploads
     from .cli import register_cli
 
     app.register_blueprint(auth.bp)
@@ -57,6 +57,7 @@ def create_app(config_overrides=None):
     app.register_blueprint(marketplace.bp)
     app.register_blueprint(backups.bp)
     app.register_blueprint(social.bp)
+    app.register_blueprint(label_prefs.bp)
     app.register_blueprint(oauth.bp)
     app.register_blueprint(mcp_api.bp)
     register_cli(app)

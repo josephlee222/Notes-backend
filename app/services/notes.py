@@ -207,6 +207,8 @@ def rename_label(user, old, new):
             n.updated_at = now
             n.synced_at = now
             changed += 1
+    from ..label_prefs import rename_in_prefs
+    rename_in_prefs(user, old, new)
     db.session.commit()
     return changed
 

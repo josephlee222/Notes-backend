@@ -428,3 +428,18 @@ note text).
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add
 `--header "Authorization: Bearer ntp_..."`.
+
+
+## Label preferences
+
+Pinned labels, label colours and the label sort order follow the user across devices.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/me/label-prefs` | | `{pinned: [label, ...], colors: {"lowercased/full path": colour}, sort: "az"|"used"|"recent"}` |
+| PUT | `/api/me/label-prefs` | the whole object (missing keys reset to defaults) | the saved object |
+
+Colours are one of red, orange, amber, green, teal, blue, purple, pink, grey. Pins are de-duplicated ignoring
+case; at most 500 pins and colours in all. Renaming a label (`POST /api/tags/rename` or the MCP `rename_label`
+tool) moves its pin and colour, and those of nested labels, along with it. Public notebook and public note
+responses include `label_colors` for the notebook's label and labels nested under it.

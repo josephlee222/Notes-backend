@@ -39,6 +39,8 @@ class User(db.Model):
     token_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     # "Allow AI apps": the user's own switch for MCP access (off until they turn it on).
     mcp_enabled = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    # JSON {pinned, colors, sort}: label preferences synced across devices (app/label_prefs.py).
+    label_prefs = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
