@@ -71,3 +71,8 @@ def test_large_json_is_gzipped(client, user_h):
     assert json.loads(gzip.decompress(r.data))["notes"] == plain.get_json()["notes"]
     small = client.get("/api/config", headers={"Accept-Encoding": "gzip"})
     assert "Content-Encoding" not in small.headers
+
+
+def test_server_timing_header(client, user_h):
+    r = client.get("/api/notes", headers=user_h)
+    assert r.headers["Server-Timing"].startswith("app;dur=")
