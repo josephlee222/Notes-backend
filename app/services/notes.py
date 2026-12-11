@@ -34,9 +34,19 @@ def filter_notes(q, label=None, folder=None, text=None, archived=None, is_templa
     if is_template is not None:
         q = q.filter(Note.is_template.is_(bool(is_template)))
     if text:
-        for term in text.split()[:10]:
+        from .. import search_index
+        terms = text.split()[:10]
+        q = q.filter(Note.encrypted.is_(None))
+        # Terms of 3+ characters go through the full-text index when there is one; shorter ones (and every
+        # term without the index) scan with LIKE. Both match substrings, case-insensitively.
+        indexed = [t for t in terms if len(t) >= search_index.MIN_TERM] if search_index.available() else []
+        if indexed:
+            q = q.filter(db.literal_column("notes.rowid").in_(search_index.matching_rowids(indexed)))
+        for term in terms:
+            if term in indexed:
+                continue
             like = _like(term)
-            q = q.filter(Note.encrypted.is_(None), db.or_(
+            q = q.filter(db.or_(
                 Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
                 Note.tags_json.ilike(like, escape="\\"), Note.ocr_text.ilike(like, escape="\\")))
     return q

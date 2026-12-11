@@ -91,6 +91,10 @@ def run_migrations_online():
                 logger.info('No changes in schema detected.')
 
     conf_args = current_app.extensions['migrate'].configure_args
+    if conf_args.get("include_object") is None:
+        # The search index (app/search_index.py) lives outside the models; autogenerate must leave it alone.
+        conf_args["include_object"] = lambda obj, name, type_, reflected, compare_to: \
+            not (type_ == "table" and name and name.startswith("notes_fts"))
     if conf_args.get("process_revision_directives") is None:
         conf_args["process_revision_directives"] = process_revision_directives
 

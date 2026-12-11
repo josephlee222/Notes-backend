@@ -8,6 +8,7 @@ from flask import Blueprint, current_app, jsonify, request
 from .extensions import db
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
                      utcnow)
+from .note_rows import note_dicts
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("notes", __name__, url_prefix="/api")
@@ -248,8 +249,7 @@ def list_notes(user):
     flags = {f: request.args[f].lower() in ("1", "true") for f in ("archived", "is_template") if f in request.args}
     q = filter_notes(q, label=request.args.get("tag") or None, folder=request.args.get("folder") or None,
                      text=request.args.get("q") or None, **flags)
-    notes = prefetch_notes(q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all(), user)
-    out = [n.to_dict() for n in notes]
+    out = note_dicts(q.order_by(Note.pinned.desc(), Note.updated_at.desc()), user)
     seen = {n["id"] for n in out}
     for nid in dict.fromkeys(revoked):
         if nid in seen:
@@ -383,13 +383,10 @@ def purge_expired_trash(now=None):
 @bp.get("/trash")
 @login_required
 def list_trash(user):
-    notes = prefetch_notes(_trash_query(user).order_by(Note.deleted_at.desc()).all(), user)
     days = current_app.config["TRASH_RETENTION_DAYS"]
-    out = []
-    for n in notes:
-        d = n.to_dict()
-        d["purge_at"] = iso(n.deleted_at + timedelta(days=days))
-        out.append(d)
+    out = note_dicts(_trash_query(user).order_by(Note.deleted_at.desc()), user)
+    for d in out:
+        d["purge_at"] = iso(parse_dt(d["deleted_at"]) + timedelta(days=days))
     return jsonify({"notes": out, "retention_days": days})
 
 
@@ -724,15 +721,19 @@ def resolve(user):
 
 # ---- calendar --------------------------------------------------------------
 
-def calendar_range(user, start, end):
-    """(notes with reminders in the range, notes created or edited in it)."""
+def calendar_queries(user, start, end):
+    """(query for notes with reminders in the range, query for notes created or edited in it)."""
     base = _accessible_query(user).filter(Note.deleted_at.is_(None))
-    reminders = prefetch_notes(base.filter(Note.reminder_at >= start, Note.reminder_at <= end)
-                               .order_by(Note.reminder_at).all(), user)
+    reminders = base.filter(Note.reminder_at >= start, Note.reminder_at <= end).order_by(Note.reminder_at)
     notes = base.filter(db.or_(Note.created_at.between(start, end), Note.updated_at.between(start, end))) \
-        .order_by(Note.updated_at.desc()).limit(1000).all()
-    prefetch_notes(notes, user)
+        .order_by(Note.updated_at.desc()).limit(1000)
     return reminders, notes
+
+
+def calendar_range(user, start, end):
+    """(notes with reminders in the range, notes created or edited in it), as Note objects."""
+    reminders, notes = calendar_queries(user, start, end)
+    return prefetch_notes(reminders.all(), user), prefetch_notes(notes.all(), user)
 
 
 @bp.get("/calendar")
@@ -745,9 +746,9 @@ def calendar(user):
         raise APIError("'to' must be after 'from'")
     if end - start > timedelta(days=400):
         raise APIError("Range is limited to 400 days")
-    reminders, notes = calendar_range(user, start, end)
+    reminders, notes = calendar_queries(user, start, end)
     return jsonify({
         "from": iso(start), "to": iso(end),
-        "reminders": [n.to_dict() for n in reminders],
-        "notes": [n.to_dict() for n in notes],
+        "reminders": note_dicts(reminders, user),
+        "notes": note_dicts(notes, user),
     })

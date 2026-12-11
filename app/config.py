@@ -56,6 +56,10 @@ class Config:
     BACKUP_S3_SECRET_KEY = os.environ.get("BACKUP_S3_SECRET_KEY", "")
     BACKUP_S3_PREFIX = os.environ.get("BACKUP_S3_PREFIX", "notes-api/")
 
+    # Gzip JSON answers larger than GZIP_MIN_BYTES (level 1-9; 0 turns it off). See app/compress.py.
+    GZIP_LEVEL = int(os.environ.get("GZIP_LEVEL", "1"))
+    GZIP_MIN_BYTES = int(os.environ.get("GZIP_MIN_BYTES", "2048"))
+
     TRUST_CF_CONNECTING_IP = _bool("TRUST_CF_CONNECTING_IP", True)
     RATE_LIMIT_WINDOW_MINUTES = int(os.environ.get("RATE_LIMIT_WINDOW_MINUTES", "15"))
     LOGIN_MAX_PER_USERNAME = int(os.environ.get("LOGIN_MAX_PER_USERNAME", "8"))

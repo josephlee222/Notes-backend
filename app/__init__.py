@@ -1,6 +1,7 @@
 import os
+import time
 
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 from flask_jwt_extended.exceptions import JWTExtendedException
 from jwt.exceptions import PyJWTError
 from werkzeug.exceptions import HTTPException
@@ -16,6 +17,8 @@ MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__
 
 def create_app(config_overrides=None):
     app = Flask(__name__)
+    from .json_provider import OrjsonProvider
+    app.json = OrjsonProvider(app)
     app.config.from_object(Config)
     if config_overrides:
         app.config.update(config_overrides)
@@ -40,7 +43,7 @@ def create_app(config_overrides=None):
                    # OAuth for AI apps: browser-based MCP clients call these from their own origin.
                    r"/oauth/*": {"origins": "*"}, r"/.well-known/*": {"origins": "*"}},
         allow_headers=["Authorization", "Content-Type"],
-        expose_headers=["Retry-After"],
+        expose_headers=["Retry-After", "Server-Timing"],
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         max_age=86400,
     )
@@ -63,9 +66,24 @@ def create_app(config_overrides=None):
     from . import live
     app.register_blueprint(live.bp)
     register_cli(app)
+    from . import compress
+    compress.init_app(app)
 
     # Account data must never be cached by a browser or proxy: responses differ per signed-in user but
     # share the same URL. Public pages set their own Cache-Control and keep it.
+    # Server-Timing: how long the API itself took, so a browser's network panel (and the app) can tell
+    # server time apart from time spent on the network between the device and this server.
+    @app.before_request
+    def _start_timer():
+        g._t0 = time.perf_counter()
+
+    @app.after_request
+    def _server_timing(resp):
+        t0 = g.get("_t0")
+        if t0 is not None and request.path.startswith("/api/"):
+            resp.headers["Server-Timing"] = f"app;dur={(time.perf_counter() - t0) * 1000:.1f}"
+        return resp
+
     @app.after_request
     def no_store_api(resp):
         if request.path.startswith("/api/") and "Cache-Control" not in resp.headers:
