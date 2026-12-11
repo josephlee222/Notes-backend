@@ -429,7 +429,8 @@ comment deletion, bulk changes and publishing return a preview plus a `confirm_t
 after the user agrees.
 
 **Tools.** Read: `search_notes`, `list_notes`, `get_note`, `get_notes` (up to 20), `find_note` (by title),
-`list_labels`, `get_backlinks`, `note_links`, `graph_overview`, `agenda`, `list_reminders`, `list_versions`,
+`list_labels`, `get_backlinks`, `note_links`, `graph_overview`, `agenda`, `list_tasks` (checklist items across
+notes, grouped like the Tasks page; parser in `app/tasks.py`), `list_reminders`, `list_versions`,
 `get_version`, `list_comments`, `list_templates`, `list_trash`, `list_notebooks`, `browse_marketplace`,
 `get_marketplace_template`. Write: `create_note`, `append_to_note`, `replace_in_note`, `update_note`,
 `set_note_properties` (up to 20 ids), `update_notes_matching` (by query/label, up to 200), `set_reminder`,
@@ -465,12 +466,15 @@ note text).
 
 **Interactive cards (MCP Apps).** In apps that support the MCP Apps extension (`io.modelcontextprotocol/ui`),
 note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list_notes`, `create_note`,
-`append_to_note`, `replace_in_note`, `update_note`) also return `structuredContent` that a small card app
-renders: the note with its changed lines highlighted and tickable checklists, or a list of notes that opens
-in place. The card app lives in `mcp_server/ui` (Preact, built to one HTML file by `npm run build`, 60 KB gzip
+`append_to_note`, `replace_in_note`, `update_note`), `list_tasks` and the date tools (`agenda`, `list_reminders`,
+`set_reminder`) also return `structuredContent` that a small card app renders: the note with its changed lines
+highlighted and tickable checklists; a list of notes that opens in place; tasks grouped by due date with tick and
+undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip, reminders you can move
+or clear, tasks due and notes edited each day. The card app lives in `mcp_server/ui` (Preact, built to one HTML file by `npm run build`, 60 KB gzip
 budget; the Dockerfile builds it) and is served as one `ui://notes/app-<hash>.html` resource whose CSP allows
-images from `MCP_UI_IMAGE_ORIGIN` only. Cards call three app-only tools, hidden from the model:
-`ui_open_note`, `ui_list_notes` and `ui_toggle_task`; they go through the same scopes, limits and audit log
+images from `MCP_UI_IMAGE_ORIGIN` only. Cards call app-only tools, hidden from the model:
+`ui_open_note`, `ui_list_notes`, `ui_toggle_task`, `ui_set_task_due`, `ui_add_task`, `ui_agenda` and
+`ui_set_reminder`; they go through the same scopes, limits and audit log
 (`mcp_audit.view`, and `from_card` in activity). Who gets cards: the env switch, the admin mode (default
 `admins`), the user's `users.mcp_views_enabled` and each connection's `mcp_grants.views_enabled`. Whether an
 app can show cards is read from its `initialize` request and kept on the grant (`ui_capable`, plus
@@ -480,7 +484,7 @@ app can show cards is read from its `initialize` request and kept on the grant (
 To add a card: build a payload in `mcp_server/views.py`, return it with `card_result(call, text, payload)`
 from a tool registered with `card=True`, and add a component to `mcp_server/ui/src/cards/index.js`. To try
 cards locally, open `mcp_server/ui/dev/host.html` (a tiny MCP Apps host) or run `node dev/preview.mjs` for
-Playwright screenshots; `npm run check-tokens` checks colours still match the web app.
+Playwright screenshots (`BROWSER=chromium|firefox|webkit`: cards must work in all three engines); `npm run check-tokens` checks colours still match the web app.
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add

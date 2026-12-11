@@ -1,0 +1,182 @@
+"""Tasks: every checklist item ("- [ ] ...") in the user's notes, the same rules as the web app's Tasks page
+(Notes-frontend src/tasks.js), so the AI tools, the cards and the app agree on what a task is and when it's due.
+
+A due date lives in the item itself as "📅 2026-12-12" (also read: "due:2026-12-12"). Dates are plain local days
+(no time zone): "today" is whatever day it is for the person, which the caller passes in.
+"""
+import re
+from datetime import date, timedelta
+
+from .extensions import db
+from .models import Note
+
+# Items may sit inside a quote ("> - [ ] ..."), which the web editor also ticks.
+TASK = re.compile(r"^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$")
+FENCE = re.compile(r"^\s*(?:>\s*)*(```|~~~)")
+DUE = re.compile(r"\s*(?:📅\s*|\bdue:\s*)(\d{4}-\d{2}-\d{2})\b")
+DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TASKS_NOTE_TITLE = "Tasks"
+MAX_TEXT = 500
+
+GROUPS = (("overdue", "Overdue"), ("today", "Today"), ("tomorrow", "Tomorrow"), ("week", "Next 7 days"),
+          ("later", "Later"), ("none", "No date"))
+
+
+def parse_due(text):
+    """(due "YYYY-MM-DD" or None, the text without the date)."""
+    m = DUE.search(text)
+    if not m:
+        return None, text.strip()
+    return m.group(1), (text[:m.start()] + text[m.end():]).strip()
+
+
+def valid_day(value):
+    if not value or not DAY.match(value):
+        return False
+    try:
+        date.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
+def task_lines(content):
+    """Line numbers of checklist items outside code blocks."""
+    out, fence = [], False
+    for i, raw in enumerate(content.split("\n")):
+        if FENCE.match(raw):
+            fence = not fence
+            continue
+        if not fence and TASK.match(raw):
+            out.append(i)
+    return out
+
+
+def tasks_in(content):
+    """[{line, raw, indent, done, text, due, parent_text}] for one note, like the web app's tasksIn()."""
+    out, stack, fence = [], [], False
+    for line, raw in enumerate((content or "").split("\n")):
+        if FENCE.match(raw):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        m = TASK.match(raw)
+        if not m:
+            if raw.strip() and not raw[:1].isspace():
+                stack.clear()  # a heading or paragraph ends the list
+            continue
+        due, text = parse_due(m.group(5))
+        indent = len(m.group(1).replace("\t", "  "))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1] if stack else None
+        stack.append((indent, text))
+        if not text and not due:
+            continue
+        out.append({"line": line, "raw": raw, "indent": indent, "done": m.group(3) != " ", "text": text,
+                    "due": due, "parent_text": parent[1] if parent else None})
+    return out
+
+
+def counts(content):
+    """{done, total} checklist items in a note, or None when it has none."""
+    if "[" not in (content or ""):
+        return None
+    lines = content.split("\n")
+    marks = [TASK.match(lines[i]).group(3) for i in task_lines(content)]
+    return {"done": sum(m != " " for m in marks), "total": len(marks)} if marks else None
+
+
+def group(due, today):
+    """Which Tasks page group a due date falls in, seen from today (both "YYYY-MM-DD")."""
+    if not due:
+        return "none"
+    if due < today:
+        return "overdue"
+    if due == today:
+        return "today"
+    t = date.fromisoformat(today)
+    if due == (t + timedelta(days=1)).isoformat():
+        return "tomorrow"
+    if due <= (t + timedelta(days=7)).isoformat():
+        return "week"
+    return "later"
+
+
+# ---- changing one item -----------------------------------------------------------
+# The note may have changed since the item was shown: the same line is used if it still reads the same, otherwise
+# the nearest identical item; None when there is none, so a stale card never edits the wrong line.
+
+def _locate(lines, line, expected):
+    tasks = task_lines("\n".join(lines))
+    if 0 <= line < len(lines) and line in tasks and lines[line] == expected:
+        return line
+    same = [i for i in tasks if lines[i] == expected]
+    return min(same, key=lambda i: abs(i - line)) if same else None
+
+
+def _edit(content, line, expected, fn):
+    lines = content.split("\n")
+    at = _locate(lines, line, expected)
+    if at is None:
+        return None
+    m = TASK.match(lines[at])
+    lines[at] = fn(m)
+    return "\n".join(lines), at, lines[at], m.group(5)
+
+
+def toggle(content, line, expected, checked):
+    """(new content, line, new raw line, item text) with the item ticked or unticked, or None."""
+    return _edit(content, line, expected,
+                 lambda m: f"{m.group(1)}{m.group(2)} [{'x' if checked else ' '}]{m.group(4)}{m.group(5)}")
+
+
+def set_due(content, line, expected, due):
+    """(new content, line, new raw line, item text) with the item's due date set (or cleared with None)."""
+    def fn(m):
+        _, text = parse_due(m.group(5))
+        return f"{m.group(1)}{m.group(2)} [{m.group(3)}] {text}{f' 📅 {due}' if due else ''}"
+    return _edit(content, line, expected, fn)
+
+
+def item_line(text, due=None):
+    text = " ".join((text or "").split())[:MAX_TEXT]
+    return f"- [ ] {text}{f' 📅 {due}' if due else ''}"
+
+
+def append_item(content, text, due=None):
+    """content with a new item at the end, and the item's line number."""
+    body = (content or "").rstrip()
+    lines = (body.split("\n") if body else []) + [item_line(text, due)]
+    return "\n".join(lines) + "\n", len(lines) - 1
+
+
+# ---- across notes ------------------------------------------------------------------
+
+def notes_with_tasks(query):
+    """Narrow a notes query to ones that can hold a checklist item (cheap LIKE before parsing)."""
+    return query.filter(db.or_(Note.content.like("%[ ]%"), Note.content.like("%[x]%"), Note.content.like("%[X]%")))
+
+
+def tasks_note(user):
+    """The user's own "Tasks" note, where quick add puts new items (None until there is one)."""
+    from .services.notes import is_locked
+    rows = Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.archived.is_(False),
+                             Note.is_template.is_(False), db.func.lower(db.func.trim(Note.title)) ==
+                             TASKS_NOTE_TITLE.lower()).order_by(Note.updated_at.desc()).all()
+    return next((n for n in rows if not is_locked(n)), None)
+
+
+def collect(user, within_labels=None, label=None):
+    """[(note, item)] for every checklist item in notes the user can open (own and shared), skipping the trash,
+    templates and locked notes, like the web app's Tasks page. Newest notes first."""
+    from .services import notes as svc
+    q = svc.accessible_query(user).filter(Note.deleted_at.is_(None), Note.is_template.is_(False),
+                                          Note.locked.is_(False), Note.encrypted.is_(None))
+    out = []
+    for n in notes_with_tasks(q).order_by(Note.updated_at.desc()).all():
+        if not svc.in_labels(n, within_labels) or (label and not svc.has_label(n.tags or [], label)):
+            continue
+        out.extend((n, t) for t in tasks_in(n.content))
+    return out

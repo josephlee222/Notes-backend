@@ -258,7 +258,7 @@ def test_personal_access_tokens(client, user_h, mcp_client):
 def test_tool_list_and_annotations(client, user_h, mcp_client):
     token = pat(client, user_h)
     tools = {t["name"]: t for t in rpc(mcp_client, token, "tools/list").json()["result"]["tools"]}
-    assert len(tools) == 41
+    assert len(tools) == 42
     assert tools["get_note"]["annotations"]["readOnlyHint"] is True
     assert tools["trash_note"]["annotations"]["destructiveHint"] is True
     assert "permanent" not in " ".join(tools)
@@ -432,7 +432,7 @@ def test_modern_protocol_client(app, client, user_h):
             hc = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=asgi), base_url=MCP,
                                     headers={"Authorization": f"Bearer {token}"})
             async with Client(streamable_http_client(f"{MCP}/mcp", http_client=hc), mode=mode) as c:
-                assert len((await c.list_tools()).tools) == 41
+                assert len((await c.list_tools()).tools) == 42
                 r = await c.call_tool("create_note", {"title": mode, "content": "x"})
                 assert not r.is_error
                 assert len((await c.list_prompts()).prompts) == 7

@@ -104,3 +104,16 @@ export function useEntered() {
   }, []);
   return entered;
 }
+
+/** The checklist box used in notes, as a button (same drawing and motion as the rendered Markdown ticks). */
+export function Tick({ checked, pending, disabled, label, onToggle }) {
+  return (
+    <button type="button" role="checkbox" aria-checked={checked ? 'true' : 'false'} aria-label={label}
+      class={`tick${disabled ? '' : ' can'}${pending ? ' pending' : ''}`} disabled={disabled} onClick={onToggle}>
+      <svg viewBox="0 0 18 18" aria-hidden="true">
+        <rect class="box" x="1.5" y="1.5" width="15" height="15" rx="3.5" />
+        <path class="mark" d="M4.6 9.3l2.9 2.9 5.9-6.1" />
+      </svg>
+    </button>
+  );
+}

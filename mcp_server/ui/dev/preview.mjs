@@ -1,12 +1,14 @@
 // Screenshots of every card against a running Notes MCP server, through dev/host.html.
-//   MCP_URL=http://localhost:8001/mcp MCP_TOKEN=ntp_... node dev/preview.mjs <out-dir> <scenarios.json>
+//   MCP_URL=http://localhost:8001/mcp MCP_TOKEN=ntp_... [BROWSER=chromium|firefox|webkit] node dev/preview.mjs <out-dir> <scenarios.json>
+// Cards must look the same in all three engines (Blink, Gecko, WebKit); BROWSER picks one.
 // scenarios.json: [{ "name", "tool", "args", "ask", "theme", "width", "height", "steps": [...] }]
 // steps: { "click": "<css in the card>" } | { "wait": ms } | { "shot": "<file>" } | { "fullPage": true }
 import { readFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 // Playwright comes from wherever it is installed (globally in CI images), not from this package.
-const { chromium } = createRequire(import.meta.url)('playwright');
+const engines = createRequire(import.meta.url)('playwright');
+const engine = engines[process.env.BROWSER || 'chromium'];
 
 const [out = 'shots', file] = process.argv.slice(2);
 const MCP = process.env.MCP_URL || 'http://localhost:8001/mcp';
@@ -31,7 +33,7 @@ await rpc('initialize', { protocolVersion: '2025-11-25', clientInfo: { name: 'de
   capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } } });
 await new Promise((r) => setTimeout(r, 300));
 
-const browser = await chromium.launch();
+const browser = await engine.launch();
 for (const s of scenarios) {
   const page = await browser.newPage({ viewport: { width: s.width || 760, height: s.height || 900 }, deviceScaleFactor: s.scale || 2,
     colorScheme: s.theme === 'dark' ? 'dark' : 'light', reducedMotion: s.reducedMotion ? 'reduce' : 'no-preference' });

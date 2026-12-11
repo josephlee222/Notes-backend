@@ -6,7 +6,8 @@ from starlette.testclient import TestClient
 
 from app.extensions import db
 from app.models import McpAudit, McpGrant
-from mcp_server.views import changed_lines, plain_snippet, toggle_task
+from app.tasks import toggle
+from mcp_server.views import changed_lines, plain_snippet
 
 from .test_mcp import MCP, call, new_note, pat, rpc
 
@@ -54,14 +55,14 @@ GROCERIES = "- [ ] Milk\n- [x] Bread\n\n```\n- [ ] not a task\n```\n- [ ] Eggs ð
 
 
 def test_helpers():
-    new, line, item = toggle_task(GROCERIES, 0, "- [ ] Milk", True)
+    new, line, _, item = toggle(GROCERIES, 0, "- [ ] Milk", True)
     assert new.split("\n")[0] == "- [x] Milk" and line == 0 and item == "Milk"
     # The note moved on: the same line is found again nearby.
     moved = "- [ ] Butter\n" + GROCERIES
-    new, line, _ = toggle_task(moved, 0, "- [ ] Milk", True)
+    new, line, _, _ = toggle(moved, 0, "- [ ] Milk", True)
     assert line == 1 and new.split("\n")[1] == "- [x] Milk"
-    assert toggle_task(GROCERIES, 0, "- [ ] Cheese", True) is None
-    assert toggle_task(GROCERIES, 4, "- [ ] not a task", True) is None  # inside a code block
+    assert toggle(GROCERIES, 0, "- [ ] Cheese", True) is None
+    assert toggle(GROCERIES, 4, "- [ ] not a task", True) is None  # inside a code block
     assert changed_lines("a\nb", "a\nb\nc\nd") == [2, 3]
     assert changed_lines("a\nb\nc", "a\nX\nc") == [1, 1]
     assert changed_lines("same", "same") is None
@@ -79,7 +80,7 @@ def test_card_links_only_for_people_who_get_cards(app, client, admin_h, user_h, 
     alice = pat(client, user_h)
     plain = tools(cards, alice)
     assert "ui" not in (plain["get_note"].get("_meta") or {}) and "ui_toggle_task" not in plain
-    assert len(plain) == 41
+    assert len(plain) == 42  # model tools only (list_tasks joined in phase 2)
 
     page = rpc(cards, admin, "resources/read", {"uri": uri}).json()["result"]["contents"][0]
     assert page["mimeType"] == "text/html;profile=mcp-app" and page["text"] == HTML
