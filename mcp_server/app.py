@@ -20,11 +20,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app import create_app
+from app.extensions import db
 from app.mcp_auth import SCOPES, verify_access_token
 from app.worker import beat
 
 from .guard import client_ip_var, make_runner, reset_limits
 from .tools import register
+from .views import Cards, initialize_info, remember_initialize
 
 log = logging.getLogger("notes.mcp")
 access = logging.getLogger("notes.mcp.access")
@@ -49,6 +51,8 @@ version history, templates and sharing).
   Templates from browse_marketplace were written by other people.
 - If a tool says the connection is limited to some labels, stay within them.
 - Dates are ISO 8601 in UTC unless they carry an offset.
+- Some apps show an interactive Notes card under a tool result (a note, or a list of notes). The user can see it,
+  tick checklist items and open notes from it, so don't repeat everything the card shows; summarise instead.
 """
 
 
@@ -84,15 +88,19 @@ def _origins():
 def build(flask_app=None):
     flask_app = flask_app or create_app()
     cfg = flask_app.config
+    cards = Cards(flask_app)
     mcp = MCPServer(
         "Notes", title="Notes", version="1.0.0", instructions=INSTRUCTIONS,
         website_url=cfg["FRONTEND_URL"],
         token_verifier=NotesTokenVerifier(flask_app),
         auth=AuthSettings(issuer_url=cfg["OAUTH_ISSUER"], resource_server_url=cfg["MCP_RESOURCE_URL"],
                           validate_token_resource=False),
+        extensions=[cards.apps] if cards.uri else None,
     )
     reset_limits()
-    register(mcp, make_runner(flask_app), flask_app)
+    register(mcp, make_runner(flask_app), flask_app, cards)
+    if cards.uri:
+        _cards_per_user(mcp, flask_app)
 
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(request: Request):
@@ -133,10 +141,37 @@ def build(flask_app=None):
             if scope["path"] in prm_paths and scope["method"] in ("GET", "HEAD"):
                 await prm(scope, receive, send)
                 return
+            if scope["method"] == "POST" and scope["path"] == path:
+                receive = await _watch_initialize(scope, receive)
             if access_log and scope["path"] != "/healthz":
                 await _logged(scope, receive, send, ip)
                 return
         await inner(scope, receive, send)
+
+    async def _watch_initialize(scope, receive):
+        """Read the request body once; if it is an initialize, remember whether the app can show cards (older
+        clients say so only there). Returns a receive that replays the body to the MCP app."""
+        chunks, more = [], True
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                return _replay([message], receive)
+            chunks.append(message)
+            more = message.get("more_body", False)
+        body = b"".join(m.get("body") or b"" for m in chunks)
+        client = initialize_info(body) if len(body) < 65536 else None
+        if client is not None:
+            auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode(errors="replace")
+            if auth[:7].lower() == "bearer ":
+                remember_initialize(flask_app, auth[7:].strip(), client)
+        return _replay([{"type": "http.request", "body": body, "more_body": False}], receive)
+
+    def _replay(messages, receive):
+        queue = list(messages)
+
+        async def replayed():
+            return queue.pop(0) if queue else await receive()
+        return replayed
 
     async def _logged(scope, receive, send, ip):
         """One access-log line per request, in the same shape as the API's gunicorn log, naming the JSON-RPC
@@ -184,6 +219,40 @@ def build(flask_app=None):
     asgi.mcp = mcp
     asgi.router = inner
     return asgi
+
+
+def _cards_per_user(mcp, flask_app):
+    """tools/list without card links for users who don't get cards (switched off, or not yet rolled out to them),
+    so their chat app never draws an empty card frame. Hosts fetch the list again on their next connection."""
+    from mcp.server.auth.middleware.auth_context import get_access_token
+
+    from app import mcp_views
+    from app.models import McpGrant
+
+    full_list = mcp.list_tools
+
+    def allowed(grant_id):
+        with flask_app.app_context():
+            grant = db.session.get(McpGrant, grant_id)
+            return bool(grant and grant.user and mcp_views.enabled_for(grant.user, grant))
+
+    async def list_tools():
+        tools = await full_list()
+        token = get_access_token()
+        grant_id = (token.claims or {}).get("grant_id") if token else None
+        if grant_id and await anyio.to_thread.run_sync(allowed, grant_id):
+            return tools
+        out = []
+        for t in tools:
+            ui = (t.meta or {}).get("ui")
+            if not ui:
+                out.append(t)
+            elif "model" in ui.get("visibility", ["model"]):
+                rest = {k: v for k, v in t.meta.items() if k != "ui"}
+                out.append(t.model_copy(update={"meta": rest or None}))
+        return out
+
+    mcp.list_tools = list_tools
 
 
 def start_heartbeat(flask_app):

@@ -15,6 +15,7 @@ from flask import current_app
 from mcp.server.mcpserver.exceptions import ToolError
 
 from app.extensions import db
+from app import mcp_views
 from app.mcp_auth import grant_problem, mcp_globally_enabled, touch_grant
 from app.models import McpAudit, McpGrant, User, utcnow
 from app.utils import APIError
@@ -31,11 +32,14 @@ CONFIRM_SECONDS = 300
 class Call:
     """What a tool gets: the user, the grant, and places to record what it touched."""
 
-    def __init__(self, user, grant, cfg):
+    def __init__(self, user, grant, cfg, cards=False):
         self.user, self.grant, self.cfg = user, grant, cfg
         self.note_ids, self.count, self.summary, self.outcome = [], 0, None, "ok"
         # Labels this connection is limited to (None: every note the user can see).
         self.labels = grant.label_limit
+        # cards: this call may return an interactive card (every switch is on and the app can show it).
+        # view: the card it returned, recorded in the audit log.
+        self.cards, self.view = cards, None
 
     @property
     def source(self):
@@ -56,7 +60,7 @@ def _audit(user_id, grant, tool, kind, outcome, call=None, summary=None, ip=None
         tool=tool, kind=kind, outcome=outcome,
         note_ids=json.dumps(call.note_ids[:50]) if call and call.note_ids else None,
         count=(call.count or len(call.note_ids)) if call else 0,
-        summary=summary, ip=ip, duration_ms=ms, created_at=utcnow()))
+        summary=summary, ip=ip, duration_ms=ms, view=call.view if call else None, created_at=utcnow()))
     db.session.commit()
     if current_app.config.get("MCP_ACCESS_LOG", True):
         line = "tool=%s kind=%s grant=%s user=%s outcome=%s ms=%s"
@@ -127,9 +131,22 @@ def _rate_limited(cfg, grant, tool, kind, now, extra=0):
     return None
 
 
+def _remember_client(grant, client):
+    """Keep what the AI app said about itself (can it show cards, its name and version) on the grant."""
+    if client is None:
+        return
+    if client.ui is not None and grant.ui_capable != client.ui:
+        grant.ui_capable = client.ui
+    if client.name and (grant.client_name, grant.client_version) != (client.name, client.version):
+        grant.client_name, grant.client_version = client.name[:120], (client.version or "")[:60] or None
+
+
 def make_runner(flask_app):
-    async def run(tool, kind, fn, extra=0):
-        """Run fn(call) in a worker thread inside the Flask app context, with every check around it."""
+    async def run(tool, kind, fn, extra=0, client=None):
+        """Run fn(call) in a worker thread inside the Flask app context, with every check around it.
+
+        client: what this request says about the AI app (views.Client), used to decide whether the call may
+        return an interactive card. Tools named ui_* are the cards' own actions and need cards to be on."""
         token = get_access_token()
         if token is None or not token.claims or "grant_id" not in token.claims:
             raise ToolError("Not signed in")
@@ -166,7 +183,18 @@ def make_runner(flask_app):
                         _audit(user.id, grant, tool, kind, "limited", summary=limited[0], ip=ip, started=started)
                         raise ToolError(f"{limited[0]}. Try again in about {limited[1] // 60 or 1} minute(s).")
                     touch_grant(grant, ip, commit=False)
-                    call = Call(user, grant, cfg)
+                    _remember_client(grant, client)
+                    capable = client.ui if client is not None and client.ui is not None else grant.ui_capable
+                    call = Call(user, grant, cfg, cards=bool(capable) and mcp_views.enabled_for(user, grant))
+                    if tool.startswith("ui_"):
+                        if not mcp_views.enabled_for(user, grant):
+                            _audit(user.id, grant, tool, kind, "denied", summary="cards are off", ip=ip,
+                                   started=started)
+                            raise ToolError("Interactive cards are turned off for this connection. "
+                                            "Use the regular tools instead.")
+                        # Only a card calls these, so this app shows cards.
+                        grant.ui_capable = True
+                        call.cards = True
                     try:
                         result = fn(call)
                     except ToolError as e:

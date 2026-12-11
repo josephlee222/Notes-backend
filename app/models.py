@@ -39,6 +39,8 @@ class User(db.Model):
     token_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     # "Allow AI apps": the user's own switch for MCP access (off until they turn it on).
     mcp_enabled = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    # Interactive cards in AI apps that can show them (app/mcp_views.py); on unless the user turns them off.
+    mcp_views_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     # JSON {pinned, colors, sort}: label preferences synced across devices (app/label_prefs.py).
     label_prefs = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
@@ -571,6 +573,12 @@ class McpGrant(db.Model):
     revoked_at = db.Column(db.DateTime, nullable=True)
     # JSON list of labels. When set, this connection only sees notes carrying one of them (or a nested child).
     label_limit_json = db.Column(db.Text, nullable=True)
+    # Interactive cards: the user's switch for this app, and what the app said about itself when it connected
+    # (ui_capable: it can show MCP Apps cards; None until it has said either way).
+    views_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
+    ui_capable = db.Column(db.Boolean, nullable=True)
+    client_name = db.Column(db.String(120), nullable=True)
+    client_version = db.Column(db.String(60), nullable=True)
 
     user = db.relationship("User", backref=db.backref("mcp_grants", cascade="all, delete-orphan", lazy="dynamic"))
 
@@ -596,7 +604,8 @@ class McpGrant(db.Model):
             "client_id": self.client_id if self.kind == "oauth" else None,
             "created_at": iso(self.created_at), "last_used_at": iso(self.last_used_at),
             "expires_at": iso(self.expires_at), "revoked": self.revoked_at is not None, "prefix": prefix,
-            "label_limit": self.label_limit,
+            "label_limit": self.label_limit, "views_enabled": bool(self.views_enabled),
+            "ui_capable": self.ui_capable, "client_name": self.client_name, "client_version": self.client_version,
         }
 
 
@@ -632,6 +641,8 @@ class McpAudit(db.Model):
     summary = db.Column(db.String(255), nullable=True)
     ip = db.Column(db.String(64), nullable=True)
     duration_ms = db.Column(db.Integer, nullable=True)
+    # The interactive card this call showed ("note", "list"), or for ui_* tools the card the action came from.
+    view = db.Column(db.String(16), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
 
     def to_dict(self):
@@ -641,4 +652,5 @@ class McpAudit(db.Model):
             ids = []
         return {"id": self.id, "tool": self.tool, "kind": self.kind, "outcome": self.outcome, "note_ids": ids,
                 "count": self.count, "summary": self.summary, "client_name": self.client_name,
-                "duration_ms": self.duration_ms, "created_at": iso(self.created_at)}
+                "duration_ms": self.duration_ms, "view": self.view,
+                "from_card": self.tool.startswith("ui_"), "created_at": iso(self.created_at)}
