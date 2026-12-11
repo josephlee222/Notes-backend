@@ -80,6 +80,28 @@ def make_thumb(img, width):
     return out
 
 
+# EXIF orientations that turn the picture a quarter turn, so its displayed width and height swap.
+_QUARTER_TURNS = {5, 6, 7, 8}
+
+
+def measure(path):
+    """(width, height) of the image at path as it is displayed (after EXIF rotation), or None if it isn't
+    a readable image. Reads only the header, so it is cheap even for big photos."""
+    from PIL import Image as PILImage
+
+    try:
+        with PILImage.open(path) as im:
+            w, h = im.size
+            try:
+                if im.getexif().get(0x0112) in _QUARTER_TURNS:
+                    w, h = h, w
+            except Exception:
+                pass
+            return (w, h) if w > 0 and h > 0 else None
+    except Exception:
+        return None
+
+
 def _skip(marker):
     os.makedirs(os.path.dirname(marker), exist_ok=True)
     open(marker, "w").close()
@@ -98,6 +120,34 @@ def remove_all(img):
                 os.remove(path)
             except FileNotFoundError:
                 pass
+
+
+def backfill_sizes(limit=200):
+    """Measure older images that have no stored size yet, then refresh the notes that embed them so they
+    carry the sizes too (slow worker). Returns how many images were measured."""
+    from .extensions import db
+    from .models import Image, Note, utcnow
+    from .notes import refresh_ocr_text
+
+    imgs = (Image.query.filter(Image.mime_type.like("image/%"), Image.width.is_(None))
+            .order_by(Image.created_at.desc()).limit(limit).all())
+    if not imgs:
+        return 0
+    folder = current_app.config["UPLOAD_FOLDER"]
+    for img in imgs:
+        dims = measure(os.path.join(folder, img.filename))
+        img.width, img.height = dims or (0, 0)  # 0 x 0: unreadable, don't try again
+    db.session.flush()
+    measured = [i.filename for i in imgs if i.width]
+    if measured:
+        notes = Note.query.filter(Note.encrypted.is_(None), Note.deleted_at.is_(None),
+                                  db.or_(*[Note.content.contains(f, autoescape=True) for f in measured])).all()
+        now = utcnow()
+        for note in notes:
+            refresh_ocr_text(note)
+            note.synced_at = now  # so synced apps pick the sizes up; not an edit, updated_at stays
+    db.session.commit()
+    return len(imgs)
 
 
 def backfill(limit=20):

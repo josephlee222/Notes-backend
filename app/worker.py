@@ -84,10 +84,11 @@ def _slow_iteration(state):
     from .backups import maybe_run_backups
     from .ocr import process_pending_ocr
 
-    from .thumbs import backfill
+    from .thumbs import backfill, backfill_sizes
 
     if current_app.config["OCR_ENABLED"]:
         process_pending_ocr(limit=3)
+    backfill_sizes(limit=200)
     backfill(limit=20)
     maybe_run_backups()
 

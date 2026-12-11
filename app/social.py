@@ -304,7 +304,7 @@ def public_note(username, slug, note_id):
         "user": _public_user_dict(u),
         "notebook": {k: v for k, v in _nb_dict(nb).items() if k != "id"},
         "note": {"id": note.id, "title": note.title, "content": note.content, "tags": note.tags,
-                 "updated_at": iso(note.updated_at)},
+                 "image_sizes": note.image_sizes, "updated_at": iso(note.updated_at)},
         "label_colors": colors_under(u, nb.label),
     })
 

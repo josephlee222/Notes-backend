@@ -88,6 +88,9 @@ def _image_dict(img):
         "original_name": img.original_name,
         "mime_type": img.mime_type,
         "size": img.size,
+        # Pixel size as displayed, so apps can reserve the picture's space before it loads.
+        "width": img.width or None,
+        "height": img.height or None,
         "created_at": iso(img.created_at),
         "ocr_status": img.ocr_status,
         "ocr_text": img.ocr_text,

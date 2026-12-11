@@ -1,3 +1,4 @@
+import json
 import re
 import uuid
 from datetime import timedelta
@@ -27,17 +28,17 @@ WIKI_LINK = re.compile(r"\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]*)?\]\]")
 
 
 def refresh_ocr_text(note):
-    """Recompute note.ocr_text from the OCR text of images the note embeds."""
-    if note.encrypted:
-        note.ocr_text = None
-        return
-    names = list(dict.fromkeys(UPLOAD_REF.findall(note.content or "")))
-    if not names:
-        note.ocr_text = None
-        return
-    imgs = Image.query.filter(Image.filename.in_(names), Image.ocr_status == "done").all()
-    text = "\n".join(i.ocr_text for i in imgs if i.ocr_text)
+    """Recompute what the note borrows from the images it embeds: note.ocr_text (their OCR text, for
+    search) and note.image_sizes_json (their pixel sizes, so apps can lay pictures out before they load).
+    One query covers both."""
+    names = [] if note.encrypted else list(dict.fromkeys(UPLOAD_REF.findall(note.content or "")))
+    imgs = Image.query.filter(Image.filename.in_(names)).all() if names else []
+    text = "\n".join(i.ocr_text for i in imgs if i.ocr_status == "done" and i.ocr_text)
     note.ocr_text = text or None
+    sizes = {i.filename: [i.width, i.height] for i in imgs if i.width and i.height}
+    note.image_sizes_json = json.dumps(sizes, separators=(",", ":")) if sizes else None
+
+
 COLORS_MAX = 32
 
 
@@ -450,6 +451,7 @@ def restore_version(user, note_id, version_id):
     now = utcnow()
     snapshot(note, now, force=True)
     note.title, note.content = v.title, v.content
+    refresh_ocr_text(note)
     note.updated_at = now
     _touch(note, now)
     db.session.commit()
@@ -490,6 +492,7 @@ def get_shared(share_id):
     return jsonify({
         "title": note.title,
         "content": note.content,
+        "image_sizes": note.image_sizes,
         "tags": note.tags,
         "updated_at": iso(note.updated_at),
         "author_name": note.user.display_name or note.user.username,

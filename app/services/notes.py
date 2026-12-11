@@ -168,7 +168,7 @@ def restore(user, note):
 
 
 def restore_version(user, note, version_id, source=None):
-    from ..notes import snapshot
+    from ..notes import refresh_ocr_text, snapshot
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
     v = db.session.get(NoteVersion, version_id)
@@ -177,6 +177,7 @@ def restore_version(user, note, version_id, source=None):
     now = utcnow()
     snapshot(note, now, force=True, source=source)
     note.title, note.content = v.title, v.content
+    refresh_ocr_text(note)
     note.updated_at = now
     note.synced_at = now
     db.session.commit()
@@ -392,10 +393,13 @@ def save_upload(user, stream, original_name, allow_files=False):
             if not chunk:
                 break
             f.write(chunk)
+    from ..thumbs import measure
+    dims = measure(path) if mime.startswith("image/") else None
     img = Image(
         id=image_id, user_id=user.id, filename=filename,
         original_name=os.path.basename(original_name or filename)[:255], mime_type=mime,
         size=os.path.getsize(path),
+        width=dims[0] if dims else None, height=dims[1] if dims else None,
         ocr_status="pending" if (mime.startswith("image/") and current_app.config["OCR_ENABLED"]) else "skipped",
     )
     db.session.add(img)
