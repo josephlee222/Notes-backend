@@ -7,3 +7,5 @@ uploads
 venv
 .pytest_cache
 tests
+mcp_server/ui/node_modules
+mcp_server/ui/dist

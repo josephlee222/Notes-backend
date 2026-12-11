@@ -62,6 +62,9 @@ pip install pytest && pytest -q
 | `MCP_REFRESH_GRACE_SECONDS` | `30` | A rotated refresh token sent again within this time (a retry) gets new tokens; later reuse disconnects the app. |
 | `MCP_REQUEST_TIMEOUT_SECONDS` / `MCP_SLOW_REQUEST_MS` | `120` / `2000` | MCP requests longer than the first are cut off with a 504; longer than the second are logged as warnings. Each MCP log line names the JSON-RPC method and tool. |
 | `MCP_ACCESS_LOG` | `true` | One log line per MCP request and per tool call (tool, outcome, time taken; never note text or tokens). |
+| `MCP_APPS_ENABLED` | `true` | Interactive cards (MCP Apps) in AI apps that can show them. `false` hides them everywhere, whatever the admin setting says. |
+| `MCP_UI_BUNDLE` | `mcp_server/ui/dist/app.html` | The built card app. If the file is missing, cards stay off and tools answer with text only. |
+| `MCP_UI_IMAGE_ORIGIN` | `PUBLIC_URL` | The only origin cards may load images from (uploads). |
 
 The container runs two supervised background workers (restarted automatically if they exit):
 `flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups), so long jobs never delay
@@ -450,15 +453,34 @@ note text).
 
 | Endpoint | Purpose |
 |---|---|
-| `GET/PUT /api/mcp/settings` | `{enabled}` switch, server URL, scopes |
+| `GET/PUT /api/mcp/settings` | `{enabled, views_enabled}` switches, server URL, scopes; `views_available` says if cards are on for this account |
 | `GET /api/mcp/apps` | Connected OAuth apps |
 | `GET /api/mcp/grants/<id>/activity` | Last 50 calls for one app or token |
-| `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name}`: limit an app or token to some labels (max 20), or rename it |
+| `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name, views_enabled}`: limit an app or token to some labels (max 20), or rename it |
 | `DELETE /api/mcp/grants/<id>` | Disconnect an app or revoke a token |
 | `GET/POST /api/mcp/tokens` | List / create personal access tokens (`{name, scopes, days: 30|90|365, label_limit?}`; the token is shown once). Apps and tokens include `label_limit`. |
 | `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page |
-| `GET/PUT /api/admin/mcp` | Usage overview and the global switch; also `errors_24h`, `limited_24h`, `denied_24h`, `tools_24h` (`[{tool, calls, errors, avg_ms, max_ms}]`) and `recent_errors` (last 20) |
+| `GET/PUT /api/admin/mcp` | Usage overview and the global switch; also `errors_24h`, `limited_24h`, `denied_24h`, `tools_24h` (`[{tool, calls, errors, avg_ms, max_ms}]`) and `recent_errors` (last 20), `cards` (mode, bundle hash and size, 7-day shown/actions/errors); PUT accepts `cards_mode`: `off`, `admins` or `everyone` |
 | `DELETE /api/admin/users/<id>/mcp` | Disconnect all of a user's AI apps (`?disable=true` also turns their switch off) |
+
+**Interactive cards (MCP Apps).** In apps that support the MCP Apps extension (`io.modelcontextprotocol/ui`),
+note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list_notes`, `create_note`,
+`append_to_note`, `replace_in_note`, `update_note`) also return `structuredContent` that a small card app
+renders: the note with its changed lines highlighted and tickable checklists, or a list of notes that opens
+in place. The card app lives in `mcp_server/ui` (Preact, built to one HTML file by `npm run build`, 60 KB gzip
+budget; the Dockerfile builds it) and is served as one `ui://notes/app-<hash>.html` resource whose CSP allows
+images from `MCP_UI_IMAGE_ORIGIN` only. Cards call three app-only tools, hidden from the model:
+`ui_open_note`, `ui_list_notes` and `ui_toggle_task`; they go through the same scopes, limits and audit log
+(`mcp_audit.view`, and `from_card` in activity). Who gets cards: the env switch, the admin mode (default
+`admins`), the user's `users.mcp_views_enabled` and each connection's `mcp_grants.views_enabled`. Whether an
+app can show cards is read from its `initialize` request and kept on the grant (`ui_capable`, plus
+`client_name`/`client_version`), since the server is stateless. People without cards see no card links in
+`tools/list` and get plain text as before.
+
+To add a card: build a payload in `mcp_server/views.py`, return it with `card_result(call, text, payload)`
+from a tool registered with `card=True`, and add a component to `mcp_server/ui/src/cards/index.js`. To try
+cards locally, open `mcp_server/ui/dev/host.html` (a tiny MCP Apps host) or run `node dev/preview.mjs` for
+Playwright screenshots; `npm run check-tokens` checks colours still match the web app.
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add

@@ -1,0 +1,60 @@
+/*
+ * Notes' look, copied from the web app so cards match it (check with: npm run check-tokens -- ../../../Notes-frontend):
+ *   colours  Notes-frontend src/theme.js (grey surfaces, amber 600 fill, dark amber text in light mode)
+ *   motion   Notes-frontend src/motion/tokens.js (Material 3 durations and easing)
+ *   labels   Notes-frontend src/labels.js LABEL_COLORS, note tints src/notes.js NOTE_COLORS
+ * The host's own colour and font variables (MCP Apps hostContext.styles) win for the page surface and text,
+ * so a card sits naturally in each chat app; amber stays the accent.
+ */
+:root {
+  color-scheme: light dark;
+
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-standard-decelerate: cubic-bezier(0, 0, 0, 1);
+  --ease-standard-accelerate: cubic-bezier(0.3, 0, 1, 1);
+  --dur-short2: 100ms;
+  --dur-short3: 150ms;
+  --dur-short4: 200ms;
+  --dur-medium1: 250ms;
+  --dur-medium2: 300ms;
+  --dur-medium3: 350ms;
+  --dur-medium4: 400ms;
+  --dur-long2: 500ms;
+
+  --amber-fill: #ffb300;
+  --amber-hover: #ffa000;
+  --on-amber: #1f1a00;
+  --accent: light-dark(#8a5a00, #ffb300);
+  --container: light-dark(#ffe082, #4d3d10);
+  --on-container: light-dark(#261900, #ffe082);
+
+  --paper: var(--color-background-primary, light-dark(#ffffff, #262626));
+  --surface: light-dark(#f5f5f5, #2f2f2f);
+  --surface-2: light-dark(#eeeeee, #383838);
+  --ink: var(--color-text-primary, light-dark(rgba(0, 0, 0, 0.87), #ffffff));
+  --ink-2: var(--color-text-secondary, light-dark(rgba(0, 0, 0, 0.6), rgba(255, 255, 255, 0.7)));
+  --ink-3: light-dark(rgba(0, 0, 0, 0.45), rgba(255, 255, 255, 0.5));
+  --line: light-dark(#e0e0e0, #424242);
+  --line-soft: light-dark(#eeeeee, #333333);
+  --danger: light-dark(#c62828, #ef9a9a);
+  --hover: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
+  --press: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.12));
+  --inverse: light-dark(#313131, #e6e6e6);
+  --on-inverse: light-dark(#f2f2f2, #1f1f1f);
+
+  --tint-red: light-dark(#fde2e1, #5c2b29);
+  --tint-amber: light-dark(#fff1c2, #5c4a14);
+  --tint-green: light-dark(#e2f5d8, #2f4a2a);
+  --tint-teal: light-dark(#d6f3ef, #1f4744);
+  --tint-blue: light-dark(#dde9fb, #273b5a);
+  --tint-purple: light-dark(#ece2fb, #40305a);
+  --tint-grey: light-dark(#e8e8e8, #3a3a3a);
+
+  --font: var(--font-sans, Roboto, 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif);
+  --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  --r-card: 16px;
+  --r-chip: 8px;
+}

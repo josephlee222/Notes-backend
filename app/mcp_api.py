@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
+from . import mcp_views
 from .extensions import db
 from .mcp_auth import PAT_DAYS, SCOPES, create_pat, mcp_globally_enabled, revoke_grant, set_mcp_globally_enabled
 from .models import McpAudit, McpGrant, McpToken, User, utcnow
@@ -33,6 +34,9 @@ def settings(user):
         "server_url": current_app.config["MCP_RESOURCE_URL"],
         "scopes": [{"scope": k, "label": v} for k, v in SCOPES.items()],
         "token_days": list(PAT_DAYS),
+        # Interactive cards: the user's switch, and whether the server and admin let this user have them.
+        "views_enabled": bool(user.mcp_views_enabled),
+        "views_available": mcp_views.allowed_for(user),
     })
 
 
@@ -42,7 +46,9 @@ def update_settings(user):
     data = request.get_json(silent=True) or {}
     if "enabled" in data:
         user.mcp_enabled = bool(data["enabled"])
-        db.session.commit()
+    if "views_enabled" in data:
+        user.mcp_views_enabled = bool(data["views_enabled"])
+    db.session.commit()
     return settings.__wrapped__(user)
 
 
@@ -79,7 +85,8 @@ def _clean_label_limit(value):
 @bp.patch("/mcp/grants/<int:grant_id>")
 @login_required
 def update_grant(user, grant_id):
-    """Change a connection: its name, or the labels it is limited to (label_limit, null for every note)."""
+    """Change a connection: its name, the labels it is limited to (label_limit, null for every note), or whether
+    it shows interactive cards (views_enabled)."""
     g = _own_grant(user, grant_id)
     data = request.get_json(silent=True) or {}
     if "label_limit" in data:
@@ -89,6 +96,8 @@ def update_grant(user, grant_id):
         if not name:
             raise APIError("name cannot be empty")
         g.name = name
+    if "views_enabled" in data:
+        g.views_enabled = bool(data["views_enabled"])
     db.session.commit()
     return jsonify(g.to_dict())
 
@@ -171,7 +180,7 @@ def admin_overview(user):
                     "denied_24h": outcomes.get("denied", 0), "tools_24h": tools,
                     "recent_errors": [dict(r.to_dict(), user_id=r.user_id, duration_ms=r.duration_ms)
                                       for r in recent],
-                    "users": users})
+                    "users": users, "cards": mcp_views.summary_for_admin()})
 
 
 @bp.put("/admin/mcp")
@@ -180,6 +189,10 @@ def admin_toggle(user):
     data = request.get_json(silent=True) or {}
     if "enabled" in data:
         set_mcp_globally_enabled(bool(data["enabled"]))
+    if "cards_mode" in data:
+        if data["cards_mode"] not in mcp_views.MODES:
+            raise APIError("cards_mode must be one of: " + ", ".join(mcp_views.MODES))
+        mcp_views.set_mode(data["cards_mode"])
     return admin_overview.__wrapped__(user)
 
 

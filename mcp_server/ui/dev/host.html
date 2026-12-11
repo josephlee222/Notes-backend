@@ -1,0 +1,94 @@
+<!doctype html>
+<!--
+  A tiny MCP Apps host for trying cards locally (driven by preview.mjs): it frames dist/app.html the way chat apps
+  do (sandboxed, no network), answers the handshake, forwards the card's tools/call to window.hostCallTool, and
+  logs ui/message, ui/update-model-context and ui/open-link so tests can check them.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cards host</title>
+<style>
+  :root { color-scheme: light; --bg: #f4f3ee; --bubble: #ffffff; --ink: #1f1e1d; --border: #e3e1d9; }
+  :root[data-theme='dark'] { color-scheme: dark; --bg: #262624; --bubble: #30302e; --ink: #f5f4ef; --border: #3f3e3b; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: var(--col, 720px); margin: 0 auto; padding: 20px 16px 40px; }
+  .msg { background: var(--bubble); border-radius: 14px; padding: 10px 14px; margin: 0 0 12px auto; max-width: 80%; width: fit-content; }
+  .tool { font-size: 13px; opacity: .65; margin: 0 0 8px 2px; }
+  iframe { display: block; width: 100%; border: 1px solid var(--border); border-radius: 14px; height: 0; background: transparent; transition: height .12s; }
+  body.full iframe { position: fixed; inset: 0; width: 100vw; height: 100vh !important; border: 0; border-radius: 0; z-index: 9; }
+</style>
+</head>
+<body>
+<main>
+  <div class="msg" id="ask"></div>
+  <div class="tool" id="tool"></div>
+  <iframe id="card" sandbox="allow-scripts" title="Notes card"></iframe>
+</main>
+<script>
+const frame = document.getElementById('card');
+window.hostLog = [];
+let ctx = {};
+let pendingInit;
+
+function send(msg) { frame.contentWindow.postMessage({ jsonrpc: '2.0', ...msg }, '*'); }
+
+window.addEventListener('message', async (e) => {
+  if (e.source !== frame.contentWindow) return;
+  const m = e.data;
+  if (!m || m.jsonrpc !== '2.0' || !m.method) return;
+  const reply = (result) => send({ id: m.id, result });
+  const fail = (message) => send({ id: m.id, error: { code: -32000, message } });
+  switch (m.method) {
+    case 'ui/initialize':
+      reply({ protocolVersion: '2026-01-26', hostInfo: { name: 'dev-host', version: '1' },
+        hostCapabilities: { openLinks: {}, serverTools: {}, updateModelContext: { text: {} }, message: { text: {} } },
+        hostContext: ctx });
+      break;
+    case 'ui/notifications/initialized': pendingInit?.(); break;
+    case 'ui/notifications/size-changed': if (m.params.height != null) frame.style.height = `${m.params.height}px`; break;
+    case 'tools/call':
+      try { reply(await window.hostCallTool(m.params.name, m.params.arguments || {})); }
+      catch (err) { fail(String(err.message || err)); }
+      window.hostLog.push({ call: m.params.name, args: m.params.arguments });
+      break;
+    case 'ui/open-link': window.hostLog.push({ open: m.params.url }); reply({}); break;
+    case 'ui/update-model-context': window.hostLog.push({ context: m.params.content?.[0]?.text }); reply({}); break;
+    case 'ui/message': window.hostLog.push({ message: m.params.content?.[0]?.text }); reply({}); break;
+    case 'ui/request-display-mode': {
+      const mode = (ctx.availableDisplayModes || []).includes(m.params.mode) ? m.params.mode : ctx.displayMode;
+      ctx.displayMode = mode;
+      document.body.classList.toggle('full', mode === 'fullscreen');
+      reply({ mode });
+      send({ method: 'ui/notifications/host-context-changed', params: { displayMode: mode } });
+      break;
+    }
+    default: if (m.id != null) fail('Method not found');
+  }
+});
+
+/** Show a card: load the page, hand it the arguments, run the tool, hand it the result. */
+window.runCard = async ({ html, tool, args, ask, theme = 'light', fullscreen = true, holdResult = false }) => {
+  document.documentElement.dataset.theme = theme;
+  document.getElementById('ask').textContent = ask || '';
+  document.getElementById('tool').textContent = `Used Notes: ${tool}`;
+  ctx = { theme, displayMode: 'inline', availableDisplayModes: fullscreen ? ['inline', 'fullscreen'] : ['inline'],
+    toolInfo: { tool: { name: tool } }, locale: 'en-GB', timeZone: 'Europe/London', platform: 'web',
+    styles: { variables: theme === 'dark'
+      ? { '--color-background-primary': '#30302e', '--color-text-primary': '#f5f4ef', '--font-sans': 'system-ui, sans-serif' }
+      : { '--color-background-primary': '#ffffff', '--color-text-primary': '#1f1e1d', '--font-sans': 'system-ui, sans-serif' } } };
+  const ready = new Promise((r) => { pendingInit = r; });
+  frame.srcdoc = html;
+  await ready;
+  send({ method: 'ui/notifications/tool-input', params: { arguments: args } });
+  window.finishCard = async () => {
+    const result = await window.hostCallTool(tool, args);
+    send({ method: 'ui/notifications/tool-result', params: result });
+    return result;
+  };
+  if (!holdResult) return window.finishCard();
+};
+</script>
+</body>
+</html>

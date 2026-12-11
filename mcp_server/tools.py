@@ -3,6 +3,7 @@ import re
 from datetime import timedelta
 from typing import Annotated, Literal
 
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -14,6 +15,7 @@ from app.utils import APIError, parse_dt
 
 from .guard import check_confirm, needs_confirmation
 from .guard import confirm_token as make_token
+from .views import card_result, changed_lines, client_of, list_payload, note_payload, toggle_task
 
 MAX_READ = 20_000
 MAX_WRITE = 200_000
@@ -191,14 +193,46 @@ def _ids(note_ids):
     return ids
 
 
-def register(mcp, run, flask_app):
-    def tool(**kw):
-        # Plain Markdown text for the model; no duplicate {"result": ...} structured copy.
-        return mcp.tool(structured_output=False, **kw)
+SEARCH_KEYS = ("query", "label", "archived", "templates", "shared_with_me", "updated_after")
+
+
+def _search_page(call, args, cursor, limit):
+    """One page of search_notes / list_notes / ui_list_notes, from the same arguments."""
+    query = (args.get("query") or "").strip()
+    return svc.search(call.user, text=query or None, label=args.get("label"),
+                      archived=_tri(args.get("archived") or "exclude"),
+                      is_template=_tri(args.get("templates") or "exclude"),
+                      shared_with_me=args.get("shared_with_me"),
+                      updated_after=_when(args.get("updated_after"), "updated_after"), limit=limit, offset=cursor,
+                      within_labels=call.labels)
+
+
+def _more(args, cursor, limit, shown, total):
+    """ui_list_notes arguments for the next page, or None on the last page."""
+    nxt = cursor + shown
+    if nxt >= total:
+        return None
+    return {**{k: args[k] for k in SEARCH_KEYS if args.get(k) not in (None, "")}, "cursor": nxt, "limit": limit}
+
+
+def _change(call, kind, before=None, after=None):
+    """What this call did to the note, for the card to point out."""
+    lines = changed_lines(before, after) if after is not None else None
+    return {"kind": kind, "lines": lines, "by": call.grant.name}
+
+
+def register(mcp, run, flask_app, cards=None):
+    def tool(card=False, app_only=False, **kw):
+        # Plain Markdown text for the model; no duplicate {"result": ...} structured copy. Tools that can show an
+        # interactive card link to the card page (views.Cards); app_only ones are the cards' own actions.
+        meta = cards.meta(app_only) if cards is not None and (card or app_only) else None
+        if app_only and meta is None:
+            return lambda fn: fn  # no card page built: the cards' actions aren't offered at all
+        return mcp.tool(structured_output=False, meta=meta, **kw)
 
     # ---- read ------------------------------------------------------------------
 
-    @tool(annotations=READ, title="Search notes")
+    @tool(card=True, annotations=READ, title="Search notes")
     async def search_notes(
         query: Annotated[str, Field(description="Words to find in titles, text, labels and text inside images; "
                                                 "empty to filter only")] = "",
@@ -210,43 +244,51 @@ def register(mcp, run, flask_app):
         updated_after: Annotated[str | None, Field(description="ISO 8601 date-time")] = None,
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
         cursor: Annotated[int, Field(ge=0, description="From the previous page's 'call again' hint")] = 0,
+        ctx: Context = None,
     ) -> str:
         """Search the user's notes (and notes shared with them). Returns titles, ids, labels and a short snippet;
         call get_note for the full text. Locked notes are never searched."""
-        def fn(call):
-            notes, total = svc.search(call.user, text=query.strip() or None, label=label, archived=_tri(archived),
-                                      is_template=_tri(templates), shared_with_me=shared_with_me,
-                                      updated_after=_when(updated_after, "updated_after"), limit=limit, offset=cursor,
-                                      within_labels=call.labels)
-            call.count = len(notes)
-            return _page(notes, total, cursor, limit, call, "No notes match.")
-        return await run("search_notes", "read", fn)
+        args = {"query": query, "label": label, "archived": archived, "templates": templates,
+                "shared_with_me": shared_with_me, "updated_after": updated_after}
 
-    @tool(annotations=READ, title="List recent notes")
+        def fn(call):
+            notes, total = _search_page(call, args, cursor, limit)
+            call.count = len(notes)
+            heading = f"“{query.strip()}”" if query.strip() else (label or "Notes")
+            return card_result(call, _page(notes, total, cursor, limit, call, "No notes match."),
+                               list_payload(call, notes, heading, total, _more(args, cursor, limit, len(notes), total)))
+        return await run("search_notes", "read", fn, client=client_of(ctx))
+
+    @tool(card=True, annotations=READ, title="List recent notes")
     async def list_notes(
         label: Annotated[str | None, Field(description="Only notes with this label")] = None,
         archived: Annotated[Filter, Field(description="Archived notes: exclude (default), include or only")] = "exclude",
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
         cursor: Annotated[int, Field(ge=0)] = 0,
+        ctx: Context = None,
     ) -> str:
         """List notes, pinned first then most recently updated, optionally under one label."""
-        def fn(call):
-            notes, total = svc.search(call.user, label=label, archived=_tri(archived), is_template=False,
-                                      limit=limit, offset=cursor, within_labels=call.labels)
-            call.count = len(notes)
-            return _page(notes, total, cursor, limit, call, "No notes yet.")
-        return await run("list_notes", "read", fn)
+        args = {"query": "", "label": label, "archived": archived, "templates": "exclude"}
 
-    @tool(annotations=READ, title="Read a note")
+        def fn(call):
+            notes, total = _search_page(call, args, cursor, limit)
+            call.count = len(notes)
+            return card_result(call, _page(notes, total, cursor, limit, call, "No notes yet."),
+                               list_payload(call, notes, label or "Recent notes", total,
+                                            _more(args, cursor, limit, len(notes), total)))
+        return await run("list_notes", "read", fn, client=client_of(ctx))
+
+    @tool(card=True, annotations=READ, title="Read a note")
     async def get_note(note_id: NoteId,
-                       offset: Annotated[int, Field(ge=0, description="Character offset for long notes")] = 0) -> str:
+                       offset: Annotated[int, Field(ge=0, description="Character offset for long notes")] = 0,
+                       ctx: Context = None) -> str:
         """Read one note in full (Markdown), with its labels, reminder, sharing and updated_at. Long notes come in
         20,000-character parts. Keep updated_at if you plan to call update_note."""
         def fn(call):
             n = _readable(call, note_id)
             call.touched(n.id)
-            return note_full(call, n, offset)
-        return await run("get_note", "read", fn)
+            return card_result(call, note_full(call, n, offset), note_payload(call, n, offset))
+        return await run("get_note", "read", fn, client=client_of(ctx))
 
     @tool(annotations=READ, title="List labels")
     async def list_labels() -> str:
@@ -362,7 +404,7 @@ def register(mcp, run, flask_app):
 
     # ---- write -----------------------------------------------------------------
 
-    @tool(annotations=ADD, title="Create a note")
+    @tool(card=True, annotations=ADD, title="Create a note")
     async def create_note(
         title: Annotated[str, Field(max_length=255)],
         content: Annotated[str, Field(description="Markdown. Checklists use '- [ ] item'.")] = "",
@@ -372,6 +414,7 @@ def register(mcp, run, flask_app):
         reminder_at: Annotated[str | None, Field(description="ISO 8601 date-time for a reminder")] = None,
         template_id: Annotated[str | None, Field(
             description="Start from this template (from list_templates); title and content then add to it")] = None,
+        ctx: Context = None,
     ) -> str:
         """Create a new note owned by the user. Returns its id and link."""
         _check_size(content)
@@ -393,15 +436,18 @@ def register(mcp, run, flask_app):
                 data["reminder_at"] = iso(_when(reminder_at, "reminder_at"))
             n = svc.create(call.user, data, source=call.source, app_name=call.grant.name)
             call.touched(n.id)
-            return f"Created \"{_title(n)}\" (id `{n.id}`, updated_at {iso(n.updated_at)}). {_link(call, n)}"
-        return await run("create_note", "write", fn)
+            return card_result(call,
+                               f"Created \"{_title(n)}\" (id `{n.id}`, updated_at {iso(n.updated_at)}). {_link(call, n)}",
+                               note_payload(call, n, change=_change(call, "created")))
+        return await run("create_note", "write", fn, client=client_of(ctx))
 
-    @tool(annotations=ADD, title="Add to a note")
+    @tool(card=True, annotations=ADD, title="Add to a note")
     async def append_to_note(
         note_id: NoteId,
         text: Annotated[str, Field(description="Markdown to add")],
         under_heading: Annotated[str | None, Field(
             description="Add at the end of the section with this heading text instead of the end of the note")] = None,
+        ctx: Context = None,
     ) -> str:
         """Add text to the end of a note, or to the end of one of its sections. Prefer this to update_note when
         adding: it never removes anything. A version of the note is saved first."""
@@ -437,14 +483,16 @@ def register(mcp, run, flask_app):
             _check_size(new)
             svc.edit(call.user, n, {"content": new}, source=call.source)
             call.touched(n.id)
-            return f"Added to \"{_title(n)}\" (updated_at {iso(n.updated_at)})."
-        return await run("append_to_note", "write", fn)
+            return card_result(call, f"Added to \"{_title(n)}\" (updated_at {iso(n.updated_at)}).",
+                               note_payload(call, n, change=_change(call, "appended", content, new)))
+        return await run("append_to_note", "write", fn, client=client_of(ctx))
 
-    @tool(annotations=CHANGE, title="Find and replace in a note")
+    @tool(card=True, annotations=CHANGE, title="Find and replace in a note")
     async def replace_in_note(
         note_id: NoteId,
         find: Annotated[str, Field(min_length=1, description="Exact text to find; must appear exactly once")],
         replace: Annotated[str, Field(description="Replacement text (may be empty to delete)")],
+        ctx: Context = None,
     ) -> str:
         """Replace one exact piece of text in a note. Fails if the text appears zero times or more than once, so
         include enough surrounding words to make it unique. A version of the note is saved first."""
@@ -454,14 +502,16 @@ def register(mcp, run, flask_app):
             if count != 1:
                 raise ToolError(f"The text appears {count} times; it must appear exactly once. "
                                 "Quote more of the surrounding text.")
-            new = n.content.replace(find, replace, 1)
+            before = n.content
+            new = before.replace(find, replace, 1)
             _check_size(new)
             svc.edit(call.user, n, {"content": new}, source=call.source)
             call.touched(n.id)
-            return f"Replaced in \"{_title(n)}\" (updated_at {iso(n.updated_at)})."
-        return await run("replace_in_note", "write", fn)
+            return card_result(call, f"Replaced in \"{_title(n)}\" (updated_at {iso(n.updated_at)}).",
+                               note_payload(call, n, change=_change(call, "replaced", before, new)))
+        return await run("replace_in_note", "write", fn, client=client_of(ctx))
 
-    @tool(annotations=CHANGE, title="Rewrite a note")
+    @tool(card=True, annotations=CHANGE, title="Rewrite a note")
     async def update_note(
         note_id: NoteId,
         expected_updated_at: Annotated[str, Field(
@@ -469,6 +519,7 @@ def register(mcp, run, flask_app):
                         "overwritten and you get the current version back.")],
         title: Annotated[str | None, Field(max_length=255, description="New title, or omit to keep")] = None,
         content: Annotated[str | None, Field(description="New full Markdown content, or omit to keep")] = None,
+        ctx: Context = None,
     ) -> str:
         """Replace a note's title and/or whole content. Use append_to_note or replace_in_note for smaller edits.
         A version of the note is saved first, so the user can undo this from History."""
@@ -480,8 +531,10 @@ def register(mcp, run, flask_app):
             if expected is None or abs((n.updated_at - expected).total_seconds()) > 0.001:
                 call.outcome = "error"
                 call.summary = "edit conflict"
-                return ("Not saved: the note changed since you read it. Here is the current version; apply your "
-                        "change to it and call update_note again with its updated_at.\n\n" + note_full(call, n))
+                return card_result(call, "Not saved: the note changed since you read it. Here is the current "
+                                   "version; apply your change to it and call update_note again with its "
+                                   "updated_at.\n\n" + note_full(call, n),
+                                   note_payload(call, n, change=_change(call, "conflict")))
             data = {}
             if title is not None:
                 data["title"] = title
@@ -489,10 +542,13 @@ def register(mcp, run, flask_app):
                 data["content"] = content
             if not data:
                 raise ToolError("Give a new title or content")
+            before = n.content
             svc.edit(call.user, n, data, source=call.source)
             call.touched(n.id)
-            return f"Saved \"{_title(n)}\" (updated_at {iso(n.updated_at)}). The previous text is in History."
-        return await run("update_note", "write", fn)
+            return card_result(call,
+                               f"Saved \"{_title(n)}\" (updated_at {iso(n.updated_at)}). The previous text is in History.",
+                               note_payload(call, n, change=_change(call, "updated", before, n.content)))
+        return await run("update_note", "write", fn, client=client_of(ctx))
 
     @tool(annotations=SET, title="Change note properties")
     async def set_note_properties(
@@ -756,20 +812,22 @@ def register(mcp, run, flask_app):
 
     # ---- more reading: several notes, titles, links, agenda --------------------
 
-    @tool(annotations=READ, title="Read several notes")
-    async def get_notes(note_ids: Annotated[list[str], Field(description="1 to 20 note ids")]) -> str:
+    @tool(card=True, annotations=READ, title="Read several notes")
+    async def get_notes(note_ids: Annotated[list[str], Field(description="1 to 20 note ids")],
+                        ctx: Context = None) -> str:
         """Read up to 20 notes in one call (each cut at 10,000 characters, 60,000 in all). Faster than calling
         get_note for each. Locked notes and notes you can't open are listed but not shown."""
         ids = _ids(note_ids)
 
         def fn(call):
-            parts, size = [], 0
+            parts, size, shown = [], 0, []
             for nid in ids:
                 try:
                     n = _readable(call, nid)
                 except (ToolError, APIError) as e:
                     parts.append(f"# {nid}\n(not available: {getattr(e, 'message', None) or e})")
                     continue
+                shown.append(n)
                 if svc.is_locked(n):
                     parts.append(f"# Locked note\nid: {n.id}\n(locked with the user's PIN; not readable)")
                     continue
@@ -783,12 +841,14 @@ def register(mcp, run, flask_app):
                 size += len(block)
                 parts.append(block)
                 call.touched(n.id)
-            return "\n\n=====\n\n".join(parts)
-        return await run("get_notes", "read", fn)
+            return card_result(call, "\n\n=====\n\n".join(parts),
+                               list_payload(call, shown, f"{len(shown)} note{'s' if len(shown) != 1 else ''}"))
+        return await run("get_notes", "read", fn, client=client_of(ctx))
 
-    @tool(annotations=READ, title="Find a note by title")
+    @tool(card=True, annotations=READ, title="Find a note by title")
     async def find_note(title: Annotated[str, Field(min_length=1, max_length=255,
-                                                    description="The note's title, or part of it")]) -> str:
+                                                    description="The note's title, or part of it")],
+                        ctx: Context = None) -> str:
         """Find notes by title: exact matches (ignoring case) first, then titles containing the words. Use it when
         the user names a note, e.g. "my packing list"."""
         def fn(call):
@@ -801,17 +861,19 @@ def register(mcp, run, flask_app):
                 words, _ = svc.search(call.user, text=title.strip(), archived=None, limit=10,
                                       within_labels=call.labels)
                 if not words:
-                    return f"No note titled like \"{title}\"."
-                return "No title matches; notes mentioning those words:\n\n" + \
-                    "\n".join(note_line(call, n) for n in words)
+                    return card_result(call, f"No note titled like \"{title}\".",
+                                       list_payload(call, [], f"“{title.strip()}”"))
+                return card_result(call, "No title matches; notes mentioning those words:\n\n"
+                                   + "\n".join(note_line(call, n) for n in words),
+                                   list_payload(call, words, f"“{title.strip()}”"))
             call.count = len(exact) + len(rest[:10])
             out = []
             if exact:
                 out.append("Exact title match:\n" + "\n".join(note_line(call, n) for n in exact))
             if rest:
                 out.append("Titles containing it:\n" + "\n".join(note_line(call, n) for n in rest[:10]))
-            return "\n\n".join(out)
-        return await run("find_note", "read", fn)
+            return card_result(call, "\n\n".join(out), list_payload(call, exact + rest[:10], f"“{title.strip()}”"))
+        return await run("find_note", "read", fn, client=client_of(ctx))
 
     @tool(annotations=READ, title="Show a note's links")
     async def note_links(note_id: NoteId) -> str:
@@ -1174,6 +1236,61 @@ def register(mcp, run, flask_app):
             call.count = len(plans)
             return f"Changed {len(plans)} note(s): {', '.join(changes)}."
         return await run("update_notes_matching", "write", fn)
+
+    # ---- card actions (MCP Apps) -------------------------------------------------
+    # Called by the interactive cards, never shown to the model (visibility ["app"]). They run through the same
+    # guard as every tool: scopes, label limits, rate limits and the audit log all apply, and they are refused
+    # when cards are switched off.
+
+    @tool(app_only=True, annotations=READ, title="Open a note in a card")
+    async def ui_open_note(note_id: NoteId, offset: Annotated[int, Field(ge=0)] = 0) -> str:
+        """Card action: one note for a card to show."""
+        def fn(call):
+            n = _readable(call, note_id)
+            if svc.is_locked(n):
+                raise ToolError(LOCKED)
+            call.touched(n.id)
+            return card_result(call, f"Opened \"{_title(n)}\" in the card.", note_payload(call, n, offset))
+        return await run("ui_open_note", "read", fn)
+
+    @tool(app_only=True, annotations=READ, title="More notes for a card")
+    async def ui_list_notes(
+        query: str = "", label: str | None = None, archived: Filter = "exclude", templates: Filter = "exclude",
+        shared_with_me: bool | None = None, updated_after: str | None = None,
+        cursor: Annotated[int, Field(ge=0)] = 0, limit: Annotated[int, Field(ge=1, le=50)] = 20,
+    ) -> str:
+        """Card action: the next page of a list card."""
+        args = {"query": query, "label": label, "archived": archived, "templates": templates,
+                "shared_with_me": shared_with_me, "updated_after": updated_after}
+
+        def fn(call):
+            notes, total = _search_page(call, args, cursor, limit)
+            call.count = len(notes)
+            return card_result(call, f"{len(notes)} more note(s) in the card.",
+                               list_payload(call, notes, "", total, _more(args, cursor, limit, len(notes), total)))
+        return await run("ui_list_notes", "read", fn)
+
+    @tool(app_only=True, annotations=SET, title="Tick a checklist item from a card")
+    async def ui_toggle_task(
+        note_id: NoteId,
+        line: Annotated[int, Field(ge=0, description="The item's line in the note, counted from 0")],
+        text: Annotated[str, Field(max_length=10_000, description="The whole line as the card showed it")],
+        checked: bool,
+    ) -> str:
+        """Card action: tick or untick one checklist item, as the user did in the card."""
+        def fn(call):
+            n = _editable(call, note_id)
+            done = toggle_task(n.content or "", line, text, checked)
+            if done is None:
+                raise ToolError("That item has changed since the card was shown. Refresh the card and try again.")
+            new, at, item = done
+            if new != n.content:
+                svc.edit(call.user, n, {"content": new})  # the user's own tick: no "before AI edit" version
+            call.touched(n.id)
+            call.summary = ("ticked " if checked else "unticked ") + item.strip()[:200]
+            return card_result(call, f"{'Ticked' if checked else 'Unticked'} \"{item.strip()[:200]}\" in "
+                                     f"\"{_title(n)}\".", note_payload(call, n))
+        return await run("ui_toggle_task", "write", fn)
 
     # ---- resources -------------------------------------------------------------
 

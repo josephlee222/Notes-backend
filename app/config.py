@@ -92,6 +92,10 @@ class Config:
     MCP_WRITES_PER_DAY = int(os.environ.get("MCP_WRITES_PER_DAY", "1000"))
     MCP_TRASH_PER_HOUR = int(os.environ.get("MCP_TRASH_PER_HOUR", "50"))
     MCP_UPLOADS_PER_HOUR = int(os.environ.get("MCP_UPLOADS_PER_HOUR", "20"))
+    # Interactive cards in AI apps (MCP Apps). Off here means text only, whatever the admin hub says.
+    MCP_APPS_ENABLED = _bool("MCP_APPS_ENABLED", True)
+    # The one origin cards may load images from (default: PUBLIC_URL, else OAUTH_ISSUER).
+    MCP_UI_IMAGE_ORIGIN = os.environ.get("MCP_UI_IMAGE_ORIGIN", "").rstrip("/") or None
     OAUTH_MAX_PER_MINUTE = int(os.environ.get("OAUTH_MAX_PER_MINUTE", "20"))
     # Tests set this to allow http:// CIMD URLs on localhost; never in production.
     OAUTH_CIMD_ALLOW_PRIVATE = _bool("OAUTH_CIMD_ALLOW_PRIVATE", False)

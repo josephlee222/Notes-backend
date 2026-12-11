@@ -1,0 +1,20 @@
+{
+  "name": "notes-mcp-cards",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Interactive cards the Notes MCP server shows in AI apps (MCP Apps). Built into one file, dist/app.html.",
+  "scripts": {
+    "build": "vite build && node scripts/check-size.mjs",
+    "check-tokens": "node scripts/check-tokens.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.1",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.2",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
