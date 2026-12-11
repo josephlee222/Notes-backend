@@ -119,6 +119,9 @@ class Note(db.Model):
     encrypted = db.Column(db.Text, nullable=True)
     # Text extracted from images the note embeds (for search).
     ocr_text = db.Column(db.Text, nullable=True)
+    # {"<upload filename>": [width, height]} for the uploaded images the note embeds, so apps can reserve
+    # each picture's space before it loads. Kept up to date with ocr_text (see notes.refresh_ocr_text).
+    image_sizes_json = db.Column("image_sizes", db.Text, nullable=True)
     # Name of the AI app (MCP grant / access token) that created the note; set once, never changed.
     created_by_app = db.Column(db.String(255), nullable=True)
 
@@ -154,6 +157,15 @@ class Note(db.Model):
     def tags(self, value):
         self.tags_json = json.dumps(value or [])
 
+    @property
+    def image_sizes(self):
+        if not self.image_sizes_json:
+            return None
+        try:
+            return json.loads(self.image_sizes_json)
+        except ValueError:
+            return None
+
     def to_dict(self, viewer=None):
         if viewer is None and has_request_context():
             viewer = g.get("user")
@@ -173,6 +185,7 @@ class Note(db.Model):
             "locked": self.locked,
             "encrypted": self.encrypted,
             "ocr_text": self.ocr_text,
+            "image_sizes": self.image_sizes,
             "created_by_app": self.created_by_app,
             "title": self.title,
             "content": self.content,
@@ -203,6 +216,9 @@ class Image(db.Model):
     # pending | done | failed | skipped
     ocr_status = db.Column(db.String(16), nullable=False, default="skipped", server_default="skipped", index=True)
     ocr_text = db.Column(db.Text, nullable=True)
+    # Pixel size as displayed (after EXIF rotation). None: not measured yet; 0 x 0: not a readable image.
+    width = db.Column(db.Integer, nullable=True)
+    height = db.Column(db.Integer, nullable=True)
 
 
 def new_share_id():

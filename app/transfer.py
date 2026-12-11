@@ -103,6 +103,8 @@ def _import_one(user, meta, title, content, now):
     rem = _dt("reminder_at")
     if rem and rem > now:
         note.reminder_at = rem
+    from .notes import refresh_ocr_text
+    refresh_ocr_text(note)
     db.session.add(note)
 
 
