@@ -39,6 +39,8 @@ version history, templates and sharing).
 - Find notes with search_notes, list_notes or find_note (by title), then read them with get_note or get_notes
   (several at once) before changing them.
 - agenda shows reminders and recent edits for a date range; note_links and graph_overview show how notes link.
+- list_tasks gathers checklist items ("- [ ] ...") from every note; a due date is written inside the item as
+  "📅 YYYY-MM-DD". Pass the user's local date as today so Overdue and Today are right.
 - To add to a note use append_to_note; to change a passage use replace_in_note; use update_note only to
   rewrite a whole note, passing the updated_at you read. Every edit saves a version the user can restore.
 - Locked notes (shown as "Locked note") are encrypted with the user's PIN: you cannot read or change them.

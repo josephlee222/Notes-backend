@@ -9,6 +9,15 @@ import { applyHostContext, hostContext } from './host';
 import { Icon, Lines } from './kit';
 
 function Placeholder({ kind }) {
+  if (kind === 'agenda') {
+    return (
+      <section class="card agenda-card sk-card" aria-busy="true" aria-label="Loading agenda">
+        <header class="list-head"><span class="sk sk-title" /></header>
+        <div class="week">{[0, 1, 2, 3, 4, 5, 6].map((i) => <span key={i} class="wd sk-wd"><span class="sk" /></span>)}</div>
+        <Lines widths={['40%', '82%', '64%']} />
+      </section>
+    );
+  }
   if (kind === 'list') {
     return (
       <section class="card list-card sk-card" aria-busy="true" aria-label="Loading notes">

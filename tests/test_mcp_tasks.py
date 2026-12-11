@@ -1,0 +1,109 @@
+"""Phase 2 cards: list_tasks and the tasks card, the agenda card, and their card actions."""
+from app import tasks as tk
+
+from .test_mcp import new_note, pat
+from .test_mcp_cards import cards, initialize, raw_call, tools, wait_capable  # noqa: F401 (fixture)
+
+TRIP = ("# Trip\n- [ ] Book flights 📅 2026-12-09\n- [ ] Pack\n  - [ ] Charger due:2026-12-11\n- [x] Visa 📅 2026-12-01\n"
+        "```\n- [ ] in code 📅 2026-12-11\n```\nParagraph\n- [ ] Call Ana 📅 2026-12-30")
+
+
+def test_parser_matches_the_web_app():
+    items = tk.tasks_in(TRIP)
+    assert [(t["line"], t["text"], t["due"], t["done"]) for t in items] == [
+        (1, "Book flights", "2026-12-09", False), (2, "Pack", None, False), (3, "Charger", "2026-12-11", False),
+        (4, "Visa", "2026-12-01", True), (9, "Call Ana", "2026-12-30", False)]
+    assert items[2]["parent_text"] == "Pack" and items[4]["parent_text"] is None  # a paragraph ends the list
+    today = "2026-12-11"
+    assert [tk.group(d, today) for d in (None, "2026-12-09", today, "2026-12-12", "2026-12-18", "2026-12-19")] == \
+        ["none", "overdue", "today", "tomorrow", "week", "later"]
+    assert tk.counts(TRIP) == {"done": 1, "total": 5}
+
+
+def test_changing_one_item():
+    new, line, raw, _ = tk.set_due(TRIP, 2, "- [ ] Pack", "2026-12-20")
+    assert raw == "- [ ] Pack 📅 2026-12-20" and line == 2
+    new, _, raw, _ = tk.set_due(new, 1, "- [ ] Book flights 📅 2026-12-09", None)
+    assert raw == "- [ ] Book flights"
+    assert tk.set_due(TRIP, 1, "- [ ] Gone", None) is None  # stale card: nothing changes
+    moved = "intro\n" + TRIP
+    new, line, raw, _ = tk.toggle(moved, 2, "- [ ] Book flights 📅 2026-12-09", True)
+    assert line == 2 and raw.startswith("- [x]")
+    body, at = tk.append_item("- [ ] a\n\n", "  b   c ", "2026-12-24")
+    assert body == "- [ ] a\n- [ ] b c 📅 2026-12-24\n" and at == 1
+    assert tk.valid_day("2026-02-29") is False and tk.valid_day("2028-02-29")
+
+
+def test_list_tasks(app, client, admin_h, cards):  # noqa: F811
+    n = new_note(client, admin_h, title="Trip", content=TRIP)
+    new_note(client, admin_h, title="Secret", content="- [ ] hidden 📅 2026-12-11", locked=True)
+    token = pat(client, admin_h)
+
+    # Text for everyone: grouped like the Tasks page, from the user's own "today".
+    text = raw_call(cards, token, "list_tasks", today="2026-12-11")["content"][0]["text"]
+    assert text.index("Overdue") < text.index("Book flights") < text.index("Today") < text.index("Charger")
+    assert "hidden" not in text and "in code" not in text and "Visa" not in text
+    assert f"note `{n['id']}`, line 3" in text
+
+    initialize(cards, token)
+    wait_capable(app)
+    res = raw_call(cards, token, "list_tasks", status="all", today="2026-12-11")
+    card = res["structuredContent"]
+    assert card["card"] == "tasks" and card["total"] == 5 and card["today"] == "2026-12-11"
+    assert card["notes"][n["id"]]["title"] == "Trip" and card["notes"][n["id"]]["can_edit"] is True
+    assert card["items"][-1]["text"] == "Visa"  # done items last
+    assert raw_call(cards, token, "list_tasks", query="ana")["structuredContent"]["total"] == 1
+    assert raw_call(cards, token, "list_tasks", due_before="2026-12-10")["structuredContent"]["total"] == 1
+    assert raw_call(cards, token, "list_tasks", today="11/12")["isError"]
+
+    # Card actions: date an item, then quick add (makes the Tasks note the first time).
+    res = raw_call(cards, token, "ui_set_task_due", note_id=n["id"], line=2, text="- [ ] Pack", due="2026-12-20")
+    assert res["structuredContent"]["items"][0]["due"] == "2026-12-20"
+    assert "Pack 📅 2026-12-20" in client.get(f"/api/notes/{n['id']}", headers=admin_h).get_json()["content"]
+    res = raw_call(cards, token, "ui_add_task", text="Buy adapter", due="2026-12-15")
+    first = res["structuredContent"]
+    assert first["items"][0]["text"] == "Buy adapter" and first["items"][0]["line"] == 0
+    res = raw_call(cards, token, "ui_add_task", text="Print tickets")
+    again = res["structuredContent"]
+    assert again["items"][0]["note_id"] == first["items"][0]["note_id"] and again["items"][0]["line"] == 1
+
+    ro = pat(client, admin_h, scopes=("notes:read",))
+    initialize(cards, ro)
+    wait_capable(app)
+    assert raw_call(cards, ro, "ui_add_task", text="nope")["isError"]
+
+
+def test_agenda_card(app, client, admin_h, cards):  # noqa: F811
+    n = new_note(client, admin_h, title="Dentist", content="Bring forms\n- [ ] Pay bill 📅 2026-12-12")
+    token = pat(client, admin_h)
+    initialize(cards, token)
+    wait_capable(app)
+    res = raw_call(cards, token, "set_reminder", note_id=n["id"], reminder_at="2026-12-12T09:30:00+08:00")
+    card = res["structuredContent"]
+    assert card["card"] == "agenda" and card["focus"] == n["id"] and card["change"]["kind"] == "reminder"
+    assert card["reminders"] == [{"note_id": n["id"], "at": "2026-12-12T01:30:00Z"}]
+    assert [t["text"] for t in card["tasks"]] == ["Pay bill"]
+
+    res = raw_call(cards, token, "agenda", start="2026-12-07T00:00:00Z", end="2026-12-14T00:00:00Z")
+    assert "Tasks due:" in res["content"][0]["text"] and res["structuredContent"]["card"] == "agenda"
+    week = raw_call(cards, token, "ui_agenda", start="2026-12-14T00:00:00Z", end="2026-12-21T00:00:00Z")
+    assert week["structuredContent"]["reminders"] == []
+    assert raw_call(cards, token, "ui_agenda", start="2026-01-01T00:00:00Z", end="2026-12-01T00:00:00Z")["isError"]
+
+    res = raw_call(cards, token, "ui_set_reminder", note_id=n["id"], reminder_at=None)
+    assert res["structuredContent"] == {"v": 1, "card": "reminder", "note_id": n["id"], "at": None}
+    assert client.get(f"/api/notes/{n['id']}", headers=admin_h).get_json()["reminder_at"] is None
+
+
+def test_new_tools_are_listed(app, client, admin_h, user_h, cards):  # noqa: F811
+    token = pat(client, admin_h)
+    initialize(cards, token)
+    wait_capable(app)
+    listed = tools(cards, token)
+    for name in ("list_tasks", "agenda", "list_reminders", "set_reminder"):
+        assert listed[name]["_meta"]["ui"]["resourceUri"].startswith("ui://notes/app-")
+    for name in ("ui_set_task_due", "ui_add_task", "ui_agenda", "ui_set_reminder"):
+        assert listed[name]["_meta"]["ui"]["visibility"] == ["app"]
+    # Everyone gets list_tasks as a plain tool, even without cards.
+    plain = tools(cards, pat(client, user_h))
+    assert "list_tasks" in plain and "ui_add_task" not in plain

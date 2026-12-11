@@ -19,6 +19,8 @@ from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID, Apps, ResourceCsp, clie
 from mcp.types import CallToolResult, TextContent
 
 from app import mcp_views
+from app import tasks as tasks_mod
+from app.tasks import FENCE
 from app.label_prefs import get_prefs
 from app.models import iso
 from app.services import notes as svc
@@ -153,7 +155,7 @@ def _item(call, n):
     text = plain_snippet(n.content or "")
     item = _base(call, n)
     item.update({"locked": False, "snippet": text,
-                 "tasks": _task_counts(n.content or "")})
+                 "tasks": tasks_mod.counts(n.content or "")})
     return item
 
 
@@ -171,8 +173,8 @@ def plain_snippet(content):
             continue
         if fence or re.match(r"^\s*\|?\s*:?-{3,}", line):
             continue
-        line = _MARKER.sub("", _LINK.sub(r"\1", _IMAGE.sub("", line)))
-        line = re.sub(r"[*_`~|]+", " ", line).replace("[[", "").replace("]]", "")
+        line = tasks_mod.DUE.sub("", _MARKER.sub("", _LINK.sub(r"\1", _IMAGE.sub("", line))))
+        line = re.sub(r"[*_`~]+", "", line.replace("|", " ")).replace("[[", "").replace("]]", "")
         line = re.sub(r"\s+", " ", line).strip()
         if line:
             out.append(line)
@@ -192,48 +194,63 @@ def list_payload(call, notes, heading, total=None, more=None):
             "label_colors": label_colors(call.user, labels)}
 
 
-# ---- checklists ------------------------------------------------------------------
-# The same rules as the web app's Tasks page (Notes-frontend src/tasks.js), so a card and the app agree on which
-# lines are checklist items.
+# ---- tasks and agenda -------------------------------------------------------------
+# Both cards share one map of the notes they mention (id -> title, link, colour, labels, can_edit), so a note with ten
+# items is sent once. Days are grouped in the card, in the person's own time zone.
 
-TASK = re.compile(r"^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$")
-FENCE = re.compile(r"^\s*(?:>\s*)*(```|~~~)")
-
-
-def task_lines(content):
-    """Line numbers of checklist items outside code blocks."""
-    out, fence = [], False
-    for i, raw in enumerate(content.split("\n")):
-        if FENCE.match(raw):
-            fence = not fence
-            continue
-        if not fence and TASK.match(raw):
-            out.append(i)
-    return out
+def _note_ref(call, n):
+    if svc.is_locked(n):  # a locked note's reminder still shows, but never its title
+        return {"title": "", "locked": True, "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai", "color": None,
+                "labels": list(n.tags or []), "shared": _shared(call, n), "can_edit": False}
+    return {"title": (n.title or "").strip(), "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai",
+            "color": n.color or None, "labels": list(n.tags or []), "shared": _shared(call, n),
+            "can_edit": can_edit(call, n)}
 
 
-def _task_counts(content):
-    if "[" not in content:
-        return None
-    lines = content.split("\n")
-    marks = [TASK.match(lines[i]).group(3) for i in task_lines(content)]
-    return {"done": sum(m != " " for m in marks), "total": len(marks)} if marks else None
+def _refs(call, notes):
+    refs = {}
+    for n in notes:
+        if n.id not in refs:
+            refs[n.id] = _note_ref(call, n)
+    return refs
 
 
-def toggle_task(content, line, expected, checked):
-    """content with the checklist item at line ticked or unticked. expected is the line as the card saw it: if the
-    note has changed since, the nearest identical line is used, and None is returned when there is none."""
-    lines = content.split("\n")
-    tasks = task_lines(content)
-    if not (0 <= line < len(lines) and line in tasks and lines[line] == expected):
-        same = [i for i in tasks if lines[i] == expected]
-        if not same:
-            return None
-        line = min(same, key=lambda i: abs(i - line))
-    m = TASK.match(lines[line])
-    mark = "x" if checked else " "
-    lines[line] = f"{m.group(1)}{m.group(2)} [{mark}]{m.group(4)}{m.group(5)}"
-    return "\n".join(lines), line, m.group(5)
+def task_item(n, t):
+    return {"note_id": n.id, "line": t["line"], "raw": t["raw"], "text": t["text"], "due": t["due"],
+            "done": t["done"], "parent": t["parent_text"]}
+
+
+def tasks_payload(call, rows, heading, today, total, filters=None, change=None):
+    """The tasks card. rows: [(note, item)] already filtered and sorted; total: how many matched before the limit."""
+    notes = [n for n, _ in rows]
+    refs = _refs(call, notes)
+    labels = sorted({lab for r in refs.values() for lab in r["labels"]})
+    return {"card": "tasks", "heading": heading, "today": today, "items": [task_item(n, t) for n, t in rows],
+            "notes": refs, "total": total, "filters": filters or {}, "change": change,
+            "can_write": "notes:write" in call.grant.scope_list,
+            "tasks_link": f"{call.cfg['FRONTEND_URL']}/tasks",
+            "label_colors": label_colors(call.user, labels)}
+
+
+MAX_AGENDA_EDITS = 200
+
+
+def agenda_payload(call, start, end, reminders, edited, tasks, focus=None, change=None):
+    """The agenda card for start..end: reminders, open tasks due in those days and notes created or edited.
+    focus: a note id the card should point at (a reminder just set)."""
+    edited = edited[:MAX_AGENDA_EDITS]
+    refs = _refs(call, list(reminders) + list(edited) + [n for n, _ in tasks])
+    labels = sorted({lab for r in refs.values() for lab in r["labels"]})
+    return {
+        "card": "agenda", "start": iso(start), "end": iso(end),
+        "reminders": [{"note_id": n.id, "at": iso(n.reminder_at)} for n in reminders],
+        "edits": [{"note_id": n.id, "at": iso(n.updated_at), "created_at": iso(n.created_at)} for n in edited],
+        "tasks": [task_item(n, t) for n, t in tasks],
+        "notes": refs, "focus": focus, "change": change,
+        "can_write": "notes:write" in call.grant.scope_list,
+        "calendar_link": f"{call.cfg['FRONTEND_URL']}/calendar",
+        "label_colors": label_colors(call.user, labels),
+    }
 
 
 def changed_lines(before, after):

@@ -15,11 +15,15 @@ from app.utils import APIError, parse_dt
 
 from .guard import check_confirm, needs_confirmation
 from .guard import confirm_token as make_token
-from .views import card_result, changed_lines, client_of, list_payload, note_payload, toggle_task
+from app import tasks as tk
+
+from .views import (agenda_payload, card_result, changed_lines, client_of, list_payload, note_payload,
+                    tasks_payload)
 
 MAX_READ = 20_000
 MAX_WRITE = 200_000
 MAX_BATCH = 20
+STALE = "That item has changed since the card was shown. Refresh the card and try again."
 LOCKED = ("This note is locked with the user's PIN and can only be opened in the Notes app. "
           "Its text is never available to AI apps.")
 
@@ -221,6 +225,84 @@ def _change(call, kind, before=None, after=None):
     return {"kind": kind, "lines": lines, "by": call.grant.name}
 
 
+# ---- tasks and agenda ------------------------------------------------------------
+
+GROUP_LABEL = {**dict(tk.GROUPS), "done": "Done"}
+GROUP_ORDER = {k: i for i, k in enumerate(GROUP_LABEL)}
+
+
+def _day(value, field):
+    if value is None:
+        return None
+    if not tk.valid_day(value):
+        raise ToolError(f"{field} must be a date like 2026-12-24")
+    return value
+
+
+def _task_rows(call, status="open", label=None, query=None, due_before=None):
+    words = (query or "").lower().split()
+    out = []
+    for n, t in tk.collect(call.user, call.labels, label):
+        if (status == "open" and t["done"]) or (status == "done" and not t["done"]):
+            continue
+        if due_before and not (t["due"] and t["due"] <= due_before):
+            continue
+        if words and not all(w in t["text"].lower() for w in words):
+            continue
+        out.append((n, t))
+    return out
+
+
+def _task_group(t, today):
+    return "done" if t["done"] else tk.group(t["due"], today)
+
+
+def _sort_tasks(rows, today):
+    """Tasks page order: by group, then due date; notes stay newest first and items in note order."""
+    return sorted(rows, key=lambda r: (GROUP_ORDER[_task_group(r[1], today)], r[1]["due"] or ""))
+
+
+def _task_text(n, t):
+    under = f" (under “{t['parent_text']}”)" if t["parent_text"] else ""
+    due = f" · due {t['due']}" if t["due"] else ""
+    return (f"- [{'x' if t['done'] else ' '}] {t['text']}{under}{due} · in \"{_title(n)}\" "
+            f"(note `{n.id}`, line {t['line']})")
+
+
+def _tasks_text(rows, today, total):
+    if not rows:
+        return "No tasks match."
+    lines = [f"{total} task(s); today is {today}. Due dates are written in the item as 📅 YYYY-MM-DD."]
+    current = None
+    for n, t in rows:
+        g = _task_group(t, today)
+        if g != current:
+            lines.append(f"\n{GROUP_LABEL[g]}")
+            current = g
+        lines.append(_task_text(n, t))
+    if total > len(rows):
+        lines.append(f"\n…and {total - len(rows)} more; narrow with label, query or due_before.")
+    return "\n".join(lines)
+
+
+def _agenda_rows(call, s, e):
+    """Reminders, notes created or edited, and open tasks due between s and e (a day either side, since task dates
+    are the person's local days and the card sorts them into its own time zone)."""
+    from app.notes import calendar_range
+    reminders, notes = calendar_range(call.user, s, e)
+    reminders = [n for n in reminders if svc.in_labels(n, call.labels)]
+    notes = [n for n in notes if svc.in_labels(n, call.labels) and not svc.is_locked(n)]
+    lo, hi = (s - timedelta(days=1)).date().isoformat(), (e + timedelta(days=1)).date().isoformat()
+    tasks = sorted(((n, t) for n, t in _task_rows(call) if t["due"] and lo <= t["due"] <= hi),
+                   key=lambda r: r[1]["due"])
+    return reminders, notes, tasks
+
+
+def _agenda_card(call, s, e, focus=None, change=None):
+    reminders, notes, tasks = _agenda_rows(call, s, e)
+    return agenda_payload(call, s, e, reminders, notes, tasks, focus=focus, change=change)
+
+
 def register(mcp, run, flask_app, cards=None):
     def tool(card=False, app_only=False, **kw):
         # Plain Markdown text for the model; no duplicate {"result": ...} structured copy. Tools that can show an
@@ -365,10 +447,11 @@ def register(mcp, run, flask_app, cards=None):
             return "\n".join(out) or "No comments."
         return await run("list_comments", "read", fn)
 
-    @tool(annotations=READ, title="List reminders")
+    @tool(card=True, annotations=READ, title="List reminders")
     async def list_reminders(
         start: Annotated[str | None, Field(description="ISO 8601; default 7 days ago")] = None,
         end: Annotated[str | None, Field(description="ISO 8601; default 31 days ahead")] = None,
+        ctx: Context = None,
     ) -> str:
         """Notes with reminders between two dates, soonest first."""
         def fn(call):
@@ -379,8 +462,9 @@ def register(mcp, run, flask_app, cards=None):
                 raise ToolError("end must be after start, at most 400 days apart")
             notes = [n for n in svc.reminders_between(call.user, s, e) if svc.in_labels(n, call.labels)]
             call.count = len(notes)
-            return "\n".join(note_line(call, n) for n in notes) or "No reminders in that range."
-        return await run("list_reminders", "read", fn)
+            text = "\n".join(note_line(call, n) for n in notes) or "No reminders in that range."
+            return card_result(call, text, _agenda_card(call, s, e) if call.cards else None)
+        return await run("list_reminders", "read", fn, client=client_of(ctx))
 
     @tool(annotations=READ, title="List templates")
     async def list_templates() -> str:
@@ -587,10 +671,11 @@ def register(mcp, run, flask_app, cards=None):
             return f"Updated {len(changed)} note(s): " + ", ".join(changed)
         return await run("set_note_properties", "write", fn)
 
-    @tool(annotations=SET, title="Set a reminder")
+    @tool(card=True, annotations=SET, title="Set a reminder")
     async def set_reminder(
         note_id: NoteId,
         reminder_at: Annotated[str | None, Field(description="ISO 8601 date-time with time zone, or null to clear")],
+        ctx: Context = None,
     ) -> str:
         """Set or clear a note's reminder. The user gets a push notification at that time."""
         def fn(call):
@@ -598,8 +683,14 @@ def register(mcp, run, flask_app, cards=None):
             when = _when(reminder_at, "reminder_at")
             svc.edit(call.user, n, {"reminder_at": iso(when)})
             call.touched(n.id)
-            return f"Reminder {'set for ' + iso(when) if when else 'cleared'}."
-        return await run("set_reminder", "write", fn)
+            text = f"Reminder {'set for ' + iso(when) if when else 'cleared'}."
+            card = None
+            if when and call.cards:  # the week around the new reminder, pointing at it
+                s = when.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+                card = _agenda_card(call, s, s + timedelta(days=8), focus=n.id, change={"kind": "reminder",
+                                                                                      "by": call.grant.name})
+            return card_result(call, text, card)
+        return await run("set_reminder", "write", fn, client=client_of(ctx))
 
     @tool(annotations=CHANGE, title="Rename a label")
     async def rename_label(
@@ -934,36 +1025,62 @@ def register(mcp, run, flask_app, cards=None):
             return "\n".join(lines)
         return await run("graph_overview", "read", fn)
 
-    @tool(annotations=READ, title="Agenda")
+    @tool(card=True, annotations=READ, title="Agenda")
     async def agenda(
         start: Annotated[str | None, Field(description="ISO 8601; default the start of today (UTC)")] = None,
         end: Annotated[str | None, Field(description="ISO 8601; default 7 days after start")] = None,
+        ctx: Context = None,
     ) -> str:
-        """What's on between two dates, like the Notes calendar: reminders due (with overdue ones flagged) and notes
-        created or edited in that time."""
+        """What's on between two dates, like the Notes calendar: reminders due (with overdue ones flagged), open
+        checklist items due on those days, and notes created or edited in that time."""
         def fn(call):
-            from app.notes import calendar_range
             now = utcnow()
             s = _when(start, "start") or now.replace(hour=0, minute=0, second=0, microsecond=0)
             e = _when(end, "end") or s + timedelta(days=7)
             if e < s or e - s > timedelta(days=400):
                 raise ToolError("end must be after start, at most 400 days apart")
-            reminders, notes = calendar_range(call.user, s, e)
-            reminders = [n for n in reminders if svc.in_labels(n, call.labels)]
-            notes = [n for n in notes if svc.in_labels(n, call.labels)]
-            call.count = len(reminders) + len(notes)
+            reminders, notes, tasks = _agenda_rows(call, s, e)
+            call.count = len(reminders) + len(notes) + len(tasks)
             lines = [f"Agenda {iso(s)} to {iso(e)}"]
             if reminders:
                 lines.append("\nReminders:\n" + "\n".join(
                     note_line(call, n) + (" · OVERDUE" if n.reminder_at < now else "") for n in reminders))
             else:
                 lines.append("\nNo reminders.")
+            if tasks:
+                lines.append("\nTasks due:\n" + "\n".join(_task_text(n, t) for n, t in tasks))
             if notes:
                 lines.append(f"\nNotes created or edited ({len(notes)}):\n" + "\n".join(
                     note_line(call, n) for n in notes[:50]) + ("\n…and more; narrow the dates." if len(notes) > 50
                                                                else ""))
-            return "\n".join(lines)
-        return await run("agenda", "read", fn)
+            return card_result(call, "\n".join(lines),
+                               agenda_payload(call, s, e, reminders, notes, tasks) if call.cards else None)
+        return await run("agenda", "read", fn, client=client_of(ctx))
+
+    @tool(card=True, annotations=READ, title="List tasks")
+    async def list_tasks(
+        status: Annotated[Literal["open", "done", "all"], Field(description="open (default), done or all")] = "open",
+        label: Annotated[str | None, Field(description="Only notes with this label")] = None,
+        query: Annotated[str | None, Field(description="Words that must appear in the item")] = None,
+        due_before: Annotated[str | None, Field(description="Only items due on or before this day, YYYY-MM-DD")] = None,
+        today: Annotated[str | None, Field(
+            description="The user's local date, YYYY-MM-DD, for Overdue/Today grouping; default today in UTC")] = None,
+        limit: Annotated[int, Field(ge=1, le=300)] = 100,
+        ctx: Context = None,
+    ) -> str:
+        """Checklist items ("- [ ] ...") across the user's notes, like the Notes Tasks page: grouped Overdue, Today,
+        Tomorrow, Next 7 days, Later and No date. A due date is written in the item as 📅 YYYY-MM-DD. Each item
+        names its note and line; change one with replace_in_note on that note."""
+        def fn(call):
+            day = _day(today, "today") or utcnow().date().isoformat()
+            rows = _sort_tasks(_task_rows(call, status, label, query, _day(due_before, "due_before")), day)
+            call.count = min(len(rows), limit)
+            heading = label or (f"“{query.strip()}”" if (query or "").strip() else "Tasks")
+            filters = {k: v for k, v in {"status": status, "label": label, "query": query,
+                                         "due_before": due_before}.items() if v}
+            return card_result(call, _tasks_text(rows[:limit], day, len(rows)),
+                               tasks_payload(call, rows[:limit], heading, day, len(rows), filters))
+        return await run("list_tasks", "read", fn, client=client_of(ctx))
 
     # ---- notebooks -------------------------------------------------------------
 
@@ -1280,10 +1397,10 @@ def register(mcp, run, flask_app, cards=None):
         """Card action: tick or untick one checklist item, as the user did in the card."""
         def fn(call):
             n = _editable(call, note_id)
-            done = toggle_task(n.content or "", line, text, checked)
+            done = tk.toggle(n.content or "", line, text, checked)
             if done is None:
-                raise ToolError("That item has changed since the card was shown. Refresh the card and try again.")
-            new, at, item = done
+                raise ToolError(STALE)
+            new, at, _, item = done
             if new != n.content:
                 svc.edit(call.user, n, {"content": new})  # the user's own tick: no "before AI edit" version
             call.touched(n.id)
@@ -1291,6 +1408,89 @@ def register(mcp, run, flask_app, cards=None):
             return card_result(call, f"{'Ticked' if checked else 'Unticked'} \"{item.strip()[:200]}\" in "
                                      f"\"{_title(n)}\".", note_payload(call, n))
         return await run("ui_toggle_task", "write", fn)
+
+    @tool(app_only=True, annotations=SET, title="Set a task's due date")
+    async def ui_set_task_due(
+        note_id: NoteId,
+        line: Annotated[int, Field(ge=0, description="The item's line in the note, counted from 0")],
+        text: Annotated[str, Field(max_length=10_000, description="The whole line as the card showed it")],
+        due: Annotated[str | None, Field(description="YYYY-MM-DD, or null to clear")] = None,
+    ) -> str:
+        """Card action: give a checklist item a due date, change it or clear it."""
+        def fn(call):
+            day = _day(due, "due")
+            n = _editable(call, note_id)
+            done = tk.set_due(n.content or "", line, text, day)
+            if done is None:
+                raise ToolError(STALE)
+            new, at, _, item = done
+            if new != n.content:
+                svc.edit(call.user, n, {"content": new})
+            call.touched(n.id)
+            call.summary = f"{'due ' + day if day else 'no due date'}: {tk.parse_due(item)[1][:200]}"
+            t = next(t for t in tk.tasks_in(new) if t["line"] == at)
+            return card_result(call, f"Due date {'set to ' + day if day else 'cleared'}.",
+                               tasks_payload(call, [(n, t)], "Tasks", None, 1, change={"kind": "due"}))
+        return await run("ui_set_task_due", "write", fn)
+
+    @tool(app_only=True, annotations=ADD, title="Add a task")
+    async def ui_add_task(
+        text: Annotated[str, Field(min_length=1, max_length=tk.MAX_TEXT)],
+        due: Annotated[str | None, Field(description="YYYY-MM-DD")] = None,
+    ) -> str:
+        """Card action: quick add, like the Tasks page: a new item at the end of the user's "Tasks" note (made if
+        there isn't one yet)."""
+        def fn(call):
+            day = _day(due, "due")
+            if not text.strip():
+                raise ToolError("Write the task first")
+            n = tk.tasks_note(call.user)
+            if n is not None and not svc.in_labels(n, call.labels):
+                raise ToolError(f"Your \"{tk.TASKS_NOTE_TITLE}\" note is outside the labels this connection can use.")
+            if n is None:
+                tags = [call.labels[0]] if call.labels is not None else []
+                body, at = tk.append_item("", text, day)
+                n = svc.create(call.user, {"title": tk.TASKS_NOTE_TITLE, "content": body, "tags": tags})
+            else:
+                body, at = tk.append_item(n.content, text, day)
+                svc.edit(call.user, n, {"content": body})
+            call.touched(n.id)
+            call.summary = "added " + text.strip()[:200]
+            t = next(t for t in tk.tasks_in(n.content) if t["line"] == at)
+            return card_result(call, f"Added to \"{_title(n)}\".",
+                               tasks_payload(call, [(n, t)], "Tasks", None, 1, change={"kind": "added"}))
+        return await run("ui_add_task", "write", fn)
+
+    @tool(app_only=True, annotations=READ, title="Show more of the agenda")
+    async def ui_agenda(
+        start: Annotated[str, Field(description="ISO 8601")],
+        end: Annotated[str, Field(description="ISO 8601")],
+    ) -> str:
+        """Card action: the agenda for other days (the card's week arrows)."""
+        def fn(call):
+            s, e = _when(start, "start"), _when(end, "end")
+            if e < s or e - s > timedelta(days=62):
+                raise ToolError("end must be after start, at most 62 days apart")
+            payload = _agenda_card(call, s, e)
+            call.count = len(payload["reminders"]) + len(payload["edits"]) + len(payload["tasks"])
+            return card_result(call, f"Agenda {iso(s)} to {iso(e)}.", payload)
+        return await run("ui_agenda", "read", fn)
+
+    @tool(app_only=True, annotations=SET, title="Change a reminder")
+    async def ui_set_reminder(
+        note_id: NoteId,
+        reminder_at: Annotated[str | None, Field(description="ISO 8601 date-time with time zone, or null to clear")],
+    ) -> str:
+        """Card action: move or clear a note's reminder."""
+        def fn(call):
+            n = _readable(call, note_id, "edit")
+            when = _when(reminder_at, "reminder_at")
+            svc.edit(call.user, n, {"reminder_at": iso(when)})
+            call.touched(n.id)
+            call.summary = f"reminder {'moved to ' + iso(when) if when else 'cleared'}"
+            return card_result(call, f"Reminder {'set for ' + iso(when) if when else 'cleared'}.",
+                               {"card": "reminder", "note_id": n.id, "at": iso(when)})
+        return await run("ui_set_reminder", "write", fn)
 
     # ---- resources -------------------------------------------------------------
 
