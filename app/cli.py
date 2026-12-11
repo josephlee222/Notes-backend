@@ -25,6 +25,13 @@ def ensure_admin(username=None, password=None):
 
 
 def register_cli(app):
+    @app.cli.command("search-index")
+    @click.option("--no-check", is_flag=True, help="Skip the integrity check of an existing index.")
+    def search_index_cmd(no_check):
+        """Create or repair the full-text search index (run after `flask db upgrade`)."""
+        from .search_index import ensure_search_index
+        click.echo(f"Search index: {ensure_search_index(check=not no_check)}")
+
     @app.cli.command("bootstrap-admin")
     def bootstrap_admin():
         """Create an admin from ADMIN_USERNAME/ADMIN_PASSWORD if none exists."""

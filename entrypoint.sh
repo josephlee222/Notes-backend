@@ -2,6 +2,8 @@
 set -e
 mkdir -p "${DATA_DIR:-/data}/uploads"
 flask db upgrade
+# Full-text search index: derived from the notes table, so (re)built here rather than in migrations.
+flask search-index
 flask bootstrap-admin
 
 # Background workers, restarted automatically if they exit.

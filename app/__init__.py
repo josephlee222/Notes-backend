@@ -16,6 +16,8 @@ MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__
 
 def create_app(config_overrides=None):
     app = Flask(__name__)
+    from .json_provider import OrjsonProvider
+    app.json = OrjsonProvider(app)
     app.config.from_object(Config)
     if config_overrides:
         app.config.update(config_overrides)
@@ -63,6 +65,8 @@ def create_app(config_overrides=None):
     from . import live
     app.register_blueprint(live.bp)
     register_cli(app)
+    from . import compress
+    compress.init_app(app)
 
     # Account data must never be cached by a browser or proxy: responses differ per signed-in user but
     # share the same URL. Public pages set their own Cache-Control and keep it.

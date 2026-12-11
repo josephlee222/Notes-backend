@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q
+
+  perf-smoke:
+    runs-on: ubuntu-latest
+    env:
+      DATA_DIR: /tmp/perf-data
+      FLASK_APP: wsgi.py
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: adminpass123
+      PERF_BIG: "300"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt httpx
+      - run: flask db upgrade && flask search-index && flask bootstrap-admin
+      - run: |
+          gunicorn --bind 127.0.0.1:5000 --workers 2 --threads 4 --config gunicorn.conf.py wsgi:app &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/api/health && break; sleep 1; done
+      - run: python scripts/perf/seed.py
+      - run: python scripts/perf/bench.py --smoke
