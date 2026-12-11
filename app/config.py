@@ -60,6 +60,15 @@ class Config:
     GZIP_LEVEL = int(os.environ.get("GZIP_LEVEL", "1"))
     GZIP_MIN_BYTES = int(os.environ.get("GZIP_MIN_BYTES", "2048"))
 
+    # Live editing over WebSocket (live_server/, its own uvicorn process on LIVE_PORT). Off: editors poll.
+    LIVE_WS_ENABLED = _bool("LIVE_WS_ENABLED", True)
+    LIVE_PORT = int(os.environ.get("LIVE_PORT", "8002"))
+    # How often the WebSocket server looks for updates made through polling or other processes (seconds).
+    LIVE_TICK_SECONDS = float(os.environ.get("LIVE_TICK_SECONDS", "0.2"))
+    # Where live-server processes register for instant wake-ups (app/live_wake.py); default: under
+    # WORKER_HEARTBEAT_DIR. LIVE_WORKERS (entrypoint.sh) sets how many processes serve WebSockets.
+    LIVE_WAKE_DIR = os.environ.get("LIVE_WAKE_DIR", "")
+
     TRUST_CF_CONNECTING_IP = _bool("TRUST_CF_CONNECTING_IP", True)
     RATE_LIMIT_WINDOW_MINUTES = int(os.environ.get("RATE_LIMIT_WINDOW_MINUTES", "15"))
     LOGIN_MAX_PER_USERNAME = int(os.environ.get("LOGIN_MAX_PER_USERNAME", "8"))

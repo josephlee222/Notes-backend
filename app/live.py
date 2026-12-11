@@ -6,12 +6,16 @@ document as a snapshot plus an append-only log of updates (so concurrent request
 never overwrite each other), sends each editor the updates it hasn't seen, and copies the merged text
 into the note row so search, sync, history and other devices see it. Changes made to the note some other
 way (another device, the Android app, an AI app) are folded into the document as a server edit.
+
+The web app prefers a WebSocket to the live server (live_server/), which runs this same exchange() and
+pushes new updates and presence as they happen; polling is its fallback and what other clients use.
 """
 import base64
 import binascii
 import hashlib
 import json
 import secrets
+import threading
 from datetime import timedelta
 
 from flask import Blueprint, jsonify, request
@@ -19,6 +23,7 @@ from pycrdt import Doc, Text
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
+from . import live_wake
 from .extensions import db
 from .merge import line_ops, merge3
 from .models import Note, NoteLiveClient, NoteLiveDoc, NoteLiveUpdate, User, iso, utcnow
@@ -87,13 +92,60 @@ def _fresh_state(title, content):
     return doc.get_update()
 
 
+class _DocCache:
+    """Merged document state per note, kept by each process between requests.
+
+    Rebuilding a document from its snapshot plus up to COMPACT_AFTER logged updates was most of the cost
+    of a live poll. The cache keeps (session, snapshot seq, last applied row id, merged state) per note,
+    so a request applies only the rows logged since. A new session or a compaction (new snapshot seq)
+    starts over from the database. Each request gets its own Doc built from the cached bytes, so a request
+    that fails never leaves unsaved edits behind.
+    """
+
+    def __init__(self, size=256):
+        self.size = size
+        self.items = {}  # note id -> (session, state_seq, last row id, state bytes)
+        self.lock = threading.Lock()
+
+    def get(self, ld):
+        hit = self.items.get(ld.note_id)
+        if hit is None or hit[0] != ld.session or hit[1] != ld.state_seq:
+            return None
+        return hit
+
+    def put(self, ld, last_id, state):
+        with self.lock:
+            old = self.items.pop(ld.note_id, None)
+            if old is not None and old[:2] == (ld.session, ld.state_seq) and old[2] > last_id:
+                self.items[ld.note_id] = old  # another thread already cached a newer state
+                return
+            self.items[ld.note_id] = (ld.session, ld.state_seq, last_id, state)
+            while len(self.items) > self.size:
+                self.items.pop(next(iter(self.items)))
+
+    def drop(self, note_id):
+        with self.lock:
+            self.items.pop(note_id, None)
+
+
+doc_cache = _DocCache()
+
+
 def _build(ld):
+    """The note's live document as it stands in the database (snapshot + logged updates)."""
     doc = Doc()
-    doc.apply_update(ld.state)
-    rows = (NoteLiveUpdate.query.filter(NoteLiveUpdate.note_id == ld.note_id, NoteLiveUpdate.id > ld.state_seq)
+    hit = doc_cache.get(ld)
+    if hit is not None:
+        after, state = hit[2], hit[3]
+    else:
+        after, state = ld.state_seq, ld.state
+    doc.apply_update(state)
+    rows = (NoteLiveUpdate.query.filter(NoteLiveUpdate.note_id == ld.note_id, NoteLiveUpdate.id > after)
             .order_by(NoteLiveUpdate.id).all())
     for r in rows:
         doc.apply_update(r.data)
+    if rows or hit is None:
+        doc_cache.put(ld, rows[-1].id if rows else after, doc.get_update())
     return doc, rows
 
 
@@ -167,10 +219,11 @@ def _compact(note_id):
     if ld is None:
         return
     db.session.refresh(ld)
-    doc, rows = _build(ld)
-    if len(rows) <= COMPACT_AFTER:
+    count, top = db.session.query(func.count(NoteLiveUpdate.id), func.max(NoteLiveUpdate.id)).filter(
+        NoteLiveUpdate.note_id == note_id, NoteLiveUpdate.id > ld.state_seq).one()
+    if count <= COMPACT_AFTER:
         return
-    top = rows[-1].id
+    doc, _ = _build(ld)
     res = db.session.execute(
         db.update(NoteLiveDoc).where(NoteLiveDoc.note_id == note_id, NoteLiveDoc.state_seq < top)
         .values(state=doc.get_update(), state_seq=top).execution_options(synchronize_session=False))
@@ -180,10 +233,20 @@ def _compact(note_id):
 
 
 def _peers(note, client, now):
-    rows = NoteLiveClient.query.filter(NoteLiveClient.note_id == note.id, NoteLiveClient.client_id != client,
+    return peers_of(note.id, now, exclude=client)
+
+
+def peers_of(note_id, now, exclude=None):
+    """Everyone editing the note right now (polling or WebSocket), except the client `exclude`."""
+    return [p for p in peers_for([note_id], now).get(note_id, []) if p["client"] != exclude]
+
+
+def peers_for(note_ids, now):
+    """{note id: [peer, ...]} for several notes in two queries."""
+    rows = NoteLiveClient.query.filter(NoteLiveClient.note_id.in_(list(note_ids)),
                                        NoteLiveClient.seen_at >= now - timedelta(seconds=ACTIVE_SECONDS)).all()
     users = {u.id: u for u in User.query.filter(User.id.in_({r.user_id for r in rows})).all()} if rows else {}
-    out = []
+    out = {}
     for r in rows:
         u = users.get(r.user_id)
         if u is None:
@@ -192,9 +255,10 @@ def _peers(note, client, now):
             cursor = json.loads(r.cursor) if r.cursor else None
         except ValueError:
             cursor = None
-        out.append({"client": r.client_id, "user_id": u.id, "username": u.username,
-                    "display_name": u.display_name or u.username, "color": color_for(u.id), "cursor": cursor,
-                    "seen_at": iso(r.seen_at)})
+        out.setdefault(r.note_id, []).append({
+            "client": r.client_id, "user_id": u.id, "username": u.username,
+            "display_name": u.display_name or u.username, "color": color_for(u.id), "cursor": cursor,
+            "seen_at": iso(r.seen_at)})
     return out
 
 
@@ -223,13 +287,22 @@ def _live_snapshot(note, ld, user, now, snapshot):
 @bp.post("/notes/<note_id>/live")
 @login_required
 def live(user, note_id):
+    return jsonify(exchange(user, note_id, request.get_json(silent=True) or {}))
+
+
+def exchange(user, note_id, data, with_peers=True):
+    """One live-editing exchange: take the caller's updates and cursor, return what it hasn't seen.
+
+    Used by the polling endpoint above and by the WebSocket server (live_server/), so both kinds of
+    editor share one document, one update log and one presence list. The WebSocket server pushes
+    presence on its own, so it leaves the peer list out (with_peers=False) after an editor's first call.
+    """
     from .notes import _get_note, _touch, refresh_ocr_text, snapshot, RANK
 
     note = _get_note(user, note_id)
     if note.encrypted or note.locked or note.deleted_at is not None or note.purged:
         raise APIError("Live editing is off for locked or deleted notes", 409)
     perm = note.permission_for(user)
-    data = request.get_json(silent=True) or {}
     client = data.get("client")
     if not isinstance(client, str) or not (8 <= len(client) <= 64) or client == SERVER_CLIENT:
         raise APIError("client must be an id of 8-64 characters")
@@ -246,13 +319,16 @@ def live(user, note_id):
     reset = data.get("session") is not None and not session_ok
 
     c = db.session.get(NoteLiveClient, (note.id, client))
+    changed = c is None  # someone joined
     if c is None:
         c = NoteLiveClient(note_id=note.id, client_id=client, user_id=user.id)
         db.session.add(c)
     elif c.user_id != user.id:
         raise APIError("client id is in use", 409)
     cur = _clean_cursor(data.get("cursor"))
-    c.cursor = json.dumps(cur) if cur else None
+    cur = json.dumps(cur) if cur else None
+    changed = changed or cur != c.cursor
+    c.cursor = cur
     c.seen_at = now
     if secrets.randbelow(50) == 0:
         NoteLiveClient.query.filter(NoteLiveClient.seen_at < now - timedelta(minutes=10)).delete()
@@ -266,6 +342,7 @@ def live(user, note_id):
                 db.session.rollback()
                 raise APIError("Could not apply an update", 400)
             db.session.add(NoteLiveUpdate(note_id=note.id, client_id=client, user_id=user.id, data=raw, created_at=now))
+            changed = True
         title, content = _read(doc)
         if len(content) > MAX_CONTENT:
             db.session.rollback()
@@ -291,6 +368,7 @@ def live(user, note_id):
                 _merge_into(yc, base_c, note.content or "")
             db.session.add(NoteLiveUpdate(note_id=note.id, client_id=SERVER_CLIENT, data=doc.get_update(sv),
                                           created_at=now))
+            changed = True
             ld.updated_at = now
             title, content = _read(doc)
             title = title[:TITLE_MAX]
@@ -312,27 +390,38 @@ def live(user, note_id):
     elif doc_hash == note_hash and ld.synced_hash != doc_hash:
         _claim(ld, ld.synced_hash, doc_hash, title, content)
     db.session.commit()
+    if changed:
+        live_wake.notify(note.id)  # WebSocket editors get it now, not at the next check
 
     # Answer from a fresh read, so updates other workers committed meanwhile aren't skipped.
     ld = db.session.get(NoteLiveDoc, note.id)
     db.session.refresh(ld)
-    top = db.session.query(func.max(NoteLiveUpdate.id)).filter(NoteLiveUpdate.note_id == note.id).scalar() or 0
-    top = max(top, ld.state_seq)
+    count, top = db.session.query(func.count(NoteLiveUpdate.id), func.max(NoteLiveUpdate.id)).filter(
+        NoteLiveUpdate.note_id == note.id).one()
+    top = max(top or 0, ld.state_seq)
     out = {"session": ld.session, "since": top, "reset": reset, "permission": perm,
-           "peers": _peers(note, client, now), "updated_at": iso(note.updated_at)}
-    if since is None or not session_ok or since < ld.state_seq:
-        full, _ = _build(ld)
-        out["state"] = base64.b64encode(full.get_update()).decode()
-        out["updates"] = []
-    else:
+           "updated_at": iso(note.updated_at)}
+    if with_peers:
+        out["peers"] = _peers(note, client, now)
+    fresh = None
+    if since is not None and session_ok and since >= ld.state_seq:
         fresh = (NoteLiveUpdate.query.filter(NoteLiveUpdate.note_id == note.id, NoteLiveUpdate.id > since,
                                              NoteLiveUpdate.client_id != client)
                  .order_by(NoteLiveUpdate.id).all())
+        # Another worker may have compacted (folded and deleted rows) since the read above.
+        if db.session.query(NoteLiveDoc.state_seq).filter(NoteLiveDoc.note_id == note.id).scalar() != ld.state_seq:
+            db.session.refresh(ld)
+            fresh = None
+    if fresh is None:
+        full, _ = _build(ld)
+        out["state"] = base64.b64encode(full.get_update()).decode()
+        out["updates"] = []
+        out["since"] = max(out["since"], ld.state_seq)
+    else:
         out["updates"] = [base64.b64encode(r.data).decode() for r in fresh]
-    count = db.session.query(func.count(NoteLiveUpdate.id)).filter(NoteLiveUpdate.note_id == note.id).scalar()
     if count > COMPACT_AFTER:
         _compact(note.id)
-    return jsonify(out)
+    return out
 
 
 @bp.delete("/notes/<note_id>/live")
@@ -341,8 +430,10 @@ def leave(user, note_id):
     from .notes import _valid_id
 
     client = request.args.get("client", "")
-    NoteLiveClient.query.filter_by(note_id=_valid_id(note_id), client_id=client, user_id=user.id).delete()
+    n = NoteLiveClient.query.filter_by(note_id=_valid_id(note_id), client_id=client, user_id=user.id).delete()
     db.session.commit()
+    if n:
+        live_wake.notify(note_id)
     return jsonify({"ok": True})
 
 

@@ -10,6 +10,8 @@ Measure the API the way production runs it (gunicorn 2 workers x 4 threads, SQLi
     python scripts/perf/seed.py              # PERF_BIG=300 for a quick run
     python scripts/perf/bench.py             # or: bench.py sync live   (name filters), bench.py --smoke
     python scripts/perf/live.py 50 5000 15   # 50 shared notes x 2 editors, 5 KB each, 15 s
+    # Same over WebSocket (needs the live server: uvicorn live_server.asgi:app --port 8002 --workers 2):
+    python scripts/perf/live_ws.py 50 2000 15
 
 Environment: PERF_BASE (default http://127.0.0.1:5000), PERF_TOKENS (default /tmp/perf-tokens.json),
 PERF_ADMIN / PERF_ADMIN_PASSWORD. CI runs `bench.py --smoke` on a 300-note seed.

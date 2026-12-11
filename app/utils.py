@@ -56,6 +56,21 @@ def current_user():
     return user
 
 
+def user_from_token(token):
+    """The active user a login token belongs to, or None (bad, expired or revoked token, disabled user).
+    For callers without a request, such as the WebSocket server."""
+    from flask_jwt_extended import decode_token
+    try:
+        claims = decode_token(token)
+    except Exception:  # noqa: BLE001 - any invalid or expired token
+        return None
+    uid = claims.get("sub")
+    user = db.session.get(User, int(uid)) if uid is not None and str(uid).isdigit() else None
+    if user is None or not user.is_active or claims.get("tv", 0) != (user.token_version or 0):
+        return None
+    return user
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
