@@ -100,7 +100,7 @@ def test_cards_only_for_apps_that_can_show_them(app, client, admin_h, cards):
     card = res["structuredContent"]
     assert card["card"] == "note" and card["v"] == 1 and card["can_edit"] is True
     assert card["note"]["content"] == GROCERIES and card["note"]["labels"] == ["home"]
-    assert card["note"]["link"].endswith(f"/note/{n['id']}") and card["image_origin"]
+    assert card["note"]["link"].endswith(f"/note/{n['id']}?from=ai") and card["image_origin"]
     assert "Milk" in res["content"][0]["text"]  # the model's text is unchanged
 
     res = raw_call(cards, token, "append_to_note", note_id=n["id"], text="- [ ] Jam")

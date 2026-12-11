@@ -32,6 +32,9 @@ export function NoteMeta({ note, labelColors }) {
   return bits.length ? <div class="meta">{bits}</div> : null;
 }
 
+// Opens the note at the first changed line, so the person lands on what the AI just did.
+const openHref = (link, change) => (change?.lines && change.kind !== 'conflict' ? `${link}&line=${change.lines[0]}` : link);
+
 export function NoteCard({ data }) {
   const [note, setNote] = useState(data.note);
   const [change, setChange] = useState(data.change);
@@ -116,7 +119,7 @@ export function NoteCard({ data }) {
         <span class="time" title={note.updated_at}>{note.in_trash ? 'In the trash' : `Edited ${ago(note.updated_at)}`}</span>
         <span class="grow" />
         {fullscreenOk && <IconButton icon={full ? 'fullscreenExit' : 'fullscreen'} label={full ? 'Exit full screen' : 'Full screen'} onClick={toggleFull} />}
-        <Button variant="tonal" icon="openInNew" onClick={() => openLink(note.link)}>Open in Notes</Button>
+        <Button variant="tonal" icon="openInNew" onClick={() => openLink(openHref(note.link, change))}>Open in Notes</Button>
       </footer>
       {snack}
     </article>

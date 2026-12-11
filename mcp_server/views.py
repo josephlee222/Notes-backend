@@ -124,7 +124,7 @@ def _base(call, n):
         "id": n.id, "title": (n.title or "").strip(), "updated_at": iso(n.updated_at),
         "labels": list(n.tags or []), "pinned": bool(n.pinned), "archived": bool(n.archived),
         "template": bool(n.is_template), "color": n.color or None, "reminder_at": iso(n.reminder_at),
-        "shared": _shared(call, n), "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}",
+        "shared": _shared(call, n), "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai",
     }
 
 
@@ -149,7 +149,7 @@ def _item(call, n):
     if svc.is_locked(n):
         return {"id": n.id, "locked": True, "title": "", "snippet": "", "labels": list(n.tags or []),
                 "updated_at": iso(n.updated_at), "pinned": bool(n.pinned), "shared": _shared(call, n),
-                "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}"}
+                "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai"}
     text = plain_snippet(n.content or "")
     item = _base(call, n)
     item.update({"locked": False, "snippet": text,
