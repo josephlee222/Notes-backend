@@ -31,6 +31,22 @@ case "$(echo "${MCP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
   *) supervise_mcp & ;;
 esac
 
+# Live editing over WebSocket (the web app's nginx routes /api/notes/<id>/live/ws -> port LIVE_PORT),
+# restarted if it exits. It writes the "live" heartbeat. Editors fall back to polling while it is down.
+supervise_live() {
+  while true; do
+    uvicorn live_server.asgi:app --host 0.0.0.0 --port "${LIVE_PORT:-8002}" --workers "${LIVE_WORKERS:-2}" --no-access-log \
+      --ws websockets --ws-max-size 8388608 --ws-ping-interval 20 --ws-ping-timeout 20 \
+      --timeout-graceful-shutdown 5 \
+      || echo "[supervisor] live server exited with $?, restarting in 5s" >&2
+    sleep 5
+  done
+}
+case "$(echo "${LIVE_WS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|no|off) echo "[entrypoint] LIVE_WS_ENABLED is off; live editors poll" ;;
+  *) supervise_live & ;;
+esac
+
 # Real visitor IP (Cloudflare) in access logs; health checks are not logged.
 exec gunicorn --bind "0.0.0.0:${PORT:-5000}" --workers "${WEB_WORKERS:-2}" --threads "${WEB_THREADS:-4}" \
   --config gunicorn.conf.py wsgi:app

@@ -3,6 +3,7 @@
 - "main": reminders (every REMINDER_POLL_SECONDS), hourly trash purge and auth-attempt pruning.
 - "slow": OCR of new images and backups, so long jobs never delay reminders.
 - "mcp": not a worker loop; the MCP server process (mcp_server/) writes this heartbeat while it runs.
+- "live": likewise, written by the live-editing WebSocket server (live_server/).
 
 Each worker writes a heartbeat file; /api/health reports a stale or missing one. The entrypoint
 restarts a worker process if it exits.
@@ -18,7 +19,7 @@ from .extensions import db
 from .models import utcnow
 
 log = logging.getLogger(__name__)
-KINDS = ("main", "slow", "mcp")
+KINDS = ("main", "slow", "mcp", "live")
 STARTED_AT = time.time()
 
 
@@ -41,6 +42,8 @@ def worker_status():
     for kind in KINDS:
         if kind == "mcp" and not current_app.config.get("MCP_ENABLED", True):
             continue  # the MCP server process is not started when MCP is off
+        if kind == "live" and not current_app.config.get("LIVE_WS_ENABLED", True):
+            continue
         try:
             age = time.time() - os.path.getmtime(heartbeat_path(kind))
         except OSError:

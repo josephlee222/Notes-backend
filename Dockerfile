@@ -26,7 +26,7 @@ COPY --from=cards /ui/dist/app.html mcp_server/ui/dist/app.html
 RUN chmod +x entrypoint.sh && mkdir -p /data/uploads
 
 VOLUME ["/data"]
-EXPOSE 5000 8001
+EXPOSE 5000 8001 8002
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1
