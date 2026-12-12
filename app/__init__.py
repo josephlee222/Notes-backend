@@ -65,6 +65,8 @@ def create_app(config_overrides=None):
     app.register_blueprint(mcp_api.bp)
     from . import live
     app.register_blueprint(live.bp)
+    from . import csp
+    app.register_blueprint(csp.bp)
     register_cli(app)
     from . import compress
     compress.init_app(app)

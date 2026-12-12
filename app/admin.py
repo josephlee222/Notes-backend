@@ -127,14 +127,15 @@ def _activity(limit, offset):
     for u in User.query.order_by(User.created_at.desc()).limit(n):
         events.append({"type": "signup", "username": u.username, "at": u.created_at, "detail": "Account created"})
     for note in Note.query.filter(Note.purged.is_(False)).order_by(Note.created_at.desc()).limit(n):
+        # Note titles are their owners' private text, so the feed says only what happened.
         events.append({"type": "note_created", "username": note.user.username, "at": note.created_at,
-                       "detail": "Encrypted note" if note.encrypted else (note.title or "Untitled")})
+                       "detail": "Note created"})
     for note in Note.query.filter(Note.deleted_at.isnot(None)).order_by(Note.deleted_at.desc()).limit(n):
         events.append({"type": "note_deleted", "username": note.user.username, "at": note.deleted_at,
-                       "detail": "Encrypted note" if note.encrypted else (note.title or "Untitled")})
+                       "detail": "Note moved to trash"})
     for i in Image.query.order_by(Image.created_at.desc()).limit(n):
         events.append({"type": "upload", "username": i.user.username, "at": i.created_at,
-                       "detail": i.original_name or i.filename})
+                       "detail": "File uploaded"})
     for t in TemplateListing.query.order_by(TemplateListing.created_at.desc()).limit(n):
         events.append({"type": "template_published", "username": t.author.username, "at": t.created_at,
                        "detail": t.title})
