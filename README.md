@@ -126,6 +126,7 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 | GET | `/uploads/<filename>` | | image file (public, immutable cache); `?w=320` or `?w=960` gives a resized WebP copy |
 | GET | `/api/shared/<share_id>` | | `{title, content, tags, updated_at, author_name}`; 404 if unshared/deleted |
 | GET | `/api/push/vapid-public-key` | | `{key, public_key, enabled}` |
+| POST | `/api/csp-report` | browser CSP violation report (either format) | 204; logs one `csp-violation directive=… blocked=<scheme://host> page=<path>` line; 30/min per IP, 16 KB max |
 
 Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. Passwords: at least 6 chars.
 
@@ -400,7 +401,8 @@ Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
 | GET | `/api/admin/stats` | | `{users_total, users_admin, users_disabled, users_active_7d, notes_total, notes_archived, notes_in_trash, notes_shared, uploads_total, storage_used_total, signups_by_day, notes_by_day, recent_activity}` |
 
 `*_by_day` are 30 entries of `{date, count}`; `recent_activity` is the latest 20 `{type, username, at, detail}`
-with types `signup`, `note_created`, `note_deleted`, `upload`, `template_published`.
+with types `signup`, `note_created`, `note_deleted`, `upload`, `template_published`. Note titles and file names
+are never shown (`detail` is "Note created", "Note moved to trash" or "File uploaded"); template titles are public.
 
 The last active admin cannot be demoted, disabled or deleted, and admins cannot delete themselves.
 `storage_quota` is in bytes (`null` = unlimited); `storage_quota_mb` is also accepted.

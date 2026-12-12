@@ -136,11 +136,14 @@ def parse_quota(data):
 
 
 def delete_user_files(user):
+    """Remove a user's uploaded files and their resized copies from disk (the rows go with the user)."""
+    from .thumbs import remove_all
     folder = current_app.config["UPLOAD_FOLDER"]
     for img in user.images:
         path = os.path.join(folder, img.filename)
         if os.path.exists(path):
             os.remove(path)
+        remove_all(img)
 
 
 def client_ip():
