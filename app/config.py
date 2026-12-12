@@ -43,6 +43,8 @@ class Config:
     VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "https://notes.cat2.link")
     REMINDER_POLL_SECONDS = int(os.environ.get("REMINDER_POLL_SECONDS", "30"))
 
+    # Make image thumbnails after the upload request has answered (off in tests: made in the request).
+    THUMBS_IN_BACKGROUND = _bool("THUMBS_IN_BACKGROUND", True)
     OCR_ENABLED = _bool("OCR_ENABLED", True)
     OCR_LANG = os.environ.get("OCR_LANG", "eng")
     BACKUP_ENABLED = _bool("BACKUP_ENABLED", True)
