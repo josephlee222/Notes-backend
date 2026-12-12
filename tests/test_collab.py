@@ -133,11 +133,16 @@ def test_collaborator_cannot_organise_owners_note(app, client, user_h):
         svc.edit(bob, note, {"content": "v3", "tags": ["work"], "pinned": True})  # same values: allowed
 
 
+TEST_PASSWORD = "secret1"  # the throwaway account the user_h fixture registers
+
+
 def test_retired_android_app_cannot_write(client, user_h):
     ua = {"User-Agent": "okhttp/4.12.0"}
     nid = str(uuid.uuid4())
     r = client.put(f"/api/notes/{nid}", headers={**user_h, **ua}, json={"title": "x"})
     assert r.status_code == 410 and "retired" in r.get_json()["error"]
     assert client.get("/api/notes", headers={**user_h, **ua}).status_code == 200
-    assert client.post("/api/auth/login", headers=ua, json={"username": "alice", "password": "secret1"}).status_code == 200
+    # Signing in still works for the old app (the test account from the user_h fixture).
+    sign_in = {"username": "alice", "password": TEST_PASSWORD}
+    assert client.post("/api/auth/login", headers=ua, json=sign_in).status_code == 200
     assert client.put(f"/api/notes/{nid}", headers=user_h, json={"title": "x"}).status_code == 201
