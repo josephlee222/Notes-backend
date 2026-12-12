@@ -141,9 +141,14 @@ def create(user, data, source=None, app_name=None):
 
 def edit(user, note, data, source=None):
     """Apply field changes to a note the user can edit, saving a version first when the text changes."""
-    from ..notes import _apply, snapshot
+    from ..notes import _apply, owner_fields_changed, snapshot
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
+    if note.user_id != user.id:
+        changed = owner_fields_changed(note, data)
+        if changed:
+            raise APIError("Only the owner can change " + ", ".join(k.replace("_", " ") for k in changed)
+                           + " on this note", 403)
     now = utcnow()
     if source and (("title" in data and data["title"] != note.title)
                    or ("content" in data and data["content"] != note.content)):

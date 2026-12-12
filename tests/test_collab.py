@@ -98,3 +98,51 @@ def test_admin_stats(client, admin_h, user_h):
     assert s["notes_by_day"][-1]["count"] == 1
     assert {e["type"] for e in s["recent_activity"]} >= {"signup", "note_created"}
     assert client.get("/api/admin/stats", headers=user_h).status_code == 403
+
+
+def test_collaborator_cannot_organise_owners_note(app, client, user_h):
+    bob_h, _ = _reg(client, "bob")
+    n = _note(client, user_h, title="Plan", content="v1", tags=["Work"], color="amber")
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    # A sync client sends every field: the text is saved, the owner's settings are left alone.
+    r = client.put(f"/api/notes/{n['id']}", headers=bob_h, json={
+        "content": "v2", "pinned": True, "archived": True, "color": "blue", "tags": ["Mine"], "is_template": True,
+        "locked": True, "reminder_at": "2030-01-01T00:00:00Z", "encrypted": "x"})
+    assert r.status_code == 200
+    got = client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()
+    assert got["content"] == "v2"
+    assert (got["pinned"], got["archived"], got["color"], got["tags"], got["is_template"], got["locked"],
+            got["reminder_at"], got["encrypted"]) == (False, False, "amber", ["Work"], False, False, None, None)
+    # Bulk organise actions are the owner's too.
+    r = client.post("/api/notes/bulk", headers=bob_h, json={"ids": [n["id"]], "action": "pin"}).get_json()
+    assert r["notes"] == [] and r["errors"][0]["status"] == 403
+    assert client.post("/api/notes/bulk", headers=user_h, json={"ids": [n["id"]], "action": "pin"}).get_json()["notes"]
+    # Direct edits (as AI apps make) are refused with a reason, unless nothing owner-only changes.
+    from app.models import Note, User
+    from app.services import notes as svc
+    from app.utils import APIError
+    with app.app_context():
+        bob = User.query.filter_by(username="bob").first()
+        from app.extensions import db
+        note = db.session.get(Note, n["id"])
+        try:
+            svc.edit(bob, note, {"archived": True})
+            raise AssertionError("should refuse")
+        except APIError as e:
+            assert e.status == 403 and "archived" in e.message
+        svc.edit(bob, note, {"content": "v3", "tags": ["work"], "pinned": True})  # same values: allowed
+
+
+TEST_PASSWORD = "secret1"  # the throwaway account the user_h fixture registers
+
+
+def test_retired_android_app_cannot_write(client, user_h):
+    ua = {"User-Agent": "okhttp/4.12.0"}
+    nid = str(uuid.uuid4())
+    r = client.put(f"/api/notes/{nid}", headers={**user_h, **ua}, json={"title": "x"})
+    assert r.status_code == 410 and "retired" in r.get_json()["error"]
+    assert client.get("/api/notes", headers={**user_h, **ua}).status_code == 200
+    # Signing in still works for the old app (the test account from the user_h fixture).
+    sign_in = {"username": "alice", "password": TEST_PASSWORD}
+    assert client.post("/api/auth/login", headers=ua, json=sign_in).status_code == 200
+    assert client.put(f"/api/notes/{nid}", headers=user_h, json={"title": "x"}).status_code == 201

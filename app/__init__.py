@@ -77,6 +77,19 @@ def create_app(config_overrides=None):
     def _start_timer():
         g._t0 = time.perf_counter()
 
+    # Retired apps (the old Android app, which sends okhttp's default user agent) may still sign in and
+    # read, but can't write: they replace notes whole instead of merging, so their saves would undo
+    # newer edits made on the web.
+    retired = tuple(a.strip().lower() for a in app.config["RETIRED_CLIENT_AGENTS"].split(",") if a.strip())
+
+    @app.before_request
+    def _refuse_retired_clients():
+        if (retired and request.method not in ("GET", "HEAD", "OPTIONS") and request.path.startswith("/api/")
+                and request.path != "/api/auth/login"
+                and (request.headers.get("User-Agent") or "").lower().startswith(retired)):
+            return jsonify({"error": "This app has been retired. Please use Notes on the web at "
+                                     f"{app.config['FRONTEND_URL']} (you can install it from your browser)."}), 410
+
     @app.after_request
     def _server_timing(resp):
         t0 = g.get("_t0")

@@ -46,7 +46,9 @@ pip install pytest && pytest -q
 | `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep. |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
 
-| `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. |
+| `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. The per-username count is per address, so guesses from elsewhere can't lock the owner out. |
+| `LOGIN_MAX_PER_USERNAME_ALL` | `40` | Failed logins for one username across all addresses; past it, addresses that have themselves failed for that username are blocked, clean ones still sign in. |
+| `RETIRED_CLIENT_AGENTS` | `okhttp/` | User-agent prefixes of retired apps (the old Android app): they can sign in and read, but writes get 410. Empty turns it off. |
 | `TRUST_CF_CONNECTING_IP` | `true` | Use Cloudflare's `CF-Connecting-IP` as the visitor IP. |
 | `WORKER_CHECK_ENABLED` / `WORKER_STALE_SECONDS` | `true` in Docker / `300` | `/api/health` returns 503 if a worker heartbeat is stale. |
 

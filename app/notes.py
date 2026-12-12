@@ -160,9 +160,38 @@ def _merge_base(note, data, new_title, new_content, is_new):
     return new_title, new_content
 
 
+# How a note is organised (pinned, archived, labelled, coloured, reminded, a template, locked or encrypted)
+# is its owner's choice. Changes to these from collaborators are ignored: sync clients send every field,
+# so a collaborator's copy must not overwrite the owner's. Direct edits (MCP, set_owner_fields) are refused.
+OWNER_FIELDS = ("pinned", "archived", "color", "tags", "folder", "reminder_at", "is_template", "locked", "encrypted")
+
+
+def owner_fields_changed(note, data):
+    """The owner-only fields in data whose value differs from the note's."""
+    out = []
+    for k in OWNER_FIELDS:
+        if k not in data:
+            continue
+        cur = getattr(note, k, None)
+        new = data[k]
+        if k in ("pinned", "archived", "is_template", "locked"):
+            same = bool(new) == bool(cur)
+        elif k == "tags":
+            same = sorted(t.lower() for t in clean_tags(new)) == sorted(t.lower() for t in (cur or []))
+        elif k == "reminder_at":
+            same = parse_dt(new, "reminder_at") == cur
+        else:
+            same = (new or None) == (cur or None)
+        if not same:
+            out.append(k)
+    return out
+
+
 def _apply(note, data, now, is_new=False, owner=True):
     if note.purged:
         return
+    if not owner:
+        data = {k: v for k, v in data.items() if k not in OWNER_FIELDS}
     if not owner and "deleted" in data and bool(data.get("deleted")) != (note.deleted_at is not None):
         raise APIError("Only the owner can delete or restore this note", 403)
     for flag in ("archived", "is_template", "locked"):
@@ -624,8 +653,8 @@ def leave_presence(user, note_id):
 # ---- bulk actions ----------------------------------------------------------
 
 BULK_ACTIONS = {
-    "archive": "edit", "unarchive": "edit", "pin": "edit", "unpin": "edit", "color": "edit",
-    "add_tags": "edit", "remove_tags": "edit", "set_folder": "edit",
+    "archive": "owner", "unarchive": "owner", "pin": "owner", "unpin": "owner", "color": "owner",
+    "add_tags": "owner", "remove_tags": "owner", "set_folder": "owner",
     "delete": "owner", "restore": "owner", "purge": "owner",
 }
 
