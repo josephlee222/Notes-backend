@@ -16,11 +16,24 @@ def test_login_rate_limit_per_username(app, client, user_h):
         assert client.post("/api/auth/login", headers=ip, json={"username": "alice", "password": "x"}).status_code == 401
     r = client.post("/api/auth/login", headers=ip, json={"username": "alice", "password": "secret1"})
     assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
-    # another visitor IP is limited on the same username only after its own failures... per-username limit applies
+    # failures from one address don't lock the same username out from another
     other = {"CF-Connecting-IP": "198.51.100.7"}
-    assert client.post("/api/auth/login", headers=other, json={"username": "alice", "password": "secret1"}).status_code == 429
+    assert client.post("/api/auth/login", headers=other, json={"username": "alice", "password": "secret1"}).status_code == 200
     # other accounts are unaffected
     assert client.post("/api/auth/login", headers=ip, json={"username": "admin", "password": "adminpass"}).status_code == 200
+
+
+def test_login_spread_out_guessing(app, client, user_h):
+    app.config.update(LOGIN_MAX_PER_USERNAME=8, LOGIN_MAX_PER_USERNAME_ALL=5)
+    for i in range(5):
+        h = {"CF-Connecting-IP": f"203.0.113.{20 + i}"}
+        assert client.post("/api/auth/login", headers=h, json={"username": "alice", "password": "x"}).status_code == 401
+    # an address that already guessed wrong is now blocked for this username...
+    h = {"CF-Connecting-IP": "203.0.113.20"}
+    assert client.post("/api/auth/login", headers=h, json={"username": "alice", "password": "secret1"}).status_code == 429
+    # ...but the owner on a clean address still gets in
+    assert client.post("/api/auth/login", headers={"CF-Connecting-IP": "192.0.2.44"},
+                       json={"username": "alice", "password": "secret1"}).status_code == 200
 
 
 def test_login_success_clears_failures(app, client, user_h):

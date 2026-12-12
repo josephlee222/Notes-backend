@@ -69,9 +69,13 @@ class Config:
     # WORKER_HEARTBEAT_DIR. LIVE_WORKERS (entrypoint.sh) sets how many processes serve WebSockets.
     LIVE_WAKE_DIR = os.environ.get("LIVE_WAKE_DIR", "")
 
+    # User-agent prefixes of retired apps: they can sign in and read but not write (410). Empty = none.
+    RETIRED_CLIENT_AGENTS = os.environ.get("RETIRED_CLIENT_AGENTS", "okhttp/")
     TRUST_CF_CONNECTING_IP = _bool("TRUST_CF_CONNECTING_IP", True)
     RATE_LIMIT_WINDOW_MINUTES = int(os.environ.get("RATE_LIMIT_WINDOW_MINUTES", "15"))
     LOGIN_MAX_PER_USERNAME = int(os.environ.get("LOGIN_MAX_PER_USERNAME", "8"))
+    # Across all addresses; only addresses that also failed for that username are then blocked.
+    LOGIN_MAX_PER_USERNAME_ALL = int(os.environ.get("LOGIN_MAX_PER_USERNAME_ALL", "40"))
     LOGIN_MAX_PER_IP = int(os.environ.get("LOGIN_MAX_PER_IP", "30"))
     REGISTER_MAX_PER_IP = int(os.environ.get("REGISTER_MAX_PER_IP", "10"))
     WORKER_HEARTBEAT_DIR = os.environ.get("WORKER_HEARTBEAT_DIR", "/tmp")

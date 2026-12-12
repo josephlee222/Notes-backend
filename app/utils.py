@@ -165,8 +165,13 @@ def check_rate_limit(kind, username=None):
     limit_ip = cfg["LOGIN_MAX_PER_IP"] if kind == "login" else cfg["REGISTER_MAX_PER_IP"]
     too_many = per_ip >= limit_ip
     if not too_many and username and kind == "login":
-        per_user = q.filter(AuthAttempt.username == username.lower()[:64]).count()
-        too_many = per_user >= cfg["LOGIN_MAX_PER_USERNAME"]
+        # Failures for a username are counted per address, so guesses from elsewhere can't lock the real
+        # owner out. Many failures across all addresses (a spread-out guessing attack) block only the
+        # addresses that have themselves failed for this username; one with a clean record still signs in.
+        by_user = q.filter(AuthAttempt.username == username.lower()[:64])
+        here = by_user.filter(AuthAttempt.ip == ip).count()
+        too_many = here >= cfg["LOGIN_MAX_PER_USERNAME"] or (
+            here > 0 and by_user.count() >= cfg["LOGIN_MAX_PER_USERNAME_ALL"])
     if too_many:
         oldest = q.filter(AuthAttempt.ip == ip).order_by(AuthAttempt.created_at).first()
         retry = int(((oldest.created_at + window) - utcnow()).total_seconds()) if oldest else int(window.total_seconds())

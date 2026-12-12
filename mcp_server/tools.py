@@ -1317,6 +1317,8 @@ def register(mcp, run, flask_app, cards=None):
             drop = {t.lower() for t in (remove_labels or [])}
             plans = []
             for n in notes:
+                if n.user_id != call.user.id:
+                    continue  # labels, archive and pins are the owner's: shared notes are left as they are
                 data = {}
                 if add_labels or remove_labels:
                     tags = [t for t in n.tags if t.lower() not in drop]
