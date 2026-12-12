@@ -76,6 +76,9 @@ def _render(img, widths):
                     for w in todo:
                         _skip(w, img)  # keep animations as they are
                     return
+                # Displayed width, before any reduced-scale decode (which can land exactly on a thumbnail
+                # width and must not count as "already small").
+                full_w = im.height if _quarter_turn(im) else im.width
                 # JPEGs can be decoded at 1/2, 1/4 or 1/8 scale, which is several times faster than
                 # decoding a whole phone photo and then throwing most of it away.
                 im.draft("RGB", (todo[0], todo[0]))
@@ -83,10 +86,11 @@ def _render(img, widths):
                 if im.mode not in ("RGB", "RGBA"):
                     im = im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
                 for w in todo:  # widest first: each smaller size is made from the one before
-                    if im.width <= w:
+                    if full_w <= w:
                         _skip(w, img)  # already small enough: no upscaling, the original is fine
                         continue
-                    im = im.resize((w, max(1, round(im.height * w / im.width))), PILImage.LANCZOS)
+                    if im.width != w:
+                        im = im.resize((w, max(1, round(im.height * w / im.width))), PILImage.LANCZOS)
                     out = thumb_path(img.id, w)
                     os.makedirs(thumb_dir(), exist_ok=True)
                     tmp = f"{out}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -105,6 +109,13 @@ def _render(img, widths):
     finally:
         for lk in reversed(locks):
             lk.release()
+
+
+def _quarter_turn(im):
+    try:
+        return im.getexif().get(0x0112) in _QUARTER_TURNS
+    except Exception:
+        return False
 
 
 def _done(image_id, width):
