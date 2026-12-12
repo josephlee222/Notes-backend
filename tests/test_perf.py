@@ -110,3 +110,44 @@ def test_mcp_logs_method_and_times_out(app, client, user_h, caplog):
         r = anyio.run(go)
     assert r.status_code == 504 and r.json()["error"]["message"] == "Request took too long"
     assert any("TIMED OUT" in rec.getMessage() for rec in caplog.records)
+
+
+def test_thumbnails_after_response(app, client, user_h):
+    """Uploads answer before the thumbnails exist; a ?w= request made meanwhile still gets one."""
+    from app import thumbs
+    app.config["THUMBS_IN_BACKGROUND"] = True
+    gate = __import__("threading").Event()
+    real = thumbs._make_all_by_id
+    thumbs._make_all_by_id = lambda *a: (gate.wait(5), real(*a))
+    try:
+        img = _upload(client, user_h, size=(1600, 1200))
+        with app.app_context():
+            assert not os.path.exists(thumbs.thumb_path(img["id"], 960))
+        r = client.get("/uploads/" + img["filename"] + "?w=960")  # on demand, while the pool waits
+        assert r.mimetype == "image/webp"
+        assert Image.open(io.BytesIO(r.data)).size == (960, 720)
+        gate.set()
+        thumbs._pool.submit(lambda: None).result(5)  # the queued job has run
+        with app.app_context():
+            assert os.path.exists(thumbs.thumb_path(img["id"], 320))
+    finally:
+        gate.set()
+        thumbs._make_all_by_id = real
+
+
+def test_jpeg_thumbnail_keeps_orientation(app, client, user_h):
+    """Thumbnails of big JPEGs are decoded at reduced scale and still follow the EXIF rotation."""
+    from app.thumbs import thumb_path
+    im = Image.effect_mandelbrot((2400, 1600), (-2, -1.2, 1, 1.2), 60).convert("RGB")
+    exif = Image.Exif()
+    exif[0x0112] = 6  # rotate a quarter turn: shown as 1600 x 2400
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90, exif=exif)
+    buf.seek(0)
+    r = client.post("/api/uploads", headers=user_h, data={"file": (buf, "p.jpg")}, content_type="multipart/form-data")
+    img = r.get_json()
+    assert (img["width"], img["height"]) == (1600, 2400)
+    with app.app_context():
+        for w in (320, 960):
+            with Image.open(thumb_path(img["id"], w)) as t:
+                assert t.size == (w, w * 3 // 2)
