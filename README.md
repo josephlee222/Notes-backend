@@ -237,11 +237,19 @@ Hidden templates disappear from browsing for everyone but their author and admin
 | DELETE | `/api/notes/<id>/collaborators/<user_id>` | | `{ok}`: owner removes anyone, a collaborator can remove themself |
 | POST | `/api/notes/<id>/presence` | | `{note, editors: [{user_id, username, display_name}], server_time}` (call every ~3 s) |
 | DELETE | `/api/notes/<id>/presence` | | `{ok}` when closing the editor |
+| PATCH | `/api/notes/<id>/mine` | any of `{pinned, archived, color, tags, reminder_at}` | note as you see it; changes only your own settings (view access is enough) |
 
 Shared notes appear in the collaborator's `GET /api/notes` and `?since`. `edit` collaborators can update and
 restore versions; `view` gets 403 on writes. Only the owner can trash, purge, restore, public-share or manage
 collaborators. When someone loses access, their next `?since` includes `{id, deleted: true, purged: true, revoked: true}`.
 `editors` lists other users with presence in the last 10 seconds.
+
+**Personal settings.** Pin, archive, colour, labels and reminder are each person's own: the owner's are stored on
+the note, a collaborator's on their collaborator row. Every note response shows the caller's values; a
+collaborator's PUT/PATCH/bulk changes to these fields change only theirs (and don't change the note's
+`updated_at`), and their `?since` sync picks up the note when they change. Labels lists, label rename/delete,
+`?tag=`/`?archived=` filters, the calendar and reminder notifications use each person's own values. Template, lock
+and encryption remain the owner's: collaborators' values are ignored (sync) or refused with 403 (AI apps).
 
 ### Live editing
 

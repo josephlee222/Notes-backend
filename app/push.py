@@ -5,7 +5,7 @@ import time
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db
-from .models import Note, PushSubscription, utcnow
+from .models import Note, NoteCollaborator, PushSubscription, utcnow
 from .utils import APIError, login_required
 
 bp = Blueprint("push", __name__, url_prefix="/api/push")
@@ -110,6 +110,16 @@ def send_due_reminders(now=None):
             send_to_user(note.user_id, reminder_payload(note))
         note.reminder_sent_at = now
         note.synced_at = now
-    if due:
+    # Collaborators' own reminders on notes shared with them.
+    mine = NoteCollaborator.query.join(Note, Note.id == NoteCollaborator.note_id).filter(
+        NoteCollaborator.reminder_at.isnot(None), NoteCollaborator.reminder_at <= now,
+        NoteCollaborator.reminder_sent_at.is_(None), Note.deleted_at.is_(None), Note.purged.is_(False),
+    ).all()
+    for c in mine:
+        if push_enabled():
+            send_to_user(c.user_id, reminder_payload(c.note))
+        c.reminder_sent_at = now
+        c.settings_at = now
+    if due or mine:
         db.session.commit()
-    return len(due)
+    return len(due) + len(mine)

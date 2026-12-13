@@ -122,10 +122,11 @@ def _shared(call, n):
 
 
 def _base(call, n):
+    m = n.settings_for(call.user) or n  # a collaborator's own labels, pin, colour, reminder
     return {
         "id": n.id, "title": (n.title or "").strip(), "updated_at": iso(n.updated_at),
-        "labels": list(n.tags or []), "pinned": bool(n.pinned), "archived": bool(n.archived),
-        "template": bool(n.is_template), "color": n.color or None, "reminder_at": iso(n.reminder_at),
+        "labels": list(m.tags or []), "pinned": bool(m.pinned), "archived": bool(m.archived),
+        "template": bool(n.is_template), "color": m.color or None, "reminder_at": iso(m.reminder_at),
         "shared": _shared(call, n), "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai",
     }
 
@@ -148,9 +149,10 @@ def note_payload(call, n, offset=0, change=None):
 
 
 def _item(call, n):
+    m = n.settings_for(call.user) or n  # a collaborator's own labels, pin, colour, reminder
     if svc.is_locked(n):
-        return {"id": n.id, "locked": True, "title": "", "snippet": "", "labels": list(n.tags or []),
-                "updated_at": iso(n.updated_at), "pinned": bool(n.pinned), "shared": _shared(call, n),
+        return {"id": n.id, "locked": True, "title": "", "snippet": "", "labels": list(m.tags or []),
+                "updated_at": iso(n.updated_at), "pinned": bool(m.pinned), "shared": _shared(call, n),
                 "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai"}
     text = plain_snippet(n.content or "")
     item = _base(call, n)
@@ -199,11 +201,12 @@ def list_payload(call, notes, heading, total=None, more=None):
 # items is sent once. Days are grouped in the card, in the person's own time zone.
 
 def _note_ref(call, n):
+    m = n.settings_for(call.user) or n  # a collaborator's own labels, pin, colour, reminder
     if svc.is_locked(n):  # a locked note's reminder still shows, but never its title
         return {"title": "", "locked": True, "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai", "color": None,
-                "labels": list(n.tags or []), "shared": _shared(call, n), "can_edit": False}
+                "labels": list(m.tags or []), "shared": _shared(call, n), "can_edit": False}
     return {"title": (n.title or "").strip(), "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai",
-            "color": n.color or None, "labels": list(n.tags or []), "shared": _shared(call, n),
+            "color": m.color or None, "labels": list(m.tags or []), "shared": _shared(call, n),
             "can_edit": can_edit(call, n)}
 
 
@@ -243,7 +246,7 @@ def agenda_payload(call, start, end, reminders, edited, tasks, focus=None, chang
     labels = sorted({lab for r in refs.values() for lab in r["labels"]})
     return {
         "card": "agenda", "start": iso(start), "end": iso(end),
-        "reminders": [{"note_id": n.id, "at": iso(n.reminder_at)} for n in reminders],
+        "reminders": [{"note_id": n.id, "at": iso((n.settings_for(call.user) or n).reminder_at)} for n in reminders],
         "edits": [{"note_id": n.id, "at": iso(n.updated_at), "created_at": iso(n.created_at)} for n in edited],
         "tasks": [task_item(n, t) for n, t in tasks],
         "notes": refs, "focus": focus, "change": change,

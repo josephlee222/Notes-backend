@@ -141,6 +141,18 @@ class Note(db.Model):
         c = self.collaborators.filter_by(user_id=user.id).first()
         return c.permission if c else None
 
+    def settings_for(self, user):
+        """Where `user`'s pin, archive, colour, labels and reminder for this note live: the note itself for
+        its owner, their NoteCollaborator row for a collaborator, None for anyone else."""
+        if user is None:
+            return None
+        if self.user_id == user.id:
+            return self
+        pre = getattr(self, "_pre", None)
+        if pre is not None and pre.get("viewer_id") == user.id and "mine" in pre:
+            return pre["mine"]
+        return self.collaborators.filter_by(user_id=user.id).first()
+
     versions = db.relationship(
         "NoteVersion", backref="note", cascade="all, delete-orphan", lazy="dynamic",
         order_by="NoteVersion.created_at.desc()",
@@ -170,6 +182,7 @@ class Note(db.Model):
         if viewer is None and has_request_context():
             viewer = g.get("user")
         owner = self.user
+        mine = (self.settings_for(viewer) if viewer else None) or self
         return {
             "id": self.id,
             "owner_id": self.user_id,
@@ -179,8 +192,8 @@ class Note(db.Model):
                                    else self.collaborators.count()),
             "comment_count": (self._pre.get("comments", 0) if getattr(self, "_pre", None) is not None
                               else self.comments.filter(NoteComment.deleted_at.is_(None)).count()),
-            "archived": self.archived,
-            "color": self.color,
+            "archived": mine.archived,
+            "color": mine.color,
             "is_template": self.is_template,
             "locked": self.locked,
             "encrypted": self.encrypted,
@@ -189,11 +202,11 @@ class Note(db.Model):
             "created_by_app": self.created_by_app,
             "title": self.title,
             "content": self.content,
-            "pinned": self.pinned,
-            "tags": self.tags,
+            "pinned": mine.pinned,
+            "tags": mine.tags,
             "folder": self.folder,
-            "reminder_at": iso(self.reminder_at),
-            "reminder_sent": self.reminder_sent_at is not None,
+            "reminder_at": iso(mine.reminder_at),
+            "reminder_sent": mine.reminder_sent_at is not None,
             "share_id": self.share_id,
             "purged": self.purged,
             "created_at": iso(self.created_at),
@@ -264,15 +277,36 @@ class PushSubscription(db.Model):
 
 class NoteCollaborator(db.Model):
     __tablename__ = "note_collaborators"
-    __table_args__ = (db.UniqueConstraint("note_id", "user_id", name="uq_note_collaborator"),)
+    __table_args__ = (db.UniqueConstraint("note_id", "user_id", name="uq_note_collaborator"),
+                      db.Index("ix_note_collaborators_user_settings", "user_id", "settings_at"))
 
     id = db.Column(db.Integer, primary_key=True)
     note_id = db.Column(db.String(36), db.ForeignKey("notes.id"), nullable=False, index=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
     permission = db.Column(db.String(8), nullable=False, default="edit")
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # This collaborator's own way of organising the note (PERSONAL_FIELDS). The owner's live on the note.
+    pinned = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    archived = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    color = db.Column(db.String(32), nullable=True)
+    tags_json = db.Column("tags", db.Text, nullable=False, default="[]", server_default="[]")
+    reminder_at = db.Column(db.DateTime, nullable=True, index=True)
+    reminder_sent_at = db.Column(db.DateTime, nullable=True)
+    # When these last changed, so the collaborator's ?since sync picks the note up again.
+    settings_at = db.Column(db.DateTime, nullable=True)
 
     user = db.relationship("User", backref=db.backref("collaborations", cascade="all, delete-orphan", lazy="dynamic"))
+
+    @property
+    def tags(self):
+        try:
+            return json.loads(self.tags_json or "[]")
+        except ValueError:
+            return []
+
+    @tags.setter
+    def tags(self, value):
+        self.tags_json = json.dumps(value or [])
 
     def to_dict(self):
         return {
@@ -456,7 +490,7 @@ def prefetch_notes(notes, viewer):
     if not notes:
         return notes
     ids = [n.id for n in notes]
-    counts, perms, comments = {}, {}, {}
+    counts, mine, comments = {}, {}, {}
     for chunk in (ids[i:i + 500] for i in range(0, len(ids), 500)):
         counts.update(dict(db.session.query(NoteCollaborator.note_id, db.func.count())
                            .filter(NoteCollaborator.note_id.in_(chunk)).group_by(NoteCollaborator.note_id).all()))
@@ -464,14 +498,15 @@ def prefetch_notes(notes, viewer):
                              .filter(NoteComment.note_id.in_(chunk), NoteComment.deleted_at.is_(None))
                              .group_by(NoteComment.note_id).all()))
         if viewer is not None:
-            perms.update(dict(db.session.query(NoteCollaborator.note_id, NoteCollaborator.permission)
-                              .filter(NoteCollaborator.note_id.in_(chunk), NoteCollaborator.user_id == viewer.id).all()))
+            mine.update({c.note_id: c for c in NoteCollaborator.query.filter(
+                NoteCollaborator.note_id.in_(chunk), NoteCollaborator.user_id == viewer.id)})
     owner_ids = {n.user_id for n in notes}
     if owner_ids:
         User.query.filter(User.id.in_(owner_ids)).all()  # warm the identity map for n.user
     for n in notes:
-        n._pre = {"count": counts.get(n.id, 0), "perm": perms.get(n.id), "comments": comments.get(n.id, 0),
-                  "viewer_id": viewer.id if viewer is not None else None}
+        c = mine.get(n.id)
+        n._pre = {"count": counts.get(n.id, 0), "perm": c.permission if c else None, "comments": comments.get(n.id, 0),
+                  "viewer_id": viewer.id if viewer is not None else None, "mine": c}
     return notes
 
 

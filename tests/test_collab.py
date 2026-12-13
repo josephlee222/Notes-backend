@@ -100,37 +100,98 @@ def test_admin_stats(client, admin_h, user_h):
     assert client.get("/api/admin/stats", headers=user_h).status_code == 403
 
 
-def test_collaborator_cannot_organise_owners_note(app, client, user_h):
+def test_collaborators_organise_shared_notes_their_own_way(app, client, user_h):
     bob_h, _ = _reg(client, "bob")
     n = _note(client, user_h, title="Plan", content="v1", tags=["Work"], color="amber")
-    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
-    # A sync client sends every field: the text is saved, the owner's settings are left alone.
-    r = client.put(f"/api/notes/{n['id']}", headers=bob_h, json={
-        "content": "v2", "pinned": True, "archived": True, "color": "blue", "tags": ["Mine"], "is_template": True,
+    nid = n["id"]
+    client.post(f"/api/notes/{nid}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    before = client.get(f"/api/notes/{nid}", headers=user_h).get_json()
+    owner_sync = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+    bob_sync = client.get("/api/notes", headers=bob_h).get_json()["server_time"]
+    # A sync client sends every field: bob's pin, archive, colour, labels and reminder become his own;
+    # template, lock and encryption stay the owner's and are ignored.
+    r = client.put(f"/api/notes/{nid}", headers=bob_h, json={
+        "content": "v1", "pinned": True, "archived": True, "color": "blue", "tags": ["Mine"], "is_template": True,
         "locked": True, "reminder_at": "2030-01-01T00:00:00Z", "encrypted": "x"})
     assert r.status_code == 200
-    got = client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()
-    assert got["content"] == "v2"
-    assert (got["pinned"], got["archived"], got["color"], got["tags"], got["is_template"], got["locked"],
-            got["reminder_at"], got["encrypted"]) == (False, False, "amber", ["Work"], False, False, None, None)
-    # Bulk organise actions are the owner's too.
-    r = client.post("/api/notes/bulk", headers=bob_h, json={"ids": [n["id"]], "action": "pin"}).get_json()
-    assert r["notes"] == [] and r["errors"][0]["status"] == 403
-    assert client.post("/api/notes/bulk", headers=user_h, json={"ids": [n["id"]], "action": "pin"}).get_json()["notes"]
-    # Direct edits (as AI apps make) are refused with a reason, unless nothing owner-only changes.
+    mine = r.get_json()
+    assert (mine["pinned"], mine["archived"], mine["color"], mine["tags"], mine["reminder_at"],
+            mine["is_template"], mine["locked"], mine["encrypted"]) == (
+        True, True, "blue", ["Mine"], "2030-01-01T00:00:00Z", False, False, None)
+    got = client.get(f"/api/notes/{nid}", headers=user_h).get_json()
+    assert (got["pinned"], got["archived"], got["color"], got["tags"], got["reminder_at"]) == (
+        False, False, "amber", ["Work"], None)
+    # Only bob's settings changed, so the note didn't change for the owner: same time, not in their delta sync.
+    assert got["updated_at"] == before["updated_at"]
+    assert client.get(f"/api/notes?since={owner_sync}", headers=user_h).get_json()["notes"] == []
+    delta = client.get(f"/api/notes?since={bob_sync}", headers=bob_h).get_json()["notes"]
+    assert [d["id"] for d in delta] == [nid] and delta[0]["tags"] == ["Mine"]
+    # Bob's list and lists filtered by his labels / archive state use his values.
+    assert client.get("/api/notes?tag=Mine", headers=bob_h).get_json()["notes"][0]["id"] == nid
+    assert client.get("/api/notes?tag=Mine", headers=user_h).get_json()["notes"] == []
+    assert client.get("/api/notes?archived=false", headers=bob_h).get_json()["notes"] == []
+    assert [x["id"] for x in client.get("/api/notes?archived=false", headers=user_h).get_json()["notes"]] == [nid]
+    assert {"name": "Mine", "count": 1} in client.get("/api/tags", headers=bob_h).get_json()["tags"]
+    # Text edits still reach the owner.
+    client.put(f"/api/notes/{nid}", headers=bob_h, json={"content": "v2", "tags": ["Mine"]})
+    assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["content"] == "v2"
+    # Bulk organise actions change only the caller's settings.
+    r = client.post("/api/notes/bulk", headers=bob_h, json={"ids": [nid], "action": "unpin"}).get_json()
+    assert r["errors"] == [] and r["notes"][0]["pinned"] is False
+    client.post("/api/notes/bulk", headers=user_h, json={"ids": [nid], "action": "pin"})
+    assert client.get(f"/api/notes/{nid}", headers=bob_h).get_json()["pinned"] is False
+    assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["pinned"] is True
+    r = client.post("/api/notes/bulk", headers=bob_h, json={"ids": [nid], "action": "delete"}).get_json()
+    assert r["errors"][0]["status"] == 403
+    # Renaming a label renames bob's own label on the shared note.
+    assert client.post("/api/tags/rename", headers=bob_h, json={"from": "Mine", "to": "Ours"}).get_json()["updated"] == 1
+    assert client.get(f"/api/notes/{nid}", headers=bob_h).get_json()["tags"] == ["Ours"]
+    # Direct edits (as AI apps make): personal fields are allowed, owner-only ones refused with a reason.
+    from app.extensions import db
     from app.models import Note, User
     from app.services import notes as svc
     from app.utils import APIError
     with app.app_context():
         bob = User.query.filter_by(username="bob").first()
-        from app.extensions import db
-        note = db.session.get(Note, n["id"])
+        note = db.session.get(Note, nid)
+        svc.edit(bob, note, {"archived": False, "color": None})
         try:
-            svc.edit(bob, note, {"archived": True})
+            svc.edit(bob, note, {"is_template": True})
             raise AssertionError("should refuse")
         except APIError as e:
-            assert e.status == 403 and "archived" in e.message
-        svc.edit(bob, note, {"content": "v3", "tags": ["work"], "pinned": True})  # same values: allowed
+            assert e.status == 403 and "is template" in e.message
+    got = client.get(f"/api/notes/{nid}", headers=bob_h).get_json()
+    assert (got["archived"], got["color"]) == (False, None)
+    assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["color"] == "amber"
+
+
+def test_view_only_collaborator_settings_and_reminders(app, client, user_h):
+    from datetime import timedelta
+
+    from app.models import utcnow
+    from app.push import send_due_reminders
+    carol_h, _ = _reg(client, "carol")
+    n = _note(client, user_h, title="Read me", content="x")
+    nid = n["id"]
+    client.post(f"/api/notes/{nid}/collaborators", headers=user_h, json={"username": "carol", "permission": "view"})
+    assert client.put(f"/api/notes/{nid}", headers=carol_h, json={"content": "y"}).status_code == 403
+    soon = (utcnow() - timedelta(minutes=1)).isoformat() + "Z"
+    r = client.patch(f"/api/notes/{nid}/mine", headers=carol_h,
+                     json={"pinned": True, "tags": ["Reading"], "reminder_at": soon, "content": "ignored"})
+    assert r.status_code == 200
+    got = r.get_json()
+    assert got["pinned"] is True and got["tags"] == ["Reading"] and got["content"] == "x"
+    cal = client.get("/api/calendar", headers=carol_h).get_json()
+    assert [x["id"] for x in cal["reminders"]] == [nid]
+    assert client.get("/api/calendar", headers=user_h).get_json()["reminders"] == []
+    with app.app_context():
+        assert send_due_reminders() == 1
+        assert send_due_reminders() == 0
+    assert client.get(f"/api/notes/{nid}", headers=carol_h).get_json()["reminder_sent"] is True
+    assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["reminder_sent"] is False
+    # The owner's /mine changes the note itself.
+    assert client.patch(f"/api/notes/{nid}/mine", headers=user_h, json={"color": "teal"}).get_json()["color"] == "teal"
+    assert client.get(f"/api/notes/{nid}", headers=carol_h).get_json()["color"] is None
 
 
 TEST_PASSWORD = "secret1"  # the throwaway account the user_h fixture registers

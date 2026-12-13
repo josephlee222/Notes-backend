@@ -54,20 +54,26 @@ def _where(call, n):
     return f"shared by {owner} ({'you can edit' if perm == 'edit' else 'view only'})"
 
 
+def mine(call, n):
+    """The caller's own pin, archive, colour, labels and reminder for n (a collaborator has their own)."""
+    return n.settings_for(call.user) or n
+
+
 def _flags(call, n):
     bits = []
-    if n.tags:
-        bits.append("labels: " + ", ".join(n.tags))
-    if n.pinned:
+    m = mine(call, n)
+    if m.tags:
+        bits.append("labels: " + ", ".join(m.tags))
+    if m.pinned:
         bits.append("pinned")
-    if n.archived:
+    if m.archived:
         bits.append("archived")
     if n.is_template:
         bits.append("template")
-    if n.color:
-        bits.append(f"colour: {n.color}")
-    if n.reminder_at:
-        bits.append(f"reminder: {iso(n.reminder_at)}")
+    if m.color:
+        bits.append(f"colour: {m.color}")
+    if m.reminder_at:
+        bits.append(f"reminder: {iso(m.reminder_at)}")
     w = _where(call, n)
     if w:
         bits.append(w)
@@ -85,7 +91,8 @@ def _snippet(n, size=200):
 
 def note_line(call, n):
     if svc.is_locked(n):
-        bits = [f"id `{n.id}`", f"updated {iso(n.updated_at)}"] + (["labels: " + ", ".join(n.tags)] if n.tags else [])
+        tags = mine(call, n).tags
+        bits = [f"id `{n.id}`", f"updated {iso(n.updated_at)}"] + (["labels: " + ", ".join(tags)] if tags else [])
         return "- 🔒 Locked note · " + " · ".join(bits)
     head = f"- **{_title(n)}** · id `{n.id}` · updated {iso(n.updated_at)}"
     extra = _flags(call, n)
@@ -1044,7 +1051,7 @@ def register(mcp, run, flask_app, cards=None):
             lines = [f"Agenda {iso(s)} to {iso(e)}"]
             if reminders:
                 lines.append("\nReminders:\n" + "\n".join(
-                    note_line(call, n) + (" · OVERDUE" if n.reminder_at < now else "") for n in reminders))
+                    note_line(call, n) + (" · OVERDUE" if mine(call, n).reminder_at < now else "") for n in reminders))
             else:
                 lines.append("\nNo reminders.")
             if tasks:
@@ -1318,7 +1325,7 @@ def register(mcp, run, flask_app, cards=None):
             plans = []
             for n in notes:
                 if n.user_id != call.user.id:
-                    continue  # labels, archive and pins are the owner's: shared notes are left as they are
+                    continue  # this tool changes only notes the user owns
                 data = {}
                 if add_labels or remove_labels:
                     tags = [t for t in n.tags if t.lower() not in drop]
