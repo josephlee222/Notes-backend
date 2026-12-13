@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { openLink, requestDisplayMode } from '../bridge';
 import { ago, overdue, when } from '../format';
-import { hostContext, onHostContext } from '../host';
+import { applyHostContext, hostContext, onHostContext } from '../host';
 import { Button, Chip, Icon, IconButton, LabelChip, useSnackbar } from '../kit';
 import { NoteBody, changedSections } from './NoteBody';
 
@@ -76,7 +76,11 @@ export function NoteCard({ data }) {
 
   const toggleFull = async () => {
     try {
-      setMode(await requestDisplayMode(full ? 'inline' : 'fullscreen'));
+      // Some hosts answer without a host-context-changed notice, so apply the new mode here too (it sets the
+      // full-screen layout and safe-area spacing in app.css).
+      const next = await requestDisplayMode(full ? 'inline' : 'fullscreen');
+      applyHostContext({ displayMode: next });
+      setMode(next);
     } catch { /* the host said no: stay as we are */ }
   };
 

@@ -302,8 +302,31 @@ html[data-mode='fullscreen'] .md img { max-height: 70vh; }
 .snack-act { border: 0; background: transparent; color: #ffca28; font-weight: 600; padding: 8px 12px; border-radius: 16px; cursor: pointer; }
 
 /* ---- full screen -------------------------------------------------------------------------------- */
-html[data-mode='fullscreen'] .card { min-height: 100vh; border-radius: 0; padding: 20px max(16px, calc((100vw - 760px) / 2)) 8px; }
-html[data-mode='fullscreen'] .note-foot { position: sticky; bottom: 0; background: inherit; z-index: 2; }
+/* Keep clear of what the host draws over the card: its safe areas when it gives them, the device's otherwise, and on
+   an edge-to-edge phone frame (see host.js) at least the status bar plus close button and title pill on top, and
+   the composer and gesture bar below. The content still scrolls under that chrome; it just starts and ends clear. */
+:root {
+  --fs-top: max(var(--safe-top, 0px), env(safe-area-inset-top, 0px));
+  --fs-bottom: max(var(--safe-bottom, 0px), env(safe-area-inset-bottom, 0px));
+}
+html[data-edge='1'] {
+  --fs-top: max(var(--safe-top, 0px), env(safe-area-inset-top, 0px), 112px);
+  --fs-bottom: max(var(--safe-bottom, 0px), env(safe-area-inset-bottom, 0px), 92px);
+}
+html[data-mode='fullscreen'] { scroll-padding: var(--fs-top) 0 var(--fs-bottom); }
+html[data-mode='fullscreen'] #root { padding-bottom: 0; }
+html[data-mode='fullscreen'] .card {
+  min-height: 100vh; border-radius: 0;
+  overflow: visible; overflow: clip; /* a scroll container (hidden) would stop the footer sticking to the screen */
+  padding: calc(20px + var(--fs-top)) max(16px, calc((100vw - 760px) / 2)) calc(8px + var(--fs-bottom));
+}
+html[data-mode='fullscreen'] .note-card { padding-bottom: 0; }
+html[data-mode='fullscreen'] .note-foot {
+  position: sticky; bottom: 0; z-index: 2; background: inherit;
+  padding-bottom: calc(8px + var(--fs-bottom));
+}
+html[data-mode='fullscreen'] .snackbar { position: fixed; bottom: calc(12px + var(--fs-bottom)); }
+html[data-mode='fullscreen'] .note-card .snackbar { bottom: calc(68px + var(--fs-bottom)); }
 
 /* ---- small screens ------------------------------------------------------------------------------ */
 /* ---- tasks ------------------------------------------------------------------------------------ */
