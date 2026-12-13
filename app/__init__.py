@@ -1,5 +1,7 @@
 import os
+import sqlite3
 import time
+from datetime import date, datetime
 
 from flask import Flask, g, jsonify, request
 from flask_jwt_extended.exceptions import JWTExtendedException
@@ -11,6 +13,11 @@ from .config import Config
 from .extensions import cors, db, jwt, migrate
 from .models import iso, utcnow
 from .utils import APIError
+
+# Python 3.12 deprecated sqlite3's built-in date/datetime adapters. Register the same text format explicitly
+# ("YYYY-MM-DD HH:MM:SS[.ffffff]"), which raw SQL in migrations relies on; ORM columns format their own values.
+sqlite3.register_adapter(datetime, lambda d: d.isoformat(" "))
+sqlite3.register_adapter(date, lambda d: d.isoformat())
 
 MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "migrations")
 

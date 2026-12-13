@@ -130,7 +130,7 @@ def test_marketplace_tools(app, client, user_h, mcp_client):
     text, err = call(mcp_client, token, "install_template", template_id=tid)
     assert not err
     with app.app_context():
-        assert TemplateListing.query.get(tid).installs == 1
+        assert db.session.get(TemplateListing, tid).installs == 1
         assert Note.query.filter_by(title="Standup", is_template=True).count() == 1
 
 
