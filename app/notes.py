@@ -57,6 +57,19 @@ def _get_owned(user, note_id):
     return _get_note(user, note_id, "owner")
 
 
+_Mine = db.aliased(NoteCollaborator, name="mine")
+
+
+def with_personal(q, user):
+    """Outer-join the user's own NoteCollaborator row, so mine_col() can read their personal settings."""
+    return q.outerjoin(_Mine, db.and_(_Mine.note_id == Note.id, _Mine.user_id == user.id))
+
+
+def mine_col(user, name):
+    """SQL for the user's own value of a PERSONAL_FIELDS column (needs with_personal on the query)."""
+    return db.case((Note.user_id == user.id, getattr(Note, name)), else_=getattr(_Mine, name))
+
+
 def _accessible_query(user):
     shared_ids = db.session.query(NoteCollaborator.note_id).filter(NoteCollaborator.user_id == user.id)
     return Note.query.filter(db.or_(Note.user_id == user.id, Note.id.in_(shared_ids)))
@@ -160,10 +173,38 @@ def _merge_base(note, data, new_title, new_content, is_new):
     return new_title, new_content
 
 
-# How a note is organised (pinned, archived, labelled, coloured, reminded, a template, locked or encrypted)
-# is its owner's choice. Changes to these from collaborators are ignored: sync clients send every field,
-# so a collaborator's copy must not overwrite the owner's. Direct edits (MCP, set_owner_fields) are refused.
-OWNER_FIELDS = ("pinned", "archived", "color", "tags", "folder", "reminder_at", "is_template", "locked", "encrypted")
+# How a note is organised is split in two. PERSONAL_FIELDS (pin, archive, colour, labels, reminder) belong to
+# each person: the owner's are on the note, a collaborator's on their NoteCollaborator row, so organising a
+# shared note never changes it for anyone else. OWNER_FIELDS (template, lock, encryption, old folders) are the
+# owner's alone: sync clients send every field, so collaborators' values are ignored there, and direct edits
+# (MCP, services.notes.edit) are refused.
+PERSONAL_FIELDS = ("pinned", "archived", "color", "tags", "reminder_at")
+OWNER_FIELDS = ("folder", "is_template", "locked", "encrypted")
+
+
+def apply_personal(target, data, now):
+    """Write the PERSONAL_FIELDS present in data to target (a Note or a NoteCollaborator). True if any changed."""
+    before = (target.pinned, target.archived, target.color, target.tags_json, target.reminder_at)
+    if "pinned" in data:
+        target.pinned = bool(data.get("pinned"))
+    if "archived" in data:
+        target.archived = bool(data.get("archived"))
+    if "color" in data:
+        c = data.get("color")
+        if c is not None and not isinstance(c, str):
+            raise APIError("color must be a string or null")
+        target.color = (c or "").strip()[:COLORS_MAX] or None
+    if "tags" in data:
+        target.tags = clean_tags(data.get("tags"))
+    if "reminder_at" in data:
+        new_rem = parse_dt(data.get("reminder_at"), "reminder_at")
+        if new_rem != target.reminder_at:
+            target.reminder_at = new_rem
+            target.reminder_sent_at = None
+    changed = before != (target.pinned, target.archived, target.color, target.tags_json, target.reminder_at)
+    if changed and isinstance(target, NoteCollaborator):
+        target.settings_at = now
+    return changed
 
 
 def owner_fields_changed(note, data):
@@ -174,12 +215,8 @@ def owner_fields_changed(note, data):
             continue
         cur = getattr(note, k, None)
         new = data[k]
-        if k in ("pinned", "archived", "is_template", "locked"):
+        if k in ("is_template", "locked"):
             same = bool(new) == bool(cur)
-        elif k == "tags":
-            same = sorted(t.lower() for t in clean_tags(new)) == sorted(t.lower() for t in (cur or []))
-        elif k == "reminder_at":
-            same = parse_dt(new, "reminder_at") == cur
         else:
             same = (new or None) == (cur or None)
         if not same:
@@ -187,21 +224,23 @@ def owner_fields_changed(note, data):
     return out
 
 
-def _apply(note, data, now, is_new=False, owner=True):
+def _apply(note, data, now, is_new=False, owner=True, mine=None):
+    """Apply a client's note fields. owner: the writer owns the note. mine: a collaborator writer's
+    NoteCollaborator row, which receives their PERSONAL_FIELDS (dropped when it's None)."""
     if note.purged:
         return
     if not owner:
-        data = {k: v for k, v in data.items() if k not in OWNER_FIELDS}
+        if mine is not None:
+            apply_personal(mine, data, now)
+        data = {k: v for k, v in data.items() if k not in OWNER_FIELDS and k not in PERSONAL_FIELDS}
     if not owner and "deleted" in data and bool(data.get("deleted")) != (note.deleted_at is not None):
         raise APIError("Only the owner can delete or restore this note", 403)
-    for flag in ("archived", "is_template", "locked"):
+    if not owner and not (("title" in data and str(data.get("title") or "")[:255] != note.title)
+                          or ("content" in data and str(data.get("content") or "") != note.content)):
+        return  # nothing of the shared note itself changed: leave its times alone for everyone else
+    for flag in ("is_template", "locked"):
         if flag in data:
             setattr(note, flag, bool(data.get(flag)))
-    if "color" in data:
-        c = data.get("color")
-        if c is not None and not isinstance(c, str):
-            raise APIError("color must be a string or null")
-        note.color = (c or "").strip()[:COLORS_MAX] or None
     if "encrypted" in data:
         enc = data.get("encrypted")
         if enc is not None and not isinstance(enc, str):
@@ -229,10 +268,8 @@ def _apply(note, data, now, is_new=False, owner=True):
     note.content = new_content
     if content_changed or is_new or "encrypted" in data:
         refresh_ocr_text(note)
-    if "pinned" in data:
-        note.pinned = bool(data.get("pinned"))
-    if "tags" in data:
-        note.tags = clean_tags(data.get("tags"))
+    if owner:
+        apply_personal(note, data, now)
     if "folder" in data or note.folder:
         # Folders are now labels. Old clients may still send one: keep it as a tag.
         incoming = clean_folder(data.get("folder")) if "folder" in data else None
@@ -241,11 +278,6 @@ def _apply(note, data, now, is_new=False, owner=True):
             tags = fold_folder(tags, f)
         note.tags = tags
         note.folder = None
-    if "reminder_at" in data:
-        new_rem = parse_dt(data.get("reminder_at"), "reminder_at")
-        if new_rem != note.reminder_at:
-            note.reminder_at = new_rem
-            note.reminder_sent_at = None
     if "deleted" in data:
         if data.get("deleted"):
             note.deleted_at = note.deleted_at or parse_dt(data.get("deleted_at"), "deleted_at") or now
@@ -266,7 +298,9 @@ def list_notes(user):
     q = _accessible_query(user)
     revoked = []
     if since:
-        q = q.filter(Note.synced_at > since)
+        mine_changed = db.session.query(NoteCollaborator.note_id).filter(
+            NoteCollaborator.user_id == user.id, NoteCollaborator.settings_at > since)
+        q = q.filter(db.or_(Note.synced_at > since, Note.id.in_(mine_changed)))
         revoked = [r.note_id for r in AccessRevocation.query.filter(
             AccessRevocation.user_id == user.id, AccessRevocation.created_at > since).all()]
     else:
@@ -277,7 +311,7 @@ def list_notes(user):
 
     flags = {f: request.args[f].lower() in ("1", "true") for f in ("archived", "is_template") if f in request.args}
     q = filter_notes(q, label=request.args.get("tag") or None, folder=request.args.get("folder") or None,
-                     text=request.args.get("q") or None, **flags)
+                     text=request.args.get("q") or None, viewer=user, **flags)
     out = note_dicts(q.order_by(Note.pinned.desc(), Note.updated_at.desc()), user)
     seen = {n["id"] for n in out}
     for nid in dict.fromkeys(revoked):
@@ -335,6 +369,24 @@ def patch_note(user, note_id):
     return _upsert(user, note, request.get_json(silent=True) or {})
 
 
+@bp.patch("/notes/<note_id>/mine")
+@login_required
+def patch_mine(user, note_id):
+    """Change only your own pin, archive, colour, labels or reminder for a note. Works with view access too,
+    and never changes the note for anyone else."""
+    note = _get_note(user, note_id, "view")
+    if note.purged:
+        raise APIError("Note was permanently deleted", 410)
+    data = {k: v for k, v in (request.get_json(silent=True) or {}).items() if k in PERSONAL_FIELDS}
+    now = utcnow()
+    target = note.settings_for(user)
+    if apply_personal(target, data, now) and target is note:
+        note.updated_at = now
+        _touch(note, now)
+    db.session.commit()
+    return jsonify(note.to_dict())
+
+
 def _upsert(user, note, data, note_id=None):
     now = utcnow()
     if note is None:
@@ -357,8 +409,14 @@ def _upsert(user, note, data, note_id=None):
                    owner=note.user_id == user.id)
             note.updated_at = max(note.updated_at, now)
             db.session.commit()
+        if not note.purged and note.user_id != user.id:
+            # A collaborator's own settings are theirs alone, so the note's age doesn't decide them.
+            mine = note.settings_for(user)
+            if mine is not None and apply_personal(mine, data, now):
+                db.session.commit()
         return jsonify(note.to_dict()), 200
-    _apply(note, data, now, owner=note.user_id == user.id)
+    owner = note.user_id == user.id
+    _apply(note, data, now, owner=owner, mine=None if owner else note.settings_for(user))
     db.session.commit()
     return jsonify(note.to_dict()), 200
 
@@ -540,10 +598,22 @@ def list_tags(user):
     for n in _live_notes(user):
         for t in n.tags:
             tags[t] = tags.get(t, 0) + 1
+    for c in _my_collaborations(user):
+        for t in c.tags:
+            tags[t] = tags.get(t, 0) + 1
     return jsonify({
         "tags": [{"name": k, "count": v} for k, v in sorted(tags.items(), key=lambda x: x[0].lower())],
         "folders": [{"name": k, "count": v} for k, v in sorted(folders.items(), key=lambda x: x[0].lower())],
     })
+
+
+def _my_collaborations(user, live=True):
+    """The user's NoteCollaborator rows (their own settings for notes shared with them)."""
+    q = NoteCollaborator.query.join(Note, Note.id == NoteCollaborator.note_id).filter(
+        NoteCollaborator.user_id == user.id, Note.purged.is_(False))
+    if live:
+        q = q.filter(Note.deleted_at.is_(None))
+    return q.all()
 
 
 def _all_user_notes(user):
@@ -575,6 +645,12 @@ def delete_tag(user, name):
             n.tags = tags
             n.updated_at = now
             _touch(n, now)
+            n_changed += 1
+    for c in _my_collaborations(user, live=False):
+        tags = [t for t in c.tags if t.lower() != lo and not (recursive and t.lower().startswith(lo + "/"))]
+        if tags != c.tags:
+            c.tags = tags
+            c.settings_at = now
             n_changed += 1
     db.session.commit()
     return jsonify({"updated": n_changed})
@@ -652,9 +728,10 @@ def leave_presence(user, note_id):
 
 # ---- bulk actions ----------------------------------------------------------
 
+# Access each action needs. The "view" ones change only the caller's own settings (PERSONAL_FIELDS).
 BULK_ACTIONS = {
-    "archive": "owner", "unarchive": "owner", "pin": "owner", "unpin": "owner", "color": "owner",
-    "add_tags": "owner", "remove_tags": "owner", "set_folder": "owner",
+    "archive": "view", "unarchive": "view", "pin": "view", "unpin": "view", "color": "view",
+    "add_tags": "view", "remove_tags": "view", "set_folder": "owner",
     "delete": "owner", "restore": "owner", "purge": "owner",
 }
 
@@ -683,17 +760,23 @@ def bulk(user):
             note = _get_note(user, raw, BULK_ACTIONS[action])
             if note.purged:
                 raise APIError("Note was permanently deleted", 410)
-            if action in ("archive", "unarchive"):
-                note.archived = action == "archive"
-            elif action in ("pin", "unpin"):
-                note.pinned = action == "pin"
-            elif action == "color":
-                note.color = (value or "").strip()[:COLORS_MAX] or None
-            elif action == "add_tags":
-                note.tags = clean_tags(note.tags + value)
-            elif action == "remove_tags":
-                drop = {v.lower() for v in value}
-                note.tags = [t for t in note.tags if t.lower() not in drop]
+            if BULK_ACTIONS[action] == "view":
+                target = note.settings_for(user)
+                if action in ("archive", "unarchive"):
+                    change = {"archived": action == "archive"}
+                elif action in ("pin", "unpin"):
+                    change = {"pinned": action == "pin"}
+                elif action == "color":
+                    change = {"color": value}
+                elif action == "add_tags":
+                    change = {"tags": target.tags + value}
+                else:
+                    drop = {v.lower() for v in value}
+                    change = {"tags": [t for t in target.tags if t.lower() not in drop]}
+                apply_personal(target, change, now)
+                if target is not note:
+                    updated.append(note)
+                    continue
             elif action == "set_folder":
                 note.tags = fold_folder(note.tags, value)
                 note.folder = None
@@ -753,7 +836,8 @@ def resolve(user):
 def calendar_queries(user, start, end):
     """(query for notes with reminders in the range, query for notes created or edited in it)."""
     base = _accessible_query(user).filter(Note.deleted_at.is_(None))
-    reminders = base.filter(Note.reminder_at >= start, Note.reminder_at <= end).order_by(Note.reminder_at)
+    when = mine_col(user, "reminder_at")
+    reminders = with_personal(base, user).filter(when >= start, when <= end).order_by(when)
     notes = base.filter(db.or_(Note.created_at.between(start, end), Note.updated_at.between(start, end))) \
         .order_by(Note.updated_at.desc()).limit(1000)
     return reminders, notes

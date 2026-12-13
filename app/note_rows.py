@@ -49,8 +49,15 @@ def note_dicts(query, viewer):
                         .group_by(NoteComment.note_id), ids)
     vid = viewer.id if viewer is not None else None
     shared = [r.id for r in rows if r.user_id != vid] if vid is not None else []
-    perms = _by_note(lambda c: db.select(NoteCollaborator.note_id, NoteCollaborator.permission)
-                     .where(NoteCollaborator.note_id.in_(c), NoteCollaborator.user_id == vid), shared) if shared else {}
+    # A collaborator sees their own pin, archive, colour, labels and reminder (see NoteCollaborator).
+    mine = {}
+    for i in range(0, len(shared), _CHUNK):
+        for c in db.session.execute(db.select(
+                NoteCollaborator.note_id, NoteCollaborator.permission, NoteCollaborator.pinned,
+                NoteCollaborator.archived, NoteCollaborator.color, NoteCollaborator.tags_json,
+                NoteCollaborator.reminder_at, NoteCollaborator.reminder_sent_at).where(
+                NoteCollaborator.note_id.in_(shared[i:i + _CHUNK]), NoteCollaborator.user_id == vid)).all():
+            mine[c.note_id] = c
     owner_ids = list({r.user_id for r in rows})
     names = dict(db.session.execute(db.select(User.id, db.func.coalesce(
         db.func.nullif(User.display_name, ""), User.username)).where(User.id.in_(owner_ids))).all())
@@ -58,9 +65,10 @@ def note_dicts(query, viewer):
     out = []
     for r in rows:
         if vid is None or r.user_id == vid:
-            perm = "owner"
+            perm, p = "owner", r
         else:
-            perm = perms.get(r.id)
+            c = mine.get(r.id)
+            perm, p = (c.permission, c) if c is not None else (None, r)
         out.append({
             "id": r.id,
             "owner_id": r.user_id,
@@ -68,8 +76,8 @@ def note_dicts(query, viewer):
             "permission": perm,
             "collaborator_count": counts.get(r.id, 0),
             "comment_count": comments.get(r.id, 0),
-            "archived": r.archived,
-            "color": r.color,
+            "archived": p.archived,
+            "color": p.color,
             "is_template": r.is_template,
             "locked": r.locked,
             "encrypted": r.encrypted,
@@ -78,11 +86,11 @@ def note_dicts(query, viewer):
             "created_by_app": r.created_by_app,
             "title": r.title,
             "content": r.content,
-            "pinned": r.pinned,
-            "tags": _loads(r.tags_json, []),
+            "pinned": p.pinned,
+            "tags": _loads(p.tags_json, []),
             "folder": r.folder,
-            "reminder_at": iso(r.reminder_at),
-            "reminder_sent": r.reminder_sent_at is not None,
+            "reminder_at": iso(p.reminder_at),
+            "reminder_sent": p.reminder_sent_at is not None,
             "share_id": r.share_id,
             "purged": r.purged,
             "created_at": iso(r.created_at),

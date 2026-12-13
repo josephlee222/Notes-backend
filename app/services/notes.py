@@ -23,14 +23,22 @@ def _like(term):
     return "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
 
 
-def filter_notes(q, label=None, folder=None, text=None, archived=None, is_template=None):
-    """Apply the list/search filters used by GET /api/notes and the MCP search tool."""
+def filter_notes(q, label=None, folder=None, text=None, archived=None, is_template=None, viewer=None):
+    """Apply the list/search filters used by GET /api/notes and the MCP search tool.
+
+    viewer: whose labels and archive state count (a collaborator has their own); default the note's owner's.
+    """
+    tags_col, archived_col = Note.tags_json, Note.archived
+    if viewer is not None and (label or folder or archived is not None):
+        from ..notes import mine_col, with_personal
+        q = with_personal(q, viewer)
+        tags_col, archived_col = mine_col(viewer, "tags_json"), mine_col(viewer, "archived")
     if label:
-        q = q.filter(Note.tags_json.like(f"%{_json_like(label)}%"))
+        q = q.filter(tags_col.like(f"%{_json_like(label)}%"))
     if folder:
-        q = q.filter(Note.tags_json.like(f"%{_json_like(folder)}%"))
+        q = q.filter(tags_col.like(f"%{_json_like(folder)}%"))
     if archived is not None:
-        q = q.filter(Note.archived.is_(bool(archived)))
+        q = q.filter(archived_col.is_(bool(archived)) if viewer is None else archived_col == bool(archived))
     if is_template is not None:
         q = q.filter(Note.is_template.is_(bool(is_template)))
     if text:
@@ -101,7 +109,7 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
     if text:
         # Locked notes never match text search; they only show up in plain listings.
         q = q.filter(Note.locked.is_(False))
-    q = filter_notes(q, label=label, text=text, archived=archived, is_template=is_template)
+    q = filter_notes(q, label=label, text=text, archived=archived, is_template=is_template, viewer=user)
     if shared_with_me is True:
         q = q.filter(Note.user_id != user.id)
     elif shared_with_me is False:
@@ -120,6 +128,11 @@ def labels(user, within_labels=None):
             continue
         for t in n.tags:
             counts[t] = counts.get(t, 0) + 1
+    if within_labels is None:
+        from ..notes import _my_collaborations
+        for c in _my_collaborations(user):
+            for t in c.tags:
+                counts[t] = counts.get(t, 0) + 1
     return sorted(counts.items(), key=lambda x: x[0].lower())
 
 
@@ -153,7 +166,8 @@ def edit(user, note, data, source=None):
     if source and (("title" in data and data["title"] != note.title)
                    or ("content" in data and data["content"] != note.content)):
         snapshot(note, now, force=True, source=source)
-    _apply(note, data, now, owner=note.user_id == user.id)
+    owner = note.user_id == user.id
+    _apply(note, data, now, owner=owner, mine=None if owner else note.settings_for(user))
     db.session.commit()
     return note
 
@@ -209,19 +223,30 @@ def rename_label(user, old, new):
     new = new[0]
     lo = old.lower()
     now, changed = utcnow(), 0
-    for n in Note.query.filter(Note.user_id == user.id, Note.purged.is_(False)).all():
-        tags = []
-        for t in n.tags:
+    from ..notes import _my_collaborations
+
+    def renamed(tags):
+        out = []
+        for t in tags:
             if t.lower() == lo:
                 t = new
             elif t.lower().startswith(lo + "/"):
                 t = (new + t[len(old):])[:64]
-            tags.append(t)
-        tags = clean_tags(tags)
+            out.append(t)
+        return clean_tags(out)
+
+    for n in Note.query.filter(Note.user_id == user.id, Note.purged.is_(False)).all():
+        tags = renamed(n.tags)
         if tags != n.tags:
             n.tags = tags
             n.updated_at = now
             n.synced_at = now
+            changed += 1
+    for c in _my_collaborations(user, live=False):  # the user's own labels on notes shared with them
+        tags = renamed(c.tags)
+        if tags != c.tags:
+            c.tags = tags
+            c.settings_at = now
             changed += 1
     from ..label_prefs import rename_in_prefs
     rename_in_prefs(user, old, new)
@@ -445,9 +470,10 @@ def save_base64_image(user, data_b64, filename):
 # ---- reminders ---------------------------------------------------------------
 
 def reminders_between(user, start, end):
-    base = accessible_query(user).filter(Note.deleted_at.is_(None))
-    return prefetch_notes(base.filter(Note.reminder_at >= start, Note.reminder_at <= end)
-                          .order_by(Note.reminder_at).all(), user)
+    from ..notes import mine_col, with_personal
+    when = mine_col(user, "reminder_at")  # a collaborator's reminders are their own
+    base = with_personal(accessible_query(user).filter(Note.deleted_at.is_(None)), user)
+    return prefetch_notes(base.filter(when >= start, when <= end).order_by(when).all(), user)
 
 
 def trash_list(user):
