@@ -151,3 +151,14 @@ def test_jpeg_thumbnail_keeps_orientation(app, client, user_h):
         for w in (320, 960):
             with Image.open(thumb_path(img["id"], w)) as t:
                 assert t.size == (w, w * 3 // 2)
+
+
+def test_jpeg_twice_thumbnail_width(app, client, user_h):
+    """A 1920 x 2560 JPEG decodes at half scale to exactly 960 px: that still gets a 960 thumbnail."""
+    from app.thumbs import thumb_path
+    img = _upload(client, user_h, size=(1920, 2560), fmt="JPEG", name="p.jpg", quality=95)
+    with app.app_context():
+        for w in (320, 960):
+            assert os.path.exists(thumb_path(img["id"], w)), w
+            with Image.open(thumb_path(img["id"], w)) as t:
+                assert t.size == (w, round(2560 * w / 1920))
