@@ -6,6 +6,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db
 from .models import Note, NoteCollaborator, PushSubscription, utcnow
+from .modules import enabled as modules_enabled, requires_module
 from .utils import APIError, login_required
 
 bp = Blueprint("push", __name__, url_prefix="/api/push")
@@ -24,6 +25,7 @@ def vapid_public_key():
 
 @bp.post("/subscribe")
 @login_required
+@requires_module("reminders")
 def subscribe(user):
     data = request.get_json(silent=True) or {}
     sub = data.get("subscription") if isinstance(data.get("subscription"), dict) else data
@@ -57,6 +59,7 @@ def unsubscribe(user):
 
 @bp.post("/test")
 @login_required
+@requires_module("reminders")
 def test_push(user):
     if not push_enabled():
         raise APIError("Push notifications are not configured on the server", 503)
@@ -105,8 +108,15 @@ def send_due_reminders(now=None):
         Note.reminder_at.isnot(None), Note.reminder_at <= now, Note.reminder_sent_at.is_(None),
         Note.deleted_at.is_(None),
     ).all()
+    wants = {}  # user id -> Reminders module on (a reminder that falls due while it is off is skipped, not saved up)
+
+    def on(user):
+        if user.id not in wants:
+            wants[user.id] = modules_enabled(user, "reminders")
+        return wants[user.id]
+
     for note in due:
-        if push_enabled():
+        if push_enabled() and on(note.user):
             send_to_user(note.user_id, reminder_payload(note))
         note.reminder_sent_at = now
         note.synced_at = now
@@ -116,7 +126,7 @@ def send_due_reminders(now=None):
         NoteCollaborator.reminder_sent_at.is_(None), Note.deleted_at.is_(None), Note.purged.is_(False),
     ).all()
     for c in mine:
-        if push_enabled():
+        if push_enabled() and on(c.user):
             send_to_user(c.user_id, reminder_payload(c.note))
         c.reminder_sent_at = now
         c.settings_at = now

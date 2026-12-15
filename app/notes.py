@@ -9,6 +9,7 @@ from .extensions import db
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
                      utcnow)
 from .note_rows import note_dicts
+from .modules import requires_module
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("notes", __name__, url_prefix="/api")
@@ -851,6 +852,7 @@ def calendar_range(user, start, end):
 
 @bp.get("/calendar")
 @login_required
+@requires_module("calendar")
 def calendar(user):
     now = utcnow()
     start = parse_dt(request.args.get("from"), "from") or (now - timedelta(days=31))

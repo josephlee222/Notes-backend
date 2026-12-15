@@ -9,7 +9,7 @@ def mods(client, h):
 
 def test_defaults_and_user_switch(client, user_h):
     m = mods(client, user_h)
-    assert set(m) == {"tasks", "graph", "templates", "marketplace"}
+    assert set(m) == {"tasks", "calendar", "reminders", "graph", "templates", "marketplace", "notebooks", "comments", "lock"}
     assert all(v["enabled"] and not v["locked"] and v["reason"] is None for v in m.values())
 
     r = client.put("/api/modules/graph", headers=user_h, json={"enabled": False})
@@ -103,3 +103,46 @@ def test_deleting_a_user_removes_choices(app, client, admin_h, user_h):
     with app.app_context():
         assert UserModule.query.count() == 0
     login(client, "admin", "adminpass")
+
+
+def test_every_mcp_tool_is_tagged(client, user_h, mcp_client):  # noqa: F811
+    from app.modules import ALL_MODULES, CORE_TOOLS
+    token = pat(client, user_h)
+    names = {t["name"] for t in rpc(mcp_client, token, "tools/list").json()["result"]["tools"]}
+    tagged = {t for m in ALL_MODULES.values() for t in m.tools}
+    assert not tagged & CORE_TOOLS
+    assert names - tagged - CORE_TOOLS == set()  # a new tool must say which module it belongs to
+
+
+def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
+    off = lambda mid: client.put(f"/api/modules/{mid}", headers=user_h, json={"enabled": False})  # noqa: E731
+    n = new_note(client, user_h, title="N", content="x", reminder_at="2026-12-15T09:00:00Z", tags=["Book"])
+    token = pat(client, user_h)
+    assert client.post("/api/notebooks", headers=user_h, json={"label": "Book"}).status_code in (200, 201)
+    assert client.get("/api/public/u/alice").status_code == 200
+    text, _ = call(mcp_client, token, "agenda", start="2026-12-14", end="2026-12-16")
+    assert "Reminders:" in text
+
+    off("comments")
+    r = client.get(f"/api/notes/{n['id']}/comments", headers=user_h)
+    assert r.status_code == 403 and r.get_json()["module"] == "comments"
+    assert call(mcp_client, token, "add_comment", note_id=n["id"], body="hi")[1]
+
+    off("notebooks")
+    assert client.get("/api/notebooks", headers=user_h).status_code == 403
+    assert client.get("/api/public/u/alice").status_code == 404  # public pages follow the owner
+    assert client.get("/api/public/og/u/alice").status_code == 404
+
+    off("reminders")
+    text, err = call(mcp_client, token, "agenda", start="2026-12-14", end="2026-12-16")
+    assert not err and "Reminders" not in text and "N" in text
+    assert call(mcp_client, token, "set_reminder", note_id=n["id"], reminder_at=None)[1]
+    assert client.post("/api/push/subscribe", headers=user_h, json={}).status_code == 403
+    from app.push import send_due_reminders
+    with app.app_context():
+        assert send_due_reminders() == 1  # marked sent (skipped, not saved up for later)
+
+    off("calendar")
+    assert call(mcp_client, token, "agenda")[1]
+    assert client.get("/api/calendar", headers=user_h).status_code == 403
+    assert client.get(f"/api/notes/{n['id']}", headers=user_h).status_code == 200  # data stays

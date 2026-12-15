@@ -42,16 +42,45 @@ class Module:
     default_policy: str = "default_on"
     # MCP tools that belong to the module: hidden from the tool list and refused while it is off.
     tools: frozenset = field(default_factory=frozenset)
+    # False: the feature is a module (its tools are tagged) but can't be switched off yet, so it is on for everyone
+    # and isn't listed to the apps. Later phases flip these.
+    switchable: bool = True
 
 
-MODULES = {m.id: m for m in (
-    Module("tasks", "Tasks", tools=frozenset({"list_tasks", "ui_set_task_due", "ui_add_task"})),
-    Module("graph", "Graph", tools=frozenset({"graph_overview", "note_links"})),
-    Module("templates", "Templates", tools=frozenset({"list_templates"})),
-    Module("marketplace", "Template marketplace", requires=("templates",),
-           tools=frozenset({"browse_marketplace", "get_marketplace_template", "install_template", "publish_template"})),
+def _m(id, name, *tools, **kw):
+    return Module(id, name, tools=frozenset(tools), **kw)
+
+
+# Every built-in module, a module before the ones that require it. Tools that belong to none are core (CORE_TOOLS).
+ALL_MODULES = {m.id: m for m in (
+    _m("tasks", "Tasks", "list_tasks", "ui_set_task_due", "ui_add_task"),
+    _m("calendar", "Calendar", "agenda", "ui_agenda"),
+    _m("reminders", "Reminders", "list_reminders", "set_reminder", "ui_set_reminder"),
+    _m("graph", "Graph", "graph_overview", "note_links"),
+    _m("templates", "Templates", "list_templates"),
+    _m("marketplace", "Template marketplace", "browse_marketplace", "get_marketplace_template", "install_template",
+       "publish_template", requires=("templates",)),
+    _m("notebooks", "Public notebooks", "list_notebooks", "publish_notebook", "update_notebook", "unpublish_notebook"),
+    _m("comments", "Comments", "list_comments", "add_comment", "resolve_comment", "delete_comment"),
+    _m("lock", "Locked notes"),
+    # Not switchable yet (phase 2, parts 2 and 3).
+    _m("attachments", "File attachments", switchable=False),
+    _m("media", "Voice notes and drawing", switchable=False),
+    _m("diagrams", "Diagrams", switchable=False),
+    _m("math", "Maths", switchable=False),
+    _m("live", "Live editing", switchable=False),
+    _m("ai", "AI apps", switchable=False),
 )}
+# The modules people and admins can switch.
+MODULES = {mid: m for mid, m in ALL_MODULES.items() if m.switchable}
 TOOL_MODULE = {tool: m.id for m in MODULES.values() for tool in m.tools}
+# Every model-visible MCP tool belongs to a module or to the core; tests/test_modules.py keeps this complete.
+CORE_TOOLS = frozenset({
+    "search_notes", "list_notes", "get_note", "get_notes", "find_note", "list_labels", "get_backlinks",
+    "list_versions", "get_version", "list_trash", "create_note", "append_to_note", "replace_in_note", "update_note",
+    "set_note_properties", "rename_label", "restore_version", "restore_from_trash", "trash_note", "share_note",
+    "unshare_note", "update_notes_matching", "upload_image", "ui_open_note", "ui_list_notes", "ui_toggle_task",
+})
 
 
 def policies():
