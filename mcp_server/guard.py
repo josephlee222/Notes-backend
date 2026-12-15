@@ -15,7 +15,7 @@ from flask import current_app
 from mcp.server.mcpserver.exceptions import ToolError
 
 from app.extensions import db
-from app import mcp_views
+from app import mcp_views, modules
 from app.mcp_auth import grant_problem, mcp_globally_enabled, touch_grant
 from app.models import McpAudit, McpGrant, User, utcnow
 from app.utils import APIError
@@ -40,10 +40,17 @@ class Call:
         # cards: this call may return an interactive card (every switch is on and the app can show it).
         # view: the card it returned, recorded in the audit log.
         self.cards, self.view = cards, None
+        self._modules = None
 
     @property
     def source(self):
         return self.grant.name if self.grant.kind == "oauth" else f"{self.grant.name} (access token)"
+
+    def module_on(self, module_id):
+        """Whether a switchable feature module (app/modules.py) is on for this user."""
+        if self._modules is None:
+            self._modules = modules.effective(self.user)
+        return self._modules.get(module_id, {"enabled": True})["enabled"]
 
     def touched(self, *ids):
         for i in ids:
@@ -172,6 +179,12 @@ def make_runner(flask_app):
                     _audit(user.id, grant, tool, kind, "denied", summary=f"missing {scope}", ip=ip, started=started)
                     raise ToolError(f"This connection isn't allowed to {SCOPE_WORDS[scope]}. The user can "
                                     f"reconnect the app and turn on \"{SCOPE_WORDS[scope].capitalize()}\".")
+                module_id = modules.TOOL_MODULE.get(tool)
+                if module_id and not modules.enabled(user, module_id):
+                    _audit(user.id, grant, tool, kind, "denied", summary=f"module {module_id} is off", ip=ip,
+                           started=started)
+                    raise ToolError(f"{modules.MODULES[module_id].name} is turned off in this user's Notes "
+                                    f"settings (Settings > Features), so this tool isn't available.")
                 # Changes for one grant run one at a time, so their limit checks can't race.
                 lock = grant_lock(grant.id) if kind != "read" else None
                 if lock is not None:

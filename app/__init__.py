@@ -74,6 +74,9 @@ def create_app(config_overrides=None):
     app.register_blueprint(live.bp)
     from . import csp
     app.register_blueprint(csp.bp)
+    from . import modules
+    app.register_blueprint(modules.bp)
+    app.register_error_handler(modules.ModuleOff, modules.module_off_response)
     register_cli(app)
     from . import compress
     compress.init_app(app)

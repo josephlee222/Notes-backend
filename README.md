@@ -516,3 +516,33 @@ Colours are one of red, orange, amber, green, teal, blue, purple, pink, grey. Pi
 case; at most 500 pins and colours in all. Renaming a label (`POST /api/tags/rename` or the MCP `rename_label`
 tool) moves its pin and colour, and those of nested labels, along with it. Public notebook and public note
 responses include `label_colors` for the notebook's label and labels nested under it.
+
+
+## Feature modules
+
+Some features can be switched on or off: Tasks, Graph, Templates and the Template marketplace (which needs
+Templates). The ids match the web app's `src/modules/<id>/` folders; the list lives in `app/modules.py`. The admin
+sets a policy per module and each user chooses within it:
+
+| Policy | Means |
+|---|---|
+| `default_on` (default) | on until the user turns it off |
+| `available` | off until the user turns it on |
+| `always_on` | on for everyone; users can't turn it off |
+| `off` | off for everyone; users can't turn it on |
+
+A module is also off while a module it requires is off. `GET /api/auth/me` (and sign-in) include
+`modules: [{id, enabled, locked, reason}]`, where `reason` is `admin_off`, `admin_on`, `requires:<id>` or null.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/modules` | | the `modules` list |
+| PUT | `/api/modules/<id>` | `{enabled: bool}` | the `modules` list. 403 when the admin's policy decides, 409 when it needs a module the admin turned off. Turning a module on also turns on modules it requires. |
+| GET | `/api/admin/modules` | | `[{id, name, policy, default_policy, requires, users_on, users_total}]` |
+| PUT | `/api/admin/modules/<id>` | `{policy}` | the admin list |
+
+Turning a module off never deletes data; it hides the feature in the apps and refuses its API with 403
+`{code: "module_disabled", module, reason}` (`/api/graph` for Graph, `/api/marketplace…` for the marketplace).
+For AI apps, the module's MCP tools disappear from the tool list and refuse calls (audited as `denied`), `agenda`
+leaves out tasks while Tasks is off, and `create_note` refuses `template_id` while Templates is off. Templates
+themselves are ordinary notes, so they keep syncing.

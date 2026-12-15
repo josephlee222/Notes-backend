@@ -1,0 +1,227 @@
+"""Feature modules that can be switched on or off: per user, within a policy the admin sets.
+
+The web app has a folder per module (src/modules/<id>/); this file is the server side of the same ids. A module that
+is off is hidden in the apps and its API routes and MCP tools refuse, but its data is kept: turning it back on brings
+everything back.
+
+Who decides (effective()):
+  admin policy "off"        -> off for everyone, the user can't turn it on
+  admin policy "always_on"  -> on for everyone, the user can't turn it off
+  admin policy "available"  -> the user's choice, off until they turn it on
+  admin policy "default_on" -> the user's choice, on until they turn it off
+and a module is off while any module it requires is off.
+
+Modules not listed here are part of the app for everyone (more become switchable in later phases).
+"""
+from dataclasses import dataclass, field
+from functools import wraps
+
+from flask import Blueprint, jsonify, request
+
+from .extensions import db
+from .models import ModulePolicy, User, UserModule, utcnow
+from .utils import APIError, admin_required, login_required
+
+POLICIES = ("off", "available", "default_on", "always_on")
+
+
+class ModuleOff(Exception):
+    """Raised by require() when a module is off for the user; the API answers 403 with code module_disabled."""
+
+    def __init__(self, module_id, reason):
+        super().__init__(f"{MODULES[module_id].name} is turned off for this account")
+        self.module = module_id
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Module:
+    id: str
+    name: str
+    requires: tuple = ()
+    default_policy: str = "default_on"
+    # MCP tools that belong to the module: hidden from the tool list and refused while it is off.
+    tools: frozenset = field(default_factory=frozenset)
+
+
+MODULES = {m.id: m for m in (
+    Module("tasks", "Tasks", tools=frozenset({"list_tasks", "ui_set_task_due", "ui_add_task"})),
+    Module("graph", "Graph", tools=frozenset({"graph_overview", "note_links"})),
+    Module("templates", "Templates", tools=frozenset({"list_templates"})),
+    Module("marketplace", "Template marketplace", requires=("templates",),
+           tools=frozenset({"browse_marketplace", "get_marketplace_template", "install_template", "publish_template"})),
+)}
+TOOL_MODULE = {tool: m.id for m in MODULES.values() for tool in m.tools}
+
+
+def policies():
+    """{module id: policy} for every module, the admin's choice or the module's default."""
+    rows = dict(db.session.query(ModulePolicy.module_id, ModulePolicy.policy).all())
+    return {mid: rows.get(mid) if rows.get(mid) in POLICIES else m.default_policy for mid, m in MODULES.items()}
+
+
+def choices(user_id):
+    """{module id: True/False} for the modules this user switched themselves."""
+    return dict(db.session.query(UserModule.module_id, UserModule.enabled).filter(UserModule.user_id == user_id).all())
+
+
+def effective(user, pol=None, mine=None):
+    """{module id: {"enabled", "locked", "reason"}} for one user.
+
+    locked: the user can't change it (the admin's policy decides). reason: why it is off or locked, for the apps to
+    show: "admin_off", "admin_on", "requires:<id>", or None."""
+    pol = policies() if pol is None else pol
+    mine = choices(user.id) if mine is None else mine
+    out = {}
+    for mid, m in MODULES.items():  # requires come first in MODULES, so their result is known
+        p = pol[mid]
+        if p == "off":
+            on, locked, reason = False, True, "admin_off"
+        elif p == "always_on":
+            on, locked, reason = True, True, "admin_on"
+        else:
+            on, locked, reason = mine.get(mid, p == "default_on"), False, None
+        missing = next((r for r in m.requires if not out[r]["enabled"]), None)
+        if on and missing:
+            on, reason = False, f"requires:{missing}"
+        out[mid] = {"enabled": on, "locked": locked, "reason": reason}
+    return out
+
+
+def enabled(user, module_id):
+    if module_id not in MODULES:
+        return True
+    return effective(user)[module_id]["enabled"]
+
+
+def as_list(user):
+    """The modules list sent to the apps (in /api/auth/me): one entry per switchable module."""
+    return [{"id": mid, **state} for mid, state in effective(user).items()]
+
+
+def require(user, module_id):
+    state = effective(user)[module_id]
+    if not state["enabled"]:
+        raise ModuleOff(module_id, state["reason"])
+
+
+def requires_module(module_id):
+    """For routes taking the signed-in user first (under @login_required): refuse while the module is off."""
+    def deco(fn):
+        @wraps(fn)
+        def wrapper(user, *args, **kwargs):
+            require(user, module_id)
+            return fn(user, *args, **kwargs)
+        return wrapper
+    return deco
+
+
+def module_off_response(e):
+    return jsonify({"error": str(e), "code": "module_disabled", "module": e.module, "reason": e.reason}), 403
+
+
+def set_choice(user, module_id, on):
+    """Record the user's own choice. Turning a module on also turns on what it requires (when the user may)."""
+    pol = policies()
+    state = effective(user, pol)
+    if state[module_id]["locked"]:
+        raise ValueError("locked")
+    todo = [module_id]
+    if on:
+        stack = list(MODULES[module_id].requires)
+        while stack:
+            dep = stack.pop()
+            if not state[dep]["enabled"]:
+                if state[dep]["locked"]:
+                    raise ValueError(f"requires:{dep}")
+                todo.append(dep)
+            stack.extend(MODULES[dep].requires)
+    now = utcnow()
+    for mid in todo:
+        row = db.session.get(UserModule, (user.id, mid))
+        if row is None:
+            db.session.add(UserModule(user_id=user.id, module_id=mid, enabled=on, updated_at=now))
+        else:
+            row.enabled, row.updated_at = on, now
+    db.session.commit()
+
+
+def set_policy(module_id, policy):
+    row = db.session.get(ModulePolicy, module_id)
+    if row is None:
+        db.session.add(ModulePolicy(module_id=module_id, policy=policy))
+    else:
+        row.policy = policy
+    db.session.commit()
+
+
+def admin_summary():
+    """Each module with its policy and how many active users have it on."""
+    pol = policies()
+    total = User.query.filter(User.is_active.is_(True)).count()
+    counts = {}
+    rows = (db.session.query(UserModule.module_id, UserModule.enabled, db.func.count())
+            .join(User, User.id == UserModule.user_id).filter(User.is_active.is_(True))
+            .group_by(UserModule.module_id, UserModule.enabled).all())
+    for mid, on, n in rows:
+        counts.setdefault(mid, {})[bool(on)] = n
+    out = []
+    for mid, m in MODULES.items():
+        p, c = pol[mid], counts.get(mid, {})
+        users_on = {"off": 0, "always_on": total, "available": c.get(True, 0),
+                    "default_on": total - c.get(False, 0)}[p]
+        out.append({"id": mid, "name": m.name, "policy": p, "default_policy": m.default_policy,
+                    "requires": list(m.requires), "users_on": users_on, "users_total": total})
+    return out
+
+
+# ---- API ------------------------------------------------------------------------------------------------------------
+
+bp = Blueprint("modules", __name__, url_prefix="/api")
+
+
+def _module(module_id):
+    if module_id not in MODULES:
+        raise APIError("No such module", 404)
+    return module_id
+
+
+@bp.get("/modules")
+@login_required
+def list_mine(user):
+    return jsonify(as_list(user))
+
+
+@bp.put("/modules/<module_id>")
+@login_required
+def switch(user, module_id):
+    _module(module_id)
+    on = (request.get_json(silent=True) or {}).get("enabled")
+    if not isinstance(on, bool):
+        raise APIError("Send {\"enabled\": true|false}")
+    try:
+        set_choice(user, module_id, on)
+    except ValueError as e:
+        why = str(e)
+        if why == "locked":
+            raise APIError("Your admin manages this module", 403)
+        dep = MODULES[why.split(":", 1)[1]].name
+        raise APIError(f"{MODULES[module_id].name} needs {dep}, which your admin has turned off", 409)
+    return jsonify(as_list(user))
+
+
+@bp.get("/admin/modules")
+@admin_required
+def admin_list(admin):
+    return jsonify(admin_summary())
+
+
+@bp.put("/admin/modules/<module_id>")
+@admin_required
+def admin_set(admin, module_id):
+    _module(module_id)
+    policy = (request.get_json(silent=True) or {}).get("policy")
+    if policy not in POLICIES:
+        raise APIError("policy must be one of: " + ", ".join(POLICIES))
+    set_policy(module_id, policy)
+    return jsonify(admin_summary())
