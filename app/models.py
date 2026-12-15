@@ -41,7 +41,7 @@ class User(db.Model):
     mcp_views_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     @property
     def mcp_enabled(self):
-        """ "Allow AI apps": whether the AI apps module is on for this user (app/modules.py, id "ai")."""
+        """ "Allow AI apps": whether the AI apps module is on for this user (app/modules/__init__.py, id "ai")."""
         from .modules import enabled_by_id
         return enabled_by_id(self.id, "ai")
 
@@ -582,7 +582,7 @@ class AppSetting(db.Model):
 
 
 class ModulePolicy(db.Model):
-    """The admin's policy for one switchable feature module (app/modules.py); no row = the module's default."""
+    """The admin's policy for one switchable feature module (app/modules/__init__.py); no row = the module's default."""
     __tablename__ = "module_policies"
 
     module_id = db.Column(db.String(40), primary_key=True)

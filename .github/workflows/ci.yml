@@ -32,7 +32,7 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements.txt httpx
-      - run: flask db upgrade && flask search-index && flask bootstrap-admin
+      - run: flask db upgrade heads && flask search-index && flask bootstrap-admin
       - run: |
           gunicorn --bind 127.0.0.1:5000 --workers 2 --threads 4 --config gunicorn.conf.py wsgi:app &
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/api/health && break; sleep 1; done

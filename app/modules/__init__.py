@@ -12,15 +12,20 @@ Who decides (effective()):
 and a module is off while any module it requires is off.
 
 Modules not listed here are part of the app for everyone (more become switchable in later phases).
+
+Migrations: a module that has tables keeps its schema changes on its own Alembic branch, labelled with its id, in
+app/modules/<id>/migrations/ (see migration_dirs()). Turning a module on or off never changes the schema: every
+table is always there.
 """
+import os
 from dataclasses import dataclass, field
 from functools import wraps
 
 from flask import Blueprint, jsonify, request
 
-from .extensions import db
-from .models import ModulePolicy, User, UserModule, utcnow
-from .utils import APIError, admin_required, login_required
+from ..extensions import db
+from ..models import ModulePolicy, User, UserModule, utcnow
+from ..utils import APIError, admin_required, login_required
 
 POLICIES = ("off", "available", "default_on", "always_on")
 
@@ -289,3 +294,9 @@ def admin_set(admin, module_id):
         raise APIError("policy must be one of: " + ", ".join(POLICIES))
     set_policy(module_id, policy)
     return jsonify(admin_summary())
+
+
+def migration_dirs():
+    """The modules' Alembic branches: app/modules/<id>/migrations/ of every module that has one, by id."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return [d for d in (os.path.join(here, m, "migrations") for m in sorted(os.listdir(here))) if os.path.isdir(d)]

@@ -5,7 +5,7 @@ triggers keep it current. The trigram tokenizer matches any substring of 3 or mo
 insensitively, so search finds exactly what the old LIKE '%term%' scan found, without reading every note.
 
 The index is derived data, not part of the Alembic schema: ensure_search_index() (run by `flask search-index`
-on every start, after `flask db upgrade`) creates it, and rebuilds it whenever its triggers are missing or it
+on every start, after `flask db upgrade heads`) creates it, and rebuilds it whenever its triggers are missing or it
 no longer matches the notes table. That covers batch migrations, which recreate the notes table (dropping its
 triggers and renumbering rowids), and databases restored from a backup. Other databases (Postgres) and
 databases without the index fall back to LIKE in services.notes.filter_notes.
