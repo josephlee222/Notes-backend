@@ -3,6 +3,7 @@ from flask import Blueprint, jsonify, request
 from .extensions import db
 from .models import TEMPLATE_CATEGORIES, Note, TemplateListing, TemplateReport, utcnow
 from .notes import COLORS_MAX, _get_note, clean_tags
+from .modules import requires_module
 from .utils import APIError, admin_required, login_required
 
 bp = Blueprint("marketplace", __name__, url_prefix="/api")
@@ -56,6 +57,7 @@ def _search(q, include_hidden=False):
 
 @bp.get("/marketplace")
 @login_required
+@requires_module("marketplace")
 def browse(user):
     page, per_page = _page_args()
     query = _search(request.args.get("q"))
@@ -78,6 +80,7 @@ def browse(user):
 
 @bp.get("/marketplace/mine")
 @login_required
+@requires_module("marketplace")
 def mine(user):
     items = user.templates.order_by(TemplateListing.created_at.desc()).all()
     listings = [i.to_dict() for i in items]
@@ -86,12 +89,14 @@ def mine(user):
 
 @bp.get("/marketplace/<listing_id>")
 @login_required
+@requires_module("marketplace")
 def get_listing(user, listing_id):
     return jsonify(_get_listing(listing_id, user).to_dict())
 
 
 @bp.post("/marketplace")
 @login_required
+@requires_module("marketplace")
 def publish(user):
     return jsonify(publish_listing(user, request.get_json(silent=True) or {}).to_dict()), 201
 
@@ -127,6 +132,7 @@ def publish_listing(user, data):
 @bp.put("/marketplace/<listing_id>")
 @bp.patch("/marketplace/<listing_id>")
 @login_required
+@requires_module("marketplace")
 def update_listing(user, listing_id):
     item = _get_listing(listing_id, user)
     if item.author_id != user.id:
@@ -161,6 +167,7 @@ def update_listing(user, listing_id):
 
 @bp.delete("/marketplace/<listing_id>")
 @login_required
+@requires_module("marketplace")
 def unpublish(user, listing_id):
     item = _get_listing(listing_id, user)
     if item.author_id != user.id and not user.is_admin:
@@ -172,6 +179,7 @@ def unpublish(user, listing_id):
 
 @bp.post("/marketplace/<listing_id>/install")
 @login_required
+@requires_module("marketplace")
 def install(user, listing_id):
     item = _get_listing(listing_id, user)
     item.installs += 1
@@ -181,6 +189,7 @@ def install(user, listing_id):
 
 @bp.post("/marketplace/<listing_id>/report")
 @login_required
+@requires_module("marketplace")
 def report(user, listing_id):
     item = _get_listing(listing_id, user)
     data = request.get_json(silent=True) or {}

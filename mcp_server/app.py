@@ -101,8 +101,7 @@ def build(flask_app=None):
     )
     reset_limits()
     register(mcp, make_runner(flask_app), flask_app, cards)
-    if cards.uri:
-        _cards_per_user(mcp, flask_app)
+    _per_user_tools(mcp, flask_app, cards=bool(cards.uri))
 
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(request: Request):
@@ -223,31 +222,38 @@ def build(flask_app=None):
     return asgi
 
 
-def _cards_per_user(mcp, flask_app):
-    """tools/list without card links for users who don't get cards (switched off, or not yet rolled out to them),
-    so their chat app never draws an empty card frame. Hosts fetch the list again on their next connection."""
+def _per_user_tools(mcp, flask_app, cards):
+    """tools/list for the connected user: without the tools of feature modules they turned off, and without card
+    links for users who don't get cards (switched off, or not yet rolled out to them), so their chat app never draws
+    an empty card frame. Hosts fetch the list again on their next connection."""
     from mcp.server.auth.middleware.auth_context import get_access_token
 
-    from app import mcp_views
+    from app import mcp_views, modules
     from app.models import McpGrant
 
     full_list = mcp.list_tools
 
-    def allowed(grant_id):
+    def lookup(grant_id):
+        """(cards allowed, tool names to hide) for this grant's user."""
         with flask_app.app_context():
             grant = db.session.get(McpGrant, grant_id)
-            return bool(grant and grant.user and mcp_views.enabled_for(grant.user, grant))
+            if not (grant and grant.user):
+                return False, frozenset()
+            off = {mid for mid, s in modules.effective(grant.user).items() if not s["enabled"]}
+            hidden = frozenset(t for t, mid in modules.TOOL_MODULE.items() if mid in off)
+            return cards and mcp_views.enabled_for(grant.user, grant), hidden
 
     async def list_tools():
         tools = await full_list()
         token = get_access_token()
         grant_id = (token.claims or {}).get("grant_id") if token else None
-        if grant_id and await anyio.to_thread.run_sync(allowed, grant_id):
-            return tools
+        show_cards, hidden = await anyio.to_thread.run_sync(lookup, grant_id) if grant_id else (False, frozenset())
         out = []
         for t in tools:
+            if t.name in hidden:
+                continue
             ui = (t.meta or {}).get("ui")
-            if not ui:
+            if not ui or show_cards:
                 out.append(t)
             elif "model" in ui.get("visibility", ["model"]):
                 rest = {k: v for k, v in t.meta.items() if k != "ui"}

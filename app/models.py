@@ -567,6 +567,29 @@ class AppSetting(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
 
+class ModulePolicy(db.Model):
+    """The admin's policy for one switchable feature module (app/modules.py); no row = the module's default."""
+    __tablename__ = "module_policies"
+
+    module_id = db.Column(db.String(40), primary_key=True)
+    policy = db.Column(db.String(16), nullable=False)
+    # Reserved for module settings an admin can change later (JSON object).
+    config_json = db.Column("config", db.Text, nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class UserModule(db.Model):
+    """A user's own choice for a module the admin left up to them; no row = the policy's default."""
+    __tablename__ = "user_modules"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
+    module_id = db.Column(db.String(40), primary_key=True)
+    enabled = db.Column(db.Boolean, nullable=False)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    user = db.relationship("User", backref=db.backref("module_choices", cascade="all, delete-orphan", lazy="dynamic"))
+
+
 class OAuthClient(db.Model):
     """An OAuth client: registered through DCR, or identified by a Client ID Metadata Document URL."""
     __tablename__ = "oauth_clients"

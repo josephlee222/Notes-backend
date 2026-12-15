@@ -301,7 +301,7 @@ def _agenda_rows(call, s, e):
     notes = [n for n in notes if svc.in_labels(n, call.labels) and not svc.is_locked(n)]
     lo, hi = (s - timedelta(days=1)).date().isoformat(), (e + timedelta(days=1)).date().isoformat()
     tasks = sorted(((n, t) for n, t in _task_rows(call) if t["due"] and lo <= t["due"] <= hi),
-                   key=lambda r: r[1]["due"])
+                   key=lambda r: r[1]["due"]) if call.module_on("tasks") else []
     return reminders, notes, tasks
 
 
@@ -513,6 +513,8 @@ def register(mcp, run, flask_app, cards=None):
         def fn(call):
             body, tags = content, list(labels or [])
             if template_id:
+                if not call.module_on("templates"):
+                    raise ToolError("Templates are turned off in this user's Notes settings (Settings > Features).")
                 t = _readable(call, template_id)
                 if svc.is_locked(t):
                     raise ToolError(LOCKED)

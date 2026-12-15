@@ -1,6 +1,7 @@
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import create_access_token
 
+from . import modules
 from .extensions import db
 from .models import User
 from .utils import (APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files, login_required,
@@ -60,6 +61,7 @@ def _me(user):
         d["lock"] = json.loads(user.lock_json) if user.lock_json else None
     except ValueError:
         d["lock"] = None
+    d["modules"] = modules.as_list(user)
     return d
 
 

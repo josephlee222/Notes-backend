@@ -27,6 +27,7 @@ class WsEd:
     """A WebSocket editor, like the web app's."""
 
     def __init__(self, tc, h, nid):
+        self.tc = tc
         self.ws_cm = tc.websocket_connect(f"/api/notes/{nid}/live/ws")
         self.ws = self.ws_cm.__enter__()
         self.id = uuid.uuid4().hex
@@ -35,6 +36,15 @@ class WsEd:
         self.doc, self.since, self.session, self.pending, self.peers, self.n = Doc(), None, None, [], [], 0
 
     def close(self):
+        # Like a browser closing the socket: say goodbye, then let the server finish its clean-up before the
+        # test client tears the session down. TestClient cancels the server's task right after sending the
+        # disconnect, which would otherwise race the server's "leave" (and leave the editor in the presence
+        # list until it goes stale).
+        before = self.tc.get("/healthz").json()["connections"]
+        self.ws.close(1000)
+        end = time.time() + 3
+        while self.tc.get("/healthz").json()["connections"] >= before and time.time() < end:
+            time.sleep(0.01)
         self.ws_cm.__exit__(None, None, None)
 
     @property

@@ -10,6 +10,7 @@ from .extensions import db
 from .label_prefs import colors_under
 from .models import Note, NoteComment, Notebook, User, iso, utcnow
 from .notes import WIKI_LINK, _accessible_query, _get_note, _touch
+from .modules import requires_module
 from .utils import APIError, client_ip, login_required, parse_dt
 
 bp = Blueprint("social", __name__, url_prefix="/api")
@@ -59,6 +60,7 @@ def build_graph(user, label=None, include_archived=False, keep=None):
 
 @bp.get("/graph")
 @login_required
+@requires_module("graph")
 def graph(user):
     shown, edges, unresolved, out_deg, in_deg = build_graph(
         user, request.args.get("label"),
