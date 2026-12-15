@@ -10,7 +10,7 @@ from .extensions import db
 from .label_prefs import colors_under
 from .models import Note, NoteComment, Notebook, User, iso, utcnow
 from .notes import WIKI_LINK, _accessible_query, _get_note, _touch
-from .modules import requires_module
+from .modules import enabled as modules_enabled, requires_module
 from .utils import APIError, client_ip, login_required, parse_dt
 
 bp = Blueprint("social", __name__, url_prefix="/api")
@@ -111,6 +111,7 @@ def _clean_slug(value):
 
 @bp.get("/notebooks")
 @login_required
+@requires_module("notebooks")
 def list_notebooks(user):
     return jsonify({"notebooks": [_nb_dict(nb) for nb in user.notebooks.order_by(Notebook.published_at.desc())]})
 
@@ -164,6 +165,7 @@ def delete_notebook(user, nb):
 
 @bp.post("/notebooks")
 @login_required
+@requires_module("notebooks")
 def publish_notebook(user):
     return jsonify(_nb_dict(create_notebook(user, request.get_json(silent=True) or {}))), 201
 
@@ -171,6 +173,7 @@ def publish_notebook(user):
 @bp.patch("/notebooks/<int:nb_id>")
 @bp.put("/notebooks/<int:nb_id>")
 @login_required
+@requires_module("notebooks")
 def update_notebook(user, nb_id):
     nb = own_notebook(user, nb_id)
     return jsonify(_nb_dict(edit_notebook(user, nb, request.get_json(silent=True) or {})))
@@ -178,6 +181,7 @@ def update_notebook(user, nb_id):
 
 @bp.delete("/notebooks/<int:nb_id>")
 @login_required
+@requires_module("notebooks")
 def unpublish_notebook(user, nb_id):
     delete_notebook(user, own_notebook(user, nb_id))
     return jsonify({"ok": True})
@@ -211,7 +215,8 @@ def _public_rate_limit(og=False):
 def _public_user(username, og=False):
     _public_rate_limit(og)
     u = User.query.filter(db.func.lower(User.username) == username.lower()).first()
-    if u is None or not u.is_active:
+    # Public pages follow the owner's modules: with Public notebooks off, their pages are gone (not deleted).
+    if u is None or not u.is_active or not modules_enabled(u, "notebooks"):
         raise APIError("Not found", 404)
     return u
 
@@ -334,6 +339,7 @@ def _get_comment(note, cid):
 
 @bp.get("/notes/<note_id>/comments")
 @login_required
+@requires_module("comments")
 def list_comments(user, note_id):
     note = _comment_note(user, note_id)
     now = utcnow()
@@ -350,6 +356,7 @@ def list_comments(user, note_id):
 
 @bp.post("/notes/<note_id>/comments")
 @login_required
+@requires_module("comments")
 def add_comment(user, note_id):
     from .services.notes import add_comment as add
 
@@ -362,6 +369,7 @@ def add_comment(user, note_id):
 @bp.patch("/notes/<note_id>/comments/<int:cid>")
 @bp.put("/notes/<note_id>/comments/<int:cid>")
 @login_required
+@requires_module("comments")
 def edit_comment(user, note_id, cid):
     note = _comment_note(user, note_id)
     c = _get_comment(note, cid)
@@ -385,6 +393,7 @@ def edit_comment(user, note_id, cid):
 
 @bp.delete("/notes/<note_id>/comments/<int:cid>")
 @login_required
+@requires_module("comments")
 def delete_comment(user, note_id, cid):
     note = _comment_note(user, note_id)
     remove_comment(user, note, cid)

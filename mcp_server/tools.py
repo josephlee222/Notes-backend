@@ -297,7 +297,7 @@ def _agenda_rows(call, s, e):
     are the person's local days and the card sorts them into its own time zone)."""
     from app.notes import calendar_range
     reminders, notes = calendar_range(call.user, s, e)
-    reminders = [n for n in reminders if svc.in_labels(n, call.labels)]
+    reminders = [n for n in reminders if svc.in_labels(n, call.labels)] if call.module_on("reminders") else []
     notes = [n for n in notes if svc.in_labels(n, call.labels) and not svc.is_locked(n)]
     lo, hi = (s - timedelta(days=1)).date().isoformat(), (e + timedelta(days=1)).date().isoformat()
     tasks = sorted(((n, t) for n, t in _task_rows(call) if t["due"] and lo <= t["due"] <= hi),
@@ -667,6 +667,8 @@ def register(mcp, run, flask_app, cards=None):
                     drop = {t.lower() for t in (remove_labels or [])}
                     data["tags"] = [t for t in n.tags if t.lower() not in drop] + list(add_labels or [])
                     _keep_in_scope(call, data["tags"])
+                if is_template and not call.module_on("templates"):
+                    raise ToolError("Templates are turned off in this user's Notes settings (Settings > Features).")
                 for k, v in (("pinned", pinned), ("archived", archived), ("is_template", is_template)):
                     if v is not None:
                         data[k] = v
@@ -694,7 +696,7 @@ def register(mcp, run, flask_app, cards=None):
             call.touched(n.id)
             text = f"Reminder {'set for ' + iso(when) if when else 'cleared'}."
             card = None
-            if when and call.cards:  # the week around the new reminder, pointing at it
+            if when and call.cards and call.module_on("calendar"):  # the week around the new reminder, pointing at it
                 s = when.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
                 card = _agenda_card(call, s, s + timedelta(days=8), focus=n.id, change={"kind": "reminder",
                                                                                       "by": call.grant.name})
@@ -1054,7 +1056,7 @@ def register(mcp, run, flask_app, cards=None):
             if reminders:
                 lines.append("\nReminders:\n" + "\n".join(
                     note_line(call, n) + (" · OVERDUE" if mine(call, n).reminder_at < now else "") for n in reminders))
-            else:
+            elif call.module_on("reminders"):
                 lines.append("\nNo reminders.")
             if tasks:
                 lines.append("\nTasks due:\n" + "\n".join(_task_text(n, t) for n, t in tasks))
