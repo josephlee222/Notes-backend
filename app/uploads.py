@@ -105,8 +105,16 @@ def upload(user):
     file = request.files.get("file")
     if file is None or not file.filename:
         raise APIError("No file provided (use multipart field 'file')")
+    from .modules import require
     # Images and recordings, and any other file when the app asks for an attachment (?kind=file).
-    img = save_upload(user, file.stream, file.filename, allow_files=request.args.get("kind") == "file")
+    as_file = request.args.get("kind") == "file"
+    if as_file:
+        require(user, "attachments")
+    head = file.stream.read(16)
+    file.stream.seek(0)
+    if sniff_audio(head):
+        require(user, "media")  # voice notes
+    img = save_upload(user, file.stream, file.filename, allow_files=as_file)
     return jsonify(_image_dict(img)), 201
 
 
