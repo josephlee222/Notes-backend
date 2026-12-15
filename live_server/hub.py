@@ -22,7 +22,8 @@ Protocol (JSON text frames):
             {"type": "stale"}
   client -> {"type": "ping"}  server -> {"type": "pong"}
 
-Close codes: 4400 bad message, 4401 not signed in (or token revoked), 4403 lost access to the note.
+Close codes: 4400 bad message, 4401 not signed in (or token revoked), 4403 lost access to the note (or its
+owner turned Live editing off).
 
 All database work runs in worker threads inside a Flask app context; the event loop only routes messages.
 """
@@ -44,6 +45,7 @@ from app import create_app, live_wake
 from app.extensions import db
 from app.live import _build, _hash, exchange, peers_for
 from app.models import Note, NoteLiveClient, NoteLiveDoc, NoteLiveUpdate, User, utcnow
+from app.modules import enabled_by_id
 from app.utils import APIError, user_from_token
 
 log = logging.getLogger("live_server")
@@ -364,6 +366,7 @@ def _housekeep(conns, now):
     users = {u.id: u for u in User.query.filter(User.id.in_({c[2] for c in conns})).all()}
     notes = {n.id: n for n in Note.query.filter(Note.id.in_({c[0] for c in conns})).all()}
     alive = []
+    live_on = {}  # note owner -> Live editing on (the owner's switch decides for everyone on the note)
     for nid, client, uid, tv in conns:
         u = users.get(uid)
         if u is None or not u.is_active or (u.token_version or 0) != tv:
@@ -371,7 +374,7 @@ def _housekeep(conns, now):
             continue
         n = notes.get(nid)
         if (n is None or n.permission_for(u) is None or n.encrypted or n.locked or n.deleted_at is not None
-                or n.purged):
+                or n.purged or not live_on.setdefault(n.user_id, enabled_by_id(n.user_id, "live"))):
             revoked.append((nid, client, "access"))
             continue
         alive.append((nid, client))

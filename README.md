@@ -460,7 +460,7 @@ other notes answer "not found", new notes get the first allowed label, and edits
 `mcp_audit` (indexed by grant and time) while holding a per-connection lock, so parallel calls can't slip past.
 Each audit row records `duration_ms`.
 
-**Users and admins.** Each user turns on "Allow AI apps" (`users.mcp_enabled`); changing the password or
+**Users and admins.** Each user turns on "Allow AI apps" (the AI apps module, see Feature modules); changing the password or
 signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit` (ids and counts, never
 note text).
 
@@ -522,8 +522,7 @@ responses include `label_colors` for the notebook's label and labels nested unde
 
 Some features can be switched on or off: Tasks, Calendar, Reminders, Graph, Templates, the Template marketplace
 (which needs Templates), Public notebooks, Comments, Locked notes, File attachments, Voice notes and drawing
-(`media`), Diagrams and Maths. Every other built-in feature is listed in
-`ALL_MODULES` too (not switchable yet), and every MCP tool belongs to a module or to `CORE_TOOLS` (a test checks). The ids match the web app's `src/modules/<id>/` folders; the list lives in `app/modules.py`. The admin
+(`media`), Diagrams, Maths, Live editing and AI apps. Every built-in module is in `ALL_MODULES`, and every MCP tool belongs to a module or to `CORE_TOOLS` (a test checks). The ids match the web app's `src/modules/<id>/` folders; the list lives in `app/modules.py`. The admin
 sets a policy per module and each user chooses within it:
 
 | Policy | Means |
@@ -551,6 +550,13 @@ uploads for Voice notes). Diagrams and Maths have nothing to refuse on the serve
 diagram or formula as its source while the module is off. Public notebook pages (`/api/public/u/…`, OG pages) follow
 the owner's switch and answer 404 while it is off. Reminders that fall due while Reminders is off are skipped (no push),
 not saved up. Locked notes off only hides locking new notes in the app; existing locked notes still open.
+Live editing on a note follows the note owner's switch: while it is off, `POST /api/notes/<id>/live` answers 403
+(without the `module_disabled` code, since it isn't the caller's own module) and the live server closes open sockets
+with 4403; everyone's edits then merge through ordinary sync. A collaborator's own switch only covers their own notes.
+AI apps (`ai`) is the old "Allow AI apps" setting: its default policy is `available` (off until the person allows AI
+apps or connects an app), the admin's server-wide AI switch is its `off` policy, and `user.mcp_enabled` is now a
+property over the person's choice. Migration `c5e1a7d3f9b0` copied the old values (`users.mcp_enabled`, the
+`mcp_enabled` app setting) and dropped them. Interactive cards keep their own switches inside it.
 For AI apps, the module's MCP tools disappear from the tool list and refuse calls (audited as `denied`), `agenda`
 leaves out tasks while Tasks is off and reminders while Reminders is off, `set_reminder` shows no agenda card while
 Calendar is off, `set_note_properties` refuses `is_template` while Templates is off, and `create_note` refuses `template_id` while Templates is off. Templates

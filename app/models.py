@@ -37,10 +37,24 @@ class User(db.Model):
     last_seen_at = db.Column(db.DateTime, nullable=True)
     # Bumped on password change / "sign out everywhere"; tokens carry it and older ones are rejected.
     token_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
-    # "Allow AI apps": the user's own switch for MCP access (off until they turn it on).
-    mcp_enabled = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     # Interactive cards in AI apps that can show them (app/mcp_views.py); on unless the user turns them off.
     mcp_views_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
+    @property
+    def mcp_enabled(self):
+        """ "Allow AI apps": whether the AI apps module is on for this user (app/modules.py, id "ai")."""
+        from .modules import enabled_by_id
+        return enabled_by_id(self.id, "ai")
+
+    @mcp_enabled.setter
+    def mcp_enabled(self, on):
+        """Record the user's own AI apps choice (the admin's policy still decides when it is off or always on).
+        The caller commits."""
+        row = db.session.get(UserModule, (self.id, "ai"))
+        if row is None:
+            db.session.add(UserModule(user_id=self.id, module_id="ai", enabled=bool(on), updated_at=utcnow()))
+        else:
+            row.enabled, row.updated_at = bool(on), utcnow()
+
     # JSON {pinned, colors, sort}: label preferences synced across devices (app/label_prefs.py).
     label_prefs = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)

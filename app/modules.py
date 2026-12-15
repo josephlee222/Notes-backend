@@ -69,9 +69,13 @@ ALL_MODULES = {m.id: m for m in (
     _m("media", "Voice notes and drawing"),
     _m("diagrams", "Diagrams"),
     _m("math", "Maths"),
-    # Not switchable yet (phase 2, part 3).
-    _m("live", "Live editing", switchable=False),
-    _m("ai", "AI apps", switchable=False),
+    # Live editing on a note follows its owner's switch (collaborators join the owner's session); off, people's
+    # edits merge through ordinary sync instead.
+    _m("live", "Live editing"),
+    # AI apps (MCP): every tool needs it (the guard checks it before any module's own switch). Off until the person
+    # allows AI apps, as before modules: connecting an app turns it on. The admin's "off" policy is the server-wide
+    # AI switch. Interactive cards keep their own switches (app/mcp_views.py) inside it.
+    _m("ai", "AI apps", default_policy="available"),
 )}
 # The modules people and admins can switch.
 MODULES = {mid: m for mid, m in ALL_MODULES.items() if m.switchable}
@@ -123,6 +127,35 @@ def enabled(user, module_id):
     if module_id not in MODULES:
         return True
     return effective(user)[module_id]["enabled"]
+
+
+def enabled_by_id(user_id, module_id):
+    """enabled() for one module without loading the user or every module: two primary-key reads, for hot paths
+    such as live editing exchanges (about one a second per open editor)."""
+    m = MODULES.get(module_id)
+    if m is None:
+        return True
+    row = db.session.get(ModulePolicy, module_id)
+    p = row.policy if row is not None and row.policy in POLICIES else m.default_policy
+    if p == "off":
+        return False
+    if p != "always_on":
+        mine = db.session.get(UserModule, (user_id, module_id))
+        if not (mine.enabled if mine is not None else p == "default_on"):
+            return False
+    return all(enabled_by_id(user_id, r) for r in m.requires)
+
+
+def enabled_for_users(user_ids, module_id):
+    """{user id: enabled} for many users at once (admin lists). Modules with requires aren't supported here."""
+    m = MODULES[module_id]
+    assert not m.requires
+    p = policies()[module_id]
+    if p in ("off", "always_on"):
+        return {uid: p == "always_on" for uid in user_ids}
+    mine = dict(db.session.query(UserModule.user_id, UserModule.enabled)
+                .filter(UserModule.module_id == module_id, UserModule.user_id.in_(list(user_ids))).all())
+    return {uid: bool(mine.get(uid, p == "default_on")) for uid in user_ids}
 
 
 def as_list(user):
