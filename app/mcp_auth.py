@@ -11,7 +11,7 @@ from datetime import timedelta
 from flask import current_app
 
 from .extensions import db
-from .models import AppSetting, McpGrant, McpToken, User, utcnow
+from .models import McpGrant, McpToken, User, utcnow
 
 SCOPES = {
     "notes:read": "Read your notes",
@@ -41,19 +41,20 @@ def clean_scopes(raw, allow_offline=True):
 
 
 def mcp_globally_enabled():
+    """The server-wide AI switch: the MCP_ENABLED env, then the admin's policy for the AI apps module."""
     if not current_app.config.get("MCP_ENABLED", True):
         return False
-    row = db.session.get(AppSetting, "mcp_enabled")
-    return row is None or row.value != "false"
+    from .modules import policies
+    return policies()["ai"] != "off"
 
 
 def set_mcp_globally_enabled(enabled):
-    row = db.session.get(AppSetting, "mcp_enabled")
-    if row is None:
-        row = AppSetting(key="mcp_enabled")
-        db.session.add(row)
-    row.value = "true" if enabled else "false"
-    db.session.commit()
+    """Admin › AI apps' server switch, kept as the AI apps module's policy: off, or back to the policy before."""
+    from .modules import MODULES, policies, set_policy
+    if not enabled:
+        set_policy("ai", "off")
+    elif policies()["ai"] == "off":
+        set_policy("ai", MODULES["ai"].default_policy)
 
 
 def _new_token(prefix, grant, kind, expires_at):

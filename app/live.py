@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from . import live_wake
 from .extensions import db
 from .merge import line_ops, merge3
+from .modules import enabled_by_id
 from .models import Note, NoteLiveClient, NoteLiveDoc, NoteLiveUpdate, User, iso, utcnow
 from .utils import APIError, login_required
 
@@ -302,6 +303,9 @@ def exchange(user, note_id, data, with_peers=True):
     note = _get_note(user, note_id)
     if note.encrypted or note.locked or note.deleted_at is not None or note.purged:
         raise APIError("Live editing is off for locked or deleted notes", 409)
+    if not enabled_by_id(note.user_id, "live"):
+        # A note's live editing follows its owner's switch; the editors fall back to ordinary sync.
+        raise APIError("Live editing is turned off for this note", 403)
     perm = note.permission_for(user)
     client = data.get("client")
     if not isinstance(client, str) or not (8 <= len(client) <= 64) or client == SERVER_CLIENT:

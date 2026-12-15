@@ -12,8 +12,9 @@ def mods(client, h):
 def test_defaults_and_user_switch(client, user_h):
     m = mods(client, user_h)
     assert set(m) == {"tasks", "calendar", "reminders", "graph", "templates", "marketplace", "notebooks", "comments", "lock",
-                      "attachments", "media", "diagrams", "math"}
-    assert all(v["enabled"] and not v["locked"] and v["reason"] is None for v in m.values())
+                      "attachments", "media", "diagrams", "math", "live", "ai"}
+    # Everything is on except AI apps, which waits until the person allows it (as "Allow AI apps" did).
+    assert all(v["enabled"] == (k != "ai") and not v["locked"] and v["reason"] is None for k, v in m.items())
 
     r = client.put("/api/modules/graph", headers=user_h, json={"enabled": False})
     assert r.status_code == 200 and {x["id"]: x for x in r.get_json()}["graph"]["enabled"] is False
@@ -169,3 +170,49 @@ def test_content_modules_refuse_uploads(client, user_h):
     assert n.status_code == 201
     client.put("/api/modules/attachments", headers=user_h, json={"enabled": True})
     assert up(pdf, "a.pdf", "?kind=file").status_code == 201
+
+
+def test_ai_module_is_the_ai_apps_switches(client, user_h, admin_h):
+    assert client.get("/api/mcp/settings", headers=user_h).get_json()["enabled"] is False
+    # "Allow AI apps" and the module switch are one setting.
+    client.put("/api/mcp/settings", headers=user_h, json={"enabled": True})
+    assert mods(client, user_h)["ai"]["enabled"] is True
+    client.put("/api/modules/ai", headers=user_h, json={"enabled": False})
+    assert client.get("/api/mcp/settings", headers=user_h).get_json()["enabled"] is False
+    assert client.get("/api/auth/me", headers=user_h).get_json()["mcp_enabled"] is False
+    # Creating a token is an opt-in.
+    r = client.post("/api/mcp/tokens", headers=user_h, json={"name": "t", "days": 30})
+    assert r.status_code == 201 and mods(client, user_h)["ai"]["enabled"] is True
+    # The admin's server switch is the module's policy, and turning it back on keeps people's own choice.
+    client.put("/api/admin/mcp", headers=admin_h, json={"enabled": False})
+    assert mods(client, user_h)["ai"] == {"id": "ai", "enabled": False, "locked": True, "reason": "admin_off"}
+    assert client.get("/api/mcp/settings", headers=user_h).get_json()["globally_enabled"] is False
+    assert client.get("/api/admin/modules", headers=admin_h).get_json()[-1]["policy"] == "off"
+    client.put("/api/admin/mcp", headers=admin_h, json={"enabled": True})
+    assert {x["id"]: x for x in client.get("/api/admin/modules", headers=admin_h).get_json()}["ai"]["policy"] == "available"
+    assert mods(client, user_h)["ai"]["enabled"] is True
+    client.put("/api/admin/modules/ai", headers=admin_h, json={"policy": "off"})
+    assert client.get("/api/mcp/settings", headers=user_h).get_json()["globally_enabled"] is False
+
+
+def test_live_editing_follows_the_note_owner(client, user_h):
+    from .test_live import Ed, _note, _reg
+    bob_h = _reg(client, "bob")
+    nid = _note(client, user_h)
+    client.post(f"/api/notes/{nid}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    # Bob's own switch only covers his own notes: he still joins Alice's live session.
+    client.put("/api/modules/live", headers=bob_h, json={"enabled": False})
+    a, b = Ed(client, user_h, nid), Ed(client, bob_h, nid)
+    a.poll()
+    b.poll()
+    b.type(5, "!")
+    b.poll()
+    # Alice turns it off: everyone on her note falls back to ordinary sync, and what was typed is in the note.
+    client.put("/api/modules/live", headers=user_h, json={"enabled": False})
+    assert "Live editing is turned off" in a.poll(status=403)["error"]
+    assert "code" not in b.poll(status=403)  # not the caller's own module, so the app needn't refresh
+    assert client.get(f"/api/notes/{nid}", headers=bob_h).get_json()["content"] == "hello!"
+    r = client.put(f"/api/notes/{nid}", headers=bob_h, json={"content": "hello!?", "base_content": "hello!"})
+    assert r.status_code == 200
+    mine = _note(client, bob_h)
+    Ed(client, bob_h, mine).poll(status=403)
