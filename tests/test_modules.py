@@ -1,4 +1,6 @@
 """Feature modules: the admin's policy, each user's choice, and what turning one off refuses (API and MCP)."""
+import io
+
 from .conftest import login
 from .test_mcp import call, mcp_client, new_note, pat, rpc  # noqa: F401 (fixture)
 
@@ -9,7 +11,8 @@ def mods(client, h):
 
 def test_defaults_and_user_switch(client, user_h):
     m = mods(client, user_h)
-    assert set(m) == {"tasks", "calendar", "reminders", "graph", "templates", "marketplace", "notebooks", "comments", "lock"}
+    assert set(m) == {"tasks", "calendar", "reminders", "graph", "templates", "marketplace", "notebooks", "comments", "lock",
+                      "attachments", "media", "diagrams", "math"}
     assert all(v["enabled"] and not v["locked"] and v["reason"] is None for v in m.values())
 
     r = client.put("/api/modules/graph", headers=user_h, json={"enabled": False})
@@ -146,3 +149,23 @@ def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
     assert call(mcp_client, token, "agenda")[1]
     assert client.get("/api/calendar", headers=user_h).status_code == 403
     assert client.get(f"/api/notes/{n['id']}", headers=user_h).status_code == 200  # data stays
+
+
+def test_content_modules_refuse_uploads(client, user_h):
+    off = lambda mid: client.put(f"/api/modules/{mid}", headers=user_h, json={"enabled": False})  # noqa: E731
+    up = lambda body, name, q="": client.post(f"/api/uploads{q}", headers=user_h,  # noqa: E731
+                                              data={"file": (io.BytesIO(body), name)})
+    pdf, ogg = b"%PDF-1.4\n" + b"0" * 40, b"OggS" + b"\0" * 40
+    off("attachments")
+    r = up(pdf, "a.pdf", "?kind=file")
+    assert r.status_code == 403 and r.get_json()["module"] == "attachments"
+    assert up(ogg, "v.ogg").status_code == 201  # voice notes are the media module's
+    off("media")
+    r = up(ogg, "v.ogg")
+    assert r.status_code == 403 and r.get_json()["module"] == "media"
+    # Diagrams and maths are text in the note: saving one works the same with the module off.
+    off("diagrams"), off("math")
+    n = client.post("/api/notes", headers=user_h, json={"title": "T", "content": "```mermaid\ngraph TD\n```\n$x^2$"})
+    assert n.status_code == 201
+    client.put("/api/modules/attachments", headers=user_h, json={"enabled": True})
+    assert up(pdf, "a.pdf", "?kind=file").status_code == 201

@@ -521,7 +521,8 @@ responses include `label_colors` for the notebook's label and labels nested unde
 ## Feature modules
 
 Some features can be switched on or off: Tasks, Calendar, Reminders, Graph, Templates, the Template marketplace
-(which needs Templates), Public notebooks, Comments and Locked notes. Every other built-in feature is listed in
+(which needs Templates), Public notebooks, Comments, Locked notes, File attachments, Voice notes and drawing
+(`media`), Diagrams and Maths. Every other built-in feature is listed in
 `ALL_MODULES` too (not switchable yet), and every MCP tool belongs to a module or to `CORE_TOOLS` (a test checks). The ids match the web app's `src/modules/<id>/` folders; the list lives in `app/modules.py`. The admin
 sets a policy per module and each user chooses within it:
 
@@ -545,7 +546,9 @@ A module is also off while a module it requires is off. `GET /api/auth/me` (and 
 Turning a module off never deletes data; it hides the feature in the apps and refuses its API with 403
 `{code: "module_disabled", module, reason}` (`/api/graph` for Graph, `/api/marketplace…` for the marketplace,
 `/api/calendar` for Calendar, `/api/push/subscribe` and `/test` for Reminders, `/api/notebooks…` for Public
-notebooks, `/api/notes/<id>/comments…` for Comments). Public notebook pages (`/api/public/u/…`, OG pages) follow
+notebooks, `/api/notes/<id>/comments…` for Comments, `POST /api/uploads?kind=file` for File attachments and audio
+uploads for Voice notes). Diagrams and Maths have nothing to refuse on the server: notes are text, and the apps show a
+diagram or formula as its source while the module is off. Public notebook pages (`/api/public/u/…`, OG pages) follow
 the owner's switch and answer 404 while it is off. Reminders that fall due while Reminders is off are skipped (no push),
 not saved up. Locked notes off only hides locking new notes in the app; existing locked notes still open.
 For AI apps, the module's MCP tools disappear from the tool list and refuse calls (audited as `denied`), `agenda`

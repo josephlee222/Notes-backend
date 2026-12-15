@@ -63,11 +63,13 @@ ALL_MODULES = {m.id: m for m in (
     _m("notebooks", "Public notebooks", "list_notebooks", "publish_notebook", "update_notebook", "unpublish_notebook"),
     _m("comments", "Comments", "list_comments", "add_comment", "resolve_comment", "delete_comment"),
     _m("lock", "Locked notes"),
-    # Not switchable yet (phase 2, parts 2 and 3).
-    _m("attachments", "File attachments", switchable=False),
-    _m("media", "Voice notes and drawing", switchable=False),
-    _m("diagrams", "Diagrams", switchable=False),
-    _m("math", "Maths", switchable=False),
+    # Content modules: off hides their tools in the apps and shows their content as plain text. Only uploads can be
+    # refused on the server (notes are text, so a note with a diagram or a formula saves the same either way).
+    _m("attachments", "File attachments"),
+    _m("media", "Voice notes and drawing"),
+    _m("diagrams", "Diagrams"),
+    _m("math", "Maths"),
+    # Not switchable yet (phase 2, part 3).
     _m("live", "Live editing", switchable=False),
     _m("ai", "AI apps", switchable=False),
 )}
