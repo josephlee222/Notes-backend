@@ -628,6 +628,39 @@ class ModulePackage(db.Model):
         return json.loads(self.manifest_json)
 
 
+class ModuleGrant(db.Model):
+    """What a person let a custom module do (its module.json permissions they agreed to). A version that asks for
+    more needs their consent again; removing the module drops the row."""
+    __tablename__ = "module_grants"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    module_id = db.Column(db.String(40), primary_key=True)
+    permissions_json = db.Column("permissions", db.Text, nullable=False, default="[]")
+    version = db.Column(db.String(40), nullable=False)  # the version they agreed to
+    granted_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    @property
+    def permissions(self):
+        return json.loads(self.permissions_json or "[]")
+
+
+class ModuleAudit(db.Model):
+    """One row per call a custom module made to the server (app/modules/custom/rpc.py). Ids only, never note text."""
+    __tablename__ = "module_audit"
+    __table_args__ = (db.Index("ix_module_audit_module_created", "module_id", "created_at"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    module_id = db.Column(db.String(40), nullable=False)
+    version = db.Column(db.String(40), nullable=True)
+    method = db.Column(db.String(40), nullable=False)
+    kind = db.Column(db.String(8), nullable=False)  # read | write
+    outcome = db.Column(db.String(16), nullable=False)  # ok | denied | limited | error | conflict
+    note_id = db.Column(db.String(36), nullable=True)
+    count = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+
 class OAuthClient(db.Model):
     """An OAuth client: registered through DCR, or identified by a Client ID Metadata Document URL."""
     __tablename__ = "oauth_clients"

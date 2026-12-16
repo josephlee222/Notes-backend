@@ -592,6 +592,16 @@ version, `base` URL, entry, permissions, slots, network); Admin lists size, inst
 
 `app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
 `https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<file>`, each page with a CSP that allows
-only that module's own path and its declared `network` hosts, `frame-ancestors` = the web app (`FRONTEND_URL`,
-`CORS_ORIGINS`), `nosniff`, no cookies. `module.json`, unknown paths and the API answer 404 on that host. Unset, packages
-install but aren't served.
+only that module's own path and its declared `network` hosts, `frame-ancestors` = the web app (`FRONTEND_URL` and
+the https `CORS_ORIGINS`), `nosniff`, `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so
+their own scripts load cross-origin), no cookies. `module.json`, unknown paths and the API answer 404 on that host.
+Unset, packages install but aren't served.
+
+Modules never hold the person's token. They ask the app (postMessage), and the app forwards to
+`POST /api/ext/<id>/rpc` `{"method", "params"}` (`app/modules/custom/rpc.py`): `notes.list`, `notes.get`,
+`notes.create`, `notes.update` (optional `updated_at` check, 409 `conflict`), `labels.list`. The server refuses with 403
+`consent_needed` until the person agreed (`POST /api/modules/<id>/consent` `{"allow": true|false}`; `/me` shows
+`custom.granted`), `not_declared` for permissions the manifest didn't list, `module_disabled` when it is off, `locked`
+for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
+`MODULE_WRITES_PER_DAY` (1000). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
+`GET /api/admin/modules/<id>/audit` shows them. Text changes save a version named "<module> (module)".

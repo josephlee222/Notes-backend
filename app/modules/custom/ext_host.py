@@ -22,6 +22,9 @@ COMMON = {
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()",
     "Cross-Origin-Opener-Policy": "same-origin",
+    # Module pages run in frames without an origin (sandbox without allow-same-origin), so their own module
+    # scripts, fonts and fetches are cross-origin requests from "null". The files are public anyway.
+    "Access-Control-Allow-Origin": "*",
 }
 
 
@@ -117,6 +120,7 @@ def wrap(flask_app):
     if not origin:
         return
     host = (urlparse(origin).hostname or "").lower()
-    frame_ancestors = [cfg.get("FRONTEND_URL") or "", *[o for o in cfg.get("CORS_ORIGINS", []) if o.startswith("http")]]
+    # The app's own address, and other https origins it is served from; not the http dev origins CORS allows.
+    frame_ancestors = [cfg.get("FRONTEND_URL") or "", *[o for o in cfg.get("CORS_ORIGINS", []) if o.startswith("https://")]]
     frame_ancestors = list(dict.fromkeys(o.rstrip("/") for o in frame_ancestors if o))
     flask_app.wsgi_app = ExtHost(flask_app.wsgi_app, host, origin, cfg["MODULES_DIR"], frame_ancestors)

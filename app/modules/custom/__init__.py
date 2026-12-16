@@ -27,7 +27,7 @@ import zipfile
 from flask import current_app
 
 from ...extensions import db
-from ...models import ModulePackage, ModulePolicy, UserModule
+from ...models import ModuleGrant, ModulePackage, ModulePolicy, UserModule
 
 HOST_APIS = (1,)
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{2,31}$")
@@ -268,6 +268,7 @@ def remove(module_id):
         db.session.delete(row)
     ModulePolicy.query.filter_by(module_id=module_id).delete()
     UserModule.query.filter_by(module_id=module_id).delete()
+    ModuleGrant.query.filter_by(module_id=module_id).delete()
     db.session.commit()
     shutil.rmtree(os.path.join(current_app.config["MODULES_DIR"], module_id), ignore_errors=True)
     return True

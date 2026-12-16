@@ -89,6 +89,9 @@ def create_app(config_overrides=None):
     app.register_blueprint(csp.bp)
     from . import modules
     app.register_blueprint(modules.bp)
+    from .modules.custom import rpc as module_rpc
+
+    app.register_blueprint(module_rpc.bp)
     app.register_error_handler(modules.ModuleOff, modules.module_off_response)
     register_cli(app)
     from . import compress
@@ -158,7 +161,9 @@ def create_app(config_overrides=None):
 
     @app.errorhandler(APIError)
     def handle_api_error(e):
-        resp = jsonify({"error": e.message})
+        # code / extra: a machine-readable reason and details for the apps (e.g. custom module calls).
+        resp = jsonify({"error": e.message, **({"code": e.code} if getattr(e, "code", None) else {}),
+                        **(getattr(e, "extra", None) or {})})
         resp.status_code = e.status
         if getattr(e, "retry_after", None):
             resp.headers["Retry-After"] = str(e.retry_after)

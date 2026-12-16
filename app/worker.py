@@ -69,6 +69,9 @@ def _main_iteration(state):
         prune_mcp(utcnow())
         from .live import prune as prune_live
         prune_live(utcnow())
+        from .modules.custom.rpc import prune as prune_modules
+        prune_modules(utcnow())
+        db.session.commit()
         optimize_database()
         state["last_hourly"] = time.time()
 
