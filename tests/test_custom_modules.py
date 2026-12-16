@@ -175,6 +175,7 @@ def test_files_are_served_on_the_module_origin(client, admin_h):
     assert f"connect-src {EXT}/kanban/1.0.0/ https://api.example.com;" in csp
     assert "frame-ancestors https://notes.example.test" in csp and "default-src 'none'" in csp
     assert r.headers["X-Content-Type-Options"] == "nosniff" and "Set-Cookie" not in r.headers
+    assert r.headers["Cache-Control"] == "no-cache, no-transform"  # no Cloudflare Rocket Loader or beacon
     js = client.get("/kanban/1.0.0/js/app.js", headers=HOST)
     assert js.status_code == 200 and js.headers["Content-Type"].startswith("text/javascript")
     assert "immutable" in js.headers["Cache-Control"]
