@@ -119,5 +119,14 @@ class Config:
     # Tests set this to allow http:// CIMD URLs on localhost; never in production.
     OAUTH_CIMD_ALLOW_PRIVATE = _bool("OAUTH_CIMD_ALLOW_PRIVATE", False)
 
+    # Custom modules (app/modules/custom): packages live under MODULES_DIR and are served on their own origin,
+    # MODULES_EXT_ORIGIN (one more domain of this app, e.g. https://notes-ext.cat2.link). Unset: packages can be
+    # installed but aren't served, so the apps can't open them.
+    MODULES_DIR = os.environ.get("MODULES_DIR", os.path.join(DATA_DIR, "modules"))
+    MODULES_EXT_ORIGIN = os.environ.get("MODULES_EXT_ORIGIN", "").rstrip("/") or None
+    MODULE_MAX_ZIP_MB = float(os.environ.get("MODULE_MAX_ZIP_MB", "10"))
+    MODULE_MAX_UNZIPPED_MB = float(os.environ.get("MODULE_MAX_UNZIPPED_MB", "25"))
+    MODULE_MAX_FILES = int(os.environ.get("MODULE_MAX_FILES", "500"))
+
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")

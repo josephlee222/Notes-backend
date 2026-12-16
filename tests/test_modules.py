@@ -1,8 +1,12 @@
 """Feature modules: the admin's policy, each user's choice, and what turning one off refuses (API and MCP)."""
 import io
+from datetime import date, timedelta
 
 from .conftest import login
 from .test_mcp import call, mcp_client, new_note, pat, rpc  # noqa: F401 (fixture)
+
+# Agenda ranges run to tomorrow, so notes made today (its "recent edits") are inside them whatever the date.
+TOMORROW = (date.today() + timedelta(days=1)).isoformat()
 
 
 def mods(client, h):
@@ -88,10 +92,10 @@ def test_mcp_tools_follow_modules(app, client, user_h, mcp_client):  # noqa: F81
     assert err and "Templates are turned off" in text
 
     new_note(client, user_h, title="Due", content="- [ ] pay 📅 2026-12-15", reminder_at="2026-12-15T09:00:00Z")
-    text, _ = call(mcp_client, token, "agenda", start="2026-12-14", end="2026-12-16")
+    text, _ = call(mcp_client, token, "agenda", start="2026-12-14", end=TOMORROW)
     assert "Tasks due" in text
     client.put("/api/modules/tasks", headers=user_h, json={"enabled": False})
-    text, err = call(mcp_client, token, "agenda", start="2026-12-14", end="2026-12-16")
+    text, err = call(mcp_client, token, "agenda", start="2026-12-14", end=TOMORROW)
     assert not err and "Due" in text and "Tasks due" not in text
 
     from app.models import McpAudit
@@ -124,7 +128,7 @@ def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
     token = pat(client, user_h)
     assert client.post("/api/notebooks", headers=user_h, json={"label": "Book"}).status_code in (200, 201)
     assert client.get("/api/public/u/alice").status_code == 200
-    text, _ = call(mcp_client, token, "agenda", start="2026-12-14", end="2026-12-16")
+    text, _ = call(mcp_client, token, "agenda", start="2026-12-14", end=TOMORROW)
     assert "Reminders:" in text
 
     off("comments")
@@ -138,7 +142,7 @@ def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
     assert client.get("/api/public/og/u/alice").status_code == 404
 
     off("reminders")
-    text, err = call(mcp_client, token, "agenda", start="2026-12-14", end="2026-12-16")
+    text, err = call(mcp_client, token, "agenda", start="2026-12-14", end=TOMORROW)
     assert not err and "Reminders" not in text and "N" in text
     assert call(mcp_client, token, "set_reminder", note_id=n["id"], reminder_at=None)[1]
     assert client.post("/api/push/subscribe", headers=user_h, json={}).status_code == 403

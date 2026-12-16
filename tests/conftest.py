@@ -11,6 +11,7 @@ def app(tmp_path):
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path}/test.db",
         "UPLOAD_FOLDER": str(tmp_path / "uploads"),
+        "MODULES_DIR": str(tmp_path / "modules"),
         "ADMIN_USERNAME": "admin",
         "ADMIN_PASSWORD": "adminpass",
         "ALLOW_REGISTRATION": True,

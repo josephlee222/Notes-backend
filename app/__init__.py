@@ -49,6 +49,9 @@ def create_app(config_overrides=None):
     from .mcp_proxy import wrap as wrap_mcp_host
 
     wrap_mcp_host(app)
+    from .modules.custom.ext_host import wrap as wrap_module_host
+
+    wrap_module_host(app)
 
     db.init_app(app)
     migrate.init_app(app, db, directory=MIGRATIONS_DIR, render_as_batch=True)
