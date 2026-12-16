@@ -1,7 +1,8 @@
 #!/bin/sh
 set -e
 mkdir -p "${DATA_DIR:-/data}/uploads"
-flask db upgrade
+# "heads": the core branch and every module's branch (app/modules/<id>/migrations).
+flask db upgrade heads
 # Full-text search index: derived from the notes table, so (re)built here rather than in migrations.
 flask search-index
 flask bootstrap-admin

@@ -28,7 +28,7 @@ def register_cli(app):
     @app.cli.command("search-index")
     @click.option("--no-check", is_flag=True, help="Skip the integrity check of an existing index.")
     def search_index_cmd(no_check):
-        """Create or repair the full-text search index (run after `flask db upgrade`)."""
+        """Create or repair the full-text search index (run after `flask db upgrade heads`)."""
         from .search_index import ensure_search_index
         click.echo(f"Search index: {ensure_search_index(check=not no_check)}")
 

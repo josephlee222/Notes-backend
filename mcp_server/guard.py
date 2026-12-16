@@ -47,7 +47,7 @@ class Call:
         return self.grant.name if self.grant.kind == "oauth" else f"{self.grant.name} (access token)"
 
     def module_on(self, module_id):
-        """Whether a switchable feature module (app/modules.py) is on for this user."""
+        """Whether a switchable feature module (app/modules/__init__.py) is on for this user."""
         if self._modules is None:
             self._modules = modules.effective(self.user)
         return self._modules.get(module_id, {"enabled": True})["enabled"]

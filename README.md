@@ -13,7 +13,7 @@ Production: `https://notes-api.cat2.link`. Frontend: `https://notes.cat2.link`.
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 export FLASK_APP=wsgi.py ADMIN_USERNAME=admin ADMIN_PASSWORD=changeme
-flask db upgrade && flask bootstrap-admin
+flask db upgrade heads && flask bootstrap-admin
 flask run --port 5000
 pip install pytest && pytest -q
 ```
@@ -82,8 +82,25 @@ Admin from the CLI: `flask create-admin <username>` (prompts for a password).
 
 ## Migrations
 
-Edit `app/models.py`, then `flask db migrate -m "describe change"` and commit the file in `migrations/versions/`.
-The container runs `flask db upgrade` on every start.
+Migrations are split into branches: `core` (in `migrations/versions/`) and one per feature module that has tables
+(`ai`, `comments`, `live`, `marketplace`, `notebooks`), each in `app/modules/<id>/migrations/` and labelled with the
+module's id. Alembic finds them all (`_module_migrations` in `app/__init__.py` sets `version_locations`), and each
+module branch depends on the core revision its tables stand on.
+
+Edit `app/models.py`, then name the branch the change belongs to, and commit the new file it writes:
+
+```sh
+flask db migrate -m "describe change" --head core@head        # users, notes and everything else
+flask db migrate -m "describe change" --head comments@head    # lands in app/modules/comments/migrations/
+```
+
+A module that gets its first table starts a branch: a revision with `down_revision = None`,
+`branch_labels = ("<id>",)` and `depends_on` the current core head, in `app/modules/<id>/migrations/` (copy one of
+the existing ones). The existing branches start with an empty revision that adopts tables the core branch created
+earlier, so no data moved. Switching a module on or off never changes the schema: every table always exists.
+
+The container runs `flask db upgrade heads` (every branch) on every start; plain `flask db upgrade` stops with
+"multiple heads". To undo one branch: `flask db downgrade <id>@-1`.
 
 ## Deploy (Coolify)
 
@@ -522,7 +539,7 @@ responses include `label_colors` for the notebook's label and labels nested unde
 
 Some features can be switched on or off: Tasks, Calendar, Reminders, Graph, Templates, the Template marketplace
 (which needs Templates), Public notebooks, Comments, Locked notes, File attachments, Voice notes and drawing
-(`media`), Diagrams, Maths, Live editing and AI apps. Every built-in module is in `ALL_MODULES`, and every MCP tool belongs to a module or to `CORE_TOOLS` (a test checks). The ids match the web app's `src/modules/<id>/` folders; the list lives in `app/modules.py`. The admin
+(`media`), Diagrams, Maths, Live editing and AI apps. Every built-in module is in `ALL_MODULES`, and every MCP tool belongs to a module or to `CORE_TOOLS` (a test checks). The ids match the web app's `src/modules/<id>/` folders; the list lives in `app/modules/__init__.py`. The admin
 sets a policy per module and each user chooses within it:
 
 | Policy | Means |

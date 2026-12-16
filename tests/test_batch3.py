@@ -248,7 +248,7 @@ def test_folder_migration(app, tmp_path):
     c.commit()
     c.close()
     with a.app_context():
-        upgrade()
+        upgrade(revision="heads")
     c = sqlite3.connect(db_path)
     rows = {r[0]: (json.loads(r[1]), r[2], r[3]) for r in c.execute("SELECT id, tags, folder, synced_at FROM notes")}
     assert rows["a"][:2] == (["Work"], None) and rows["b"][:2] == (["x", "Projects"], None)

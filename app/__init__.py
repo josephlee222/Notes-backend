@@ -22,6 +22,16 @@ sqlite3.register_adapter(date, lambda d: d.isoformat())
 MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "migrations")
 
 
+@migrate.configure
+def _module_migrations(config):
+    """Alembic finds the core revisions in migrations/versions and each module's branch in its own folder."""
+    from .modules import migration_dirs
+
+    config.set_main_option("path_separator", "os")
+    config.set_main_option("version_locations", os.pathsep.join([os.path.join(MIGRATIONS_DIR, "versions"), *migration_dirs()]))
+    return config
+
+
 def create_app(config_overrides=None):
     app = Flask(__name__)
     from .json_provider import OrjsonProvider

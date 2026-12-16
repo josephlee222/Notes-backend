@@ -5,7 +5,7 @@ Measure the API the way production runs it (gunicorn 2 workers x 4 threads, SQLi
 
     pip install -r requirements.txt httpx
     export DATA_DIR=/tmp/perf-data FLASK_APP=wsgi.py ADMIN_USERNAME=admin ADMIN_PASSWORD=adminpass123
-    flask db upgrade && flask search-index && flask bootstrap-admin
+    flask db upgrade heads && flask search-index && flask bootstrap-admin
     gunicorn --bind 127.0.0.1:5000 --workers 2 --threads 4 --config gunicorn.conf.py wsgi:app &
     python scripts/perf/seed.py              # PERF_BIG=300 for a quick run
     python scripts/perf/bench.py             # or: bench.py sync live   (name filters), bench.py --smoke
