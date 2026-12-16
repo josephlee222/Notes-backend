@@ -604,6 +604,30 @@ class UserModule(db.Model):
     user = db.relationship("User", backref=db.backref("module_choices", cascade="all, delete-orphan", lazy="dynamic"))
 
 
+class ModulePackage(db.Model):
+    """One installed version of a custom module (app/modules/custom). Its files are in MODULES_DIR/<id>/<version>/.
+
+    The active version is the one the apps open; the one before it is kept (inactive) so an update can be undone."""
+    __tablename__ = "module_packages"
+
+    module_id = db.Column(db.String(40), primary_key=True)
+    version = db.Column(db.String(40), primary_key=True)
+    active = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    name = db.Column(db.String(60), nullable=False)
+    host_api = db.Column(db.Integer, nullable=False)
+    # module.json as checked on install (JSON object).
+    manifest_json = db.Column("manifest", db.Text, nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    files = db.Column(db.Integer, nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False)
+    installed_by = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    installed_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    @property
+    def manifest(self):
+        return json.loads(self.manifest_json)
+
+
 class OAuthClient(db.Model):
     """An OAuth client: registered through DCR, or identified by a Client ID Metadata Document URL."""
     __tablename__ = "oauth_clients"

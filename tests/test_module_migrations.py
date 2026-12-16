@@ -17,8 +17,8 @@ def _script(app):
 def test_every_module_branch_is_found_and_named_after_its_module(app):
     script = _script(app)
     dirs = {os.path.basename(os.path.dirname(d)) for d in migration_dirs()}
-    assert dirs == {"ai", "comments", "live", "marketplace", "notebooks"}
-    assert dirs <= set(ALL_MODULES)
+    assert dirs == {"ai", "comments", "custom", "live", "marketplace", "notebooks"}
+    assert dirs <= set(ALL_MODULES) | {"custom"}  # custom: the tables for installed custom modules
     labels = set()
     for rev in script.walk_revisions():
         if rev.branch_labels:

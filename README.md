@@ -578,3 +578,20 @@ For AI apps, the module's MCP tools disappear from the tool list and refuse call
 leaves out tasks while Tasks is off and reminders while Reminders is off, `set_reminder` shows no agenda card while
 Calendar is off, `set_note_properties` refuses `is_template` while Templates is off, and `create_note` refuses `template_id` while Templates is off. Templates
 themselves are ordinary notes, so they keep syncing.
+
+### Custom modules
+
+Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
+(multipart `file`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before the last update) and
+`DELETE /api/admin/modules/packages/<id>` (files, policy and choices). The zip holds `module.json` (id, name, version,
+`hostApi`, entry, icon, permissions, slots, network; see the module's docstring) and static files; paths, links, file
+types, file count and unpacked size are checked, and nothing in it runs on the server. Files go to
+`MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept.
+A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
+version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too.
+
+`app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
+`https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<file>`, each page with a CSP that allows
+only that module's own path and its declared `network` hosts, `frame-ancestors` = the web app (`FRONTEND_URL`,
+`CORS_ORIGINS`), `nosniff`, no cookies. `module.json`, unknown paths and the API answer 404 on that host. Unset, packages
+install but aren't served.

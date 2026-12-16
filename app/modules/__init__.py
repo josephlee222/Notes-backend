@@ -34,7 +34,7 @@ class ModuleOff(Exception):
     """Raised by require() when a module is off for the user; the API answers 403 with code module_disabled."""
 
     def __init__(self, module_id, reason):
-        super().__init__(f"{MODULES[module_id].name} is turned off for this account")
+        super().__init__(f"{switchable()[module_id].name} is turned off for this account")
         self.module = module_id
         self.reason = reason
 
@@ -50,6 +50,8 @@ class Module:
     # False: the feature is a module (its tools are tagged) but can't be switched off yet, so it is on for everyone
     # and isn't listed to the apps. Later phases flip these.
     switchable: bool = True
+    # A custom module (app/modules/custom): installed by an admin, off until the admin picks a policy.
+    custom: bool = False
 
 
 def _m(id, name, *tools, **kw):
@@ -94,10 +96,23 @@ CORE_TOOLS = frozenset({
 })
 
 
-def policies():
+def custom_modules():
+    """{id: Module} for the custom modules installed now (their active versions), by name."""
+    from .custom import active_packages
+
+    return {mid: Module(mid, row.name, default_policy="off", custom=True) for mid, row in active_packages().items()}
+
+
+def switchable():
+    """Every module people and admins can switch: the built-in ones, then the installed custom ones."""
+    return {**MODULES, **custom_modules()}
+
+
+def policies(mods=None):
     """{module id: policy} for every module, the admin's choice or the module's default."""
+    mods = switchable() if mods is None else mods
     rows = dict(db.session.query(ModulePolicy.module_id, ModulePolicy.policy).all())
-    return {mid: rows.get(mid) if rows.get(mid) in POLICIES else m.default_policy for mid, m in MODULES.items()}
+    return {mid: rows.get(mid) if rows.get(mid) in POLICIES else m.default_policy for mid, m in mods.items()}
 
 
 def choices(user_id):
@@ -110,11 +125,12 @@ def effective(user, pol=None, mine=None):
 
     locked: the user can't change it (the admin's policy decides). reason: why it is off or locked, for the apps to
     show: "admin_off", "admin_on", "requires:<id>", or None."""
-    pol = policies() if pol is None else pol
+    mods = switchable()
+    pol = policies(mods) if pol is None else pol
     mine = choices(user.id) if mine is None else mine
     out = {}
-    for mid, m in MODULES.items():  # requires come first in MODULES, so their result is known
-        p = pol[mid]
+    for mid, m in mods.items():  # requires come first in MODULES, so their result is known
+        p = pol.get(mid, m.default_policy)
         if p == "off":
             on, locked, reason = False, True, "admin_off"
         elif p == "always_on":
@@ -129,9 +145,8 @@ def effective(user, pol=None, mine=None):
 
 
 def enabled(user, module_id):
-    if module_id not in MODULES:
-        return True
-    return effective(user)[module_id]["enabled"]
+    state = effective(user).get(module_id)
+    return True if state is None else state["enabled"]
 
 
 def enabled_by_id(user_id, module_id):
@@ -139,7 +154,9 @@ def enabled_by_id(user_id, module_id):
     such as live editing exchanges (about one a second per open editor)."""
     m = MODULES.get(module_id)
     if m is None:
-        return True
+        m = custom_modules().get(module_id)
+        if m is None:
+            return True
     row = db.session.get(ModulePolicy, module_id)
     p = row.policy if row is not None and row.policy in POLICIES else m.default_policy
     if p == "off":
@@ -164,12 +181,19 @@ def enabled_for_users(user_ids, module_id):
 
 
 def as_list(user):
-    """The modules list sent to the apps (in /api/auth/me): one entry per switchable module."""
-    return [{"id": mid, **state} for mid, state in effective(user).items()]
+    """The modules list sent to the apps (in /api/auth/me): one entry per switchable module. A custom module's entry
+    also has "custom": what the apps need to show and open it (app/modules/custom app_info)."""
+    from .custom import active_packages, app_info
+
+    packages = active_packages()
+    return [{"id": mid, **state, **({"custom": app_info(packages[mid])} if mid in packages else {})}
+            for mid, state in effective(user).items()]
 
 
 def require(user, module_id):
-    state = effective(user)[module_id]
+    state = effective(user).get(module_id)
+    if state is None:
+        return
     if not state["enabled"]:
         raise ModuleOff(module_id, state["reason"])
 
@@ -197,7 +221,7 @@ def set_choice(user, module_id, on):
         raise ValueError("locked")
     todo = [module_id]
     if on:
-        stack = list(MODULES[module_id].requires)
+        stack = list(switchable()[module_id].requires)
         while stack:
             dep = stack.pop()
             if not state[dep]["enabled"]:
@@ -226,7 +250,14 @@ def set_policy(module_id, policy):
 
 def admin_summary():
     """Each module with its policy and how many active users have it on."""
-    pol = policies()
+    from .custom import ModulePackage, active_packages, app_info
+
+    mods = switchable()
+    pol = policies(mods)
+    packages = active_packages()
+    kept = {mid for (mid,) in db.session.query(ModulePackage.module_id).filter(ModulePackage.active.is_(False))}
+    names = dict(db.session.query(User.id, User.username).filter(
+        User.id.in_([p.installed_by for p in packages.values() if p.installed_by])).all()) if packages else {}
     total = User.query.filter(User.is_active.is_(True)).count()
     counts = {}
     rows = (db.session.query(UserModule.module_id, UserModule.enabled, db.func.count())
@@ -235,12 +266,18 @@ def admin_summary():
     for mid, on, n in rows:
         counts.setdefault(mid, {})[bool(on)] = n
     out = []
-    for mid, m in MODULES.items():
+    for mid, m in mods.items():
         p, c = pol[mid], counts.get(mid, {})
         users_on = {"off": 0, "always_on": total, "available": c.get(True, 0),
                     "default_on": total - c.get(False, 0)}[p]
-        out.append({"id": mid, "name": m.name, "policy": p, "default_policy": m.default_policy,
-                    "requires": list(m.requires), "users_on": users_on, "users_total": total})
+        entry = {"id": mid, "name": m.name, "policy": p, "default_policy": m.default_policy,
+                 "requires": list(m.requires), "users_on": users_on, "users_total": total}
+        if m.custom:
+            row = packages[mid]
+            entry["custom"] = {**app_info(row), "size": row.size, "files": row.files,
+                               "installed_at": row.installed_at.isoformat() + "Z",
+                               "installed_by": names.get(row.installed_by), "can_undo": mid in kept}
+        out.append(entry)
     return out
 
 
@@ -250,7 +287,7 @@ bp = Blueprint("modules", __name__, url_prefix="/api")
 
 
 def _module(module_id):
-    if module_id not in MODULES:
+    if module_id not in switchable():
         raise APIError("No such module", 404)
     return module_id
 
@@ -274,8 +311,9 @@ def switch(user, module_id):
         why = str(e)
         if why == "locked":
             raise APIError("Your admin manages this module", 403)
-        dep = MODULES[why.split(":", 1)[1]].name
-        raise APIError(f"{MODULES[module_id].name} needs {dep}, which your admin has turned off", 409)
+        mods = switchable()
+        dep = mods[why.split(":", 1)[1]].name
+        raise APIError(f"{mods[module_id].name} needs {dep}, which your admin has turned off", 409)
     return jsonify(as_list(user))
 
 
@@ -293,6 +331,47 @@ def admin_set(admin, module_id):
     if policy not in POLICIES:
         raise APIError("policy must be one of: " + ", ".join(POLICIES))
     set_policy(module_id, policy)
+    return jsonify(admin_summary())
+
+
+@bp.post("/admin/modules/packages")
+@admin_required
+def admin_install(admin):
+    """Install a custom module, or a new version of one: multipart "file" (a zip), or the zip as the body."""
+    from .custom import PackageError, install
+
+    upload = request.files.get("file")
+    data = upload.read() if upload else request.get_data(cache=False)
+    if not data:
+        raise APIError("Send the module's zip file")
+    try:
+        row = install(data, admin, set(ALL_MODULES))
+    except PackageError as e:
+        raise APIError(str(e), 422) from None
+    return jsonify({"installed": {"id": row.module_id, "version": row.version}, "modules": admin_summary()}), 201
+
+
+@bp.post("/admin/modules/packages/<module_id>/undo")
+@admin_required
+def admin_undo(admin, module_id):
+    """Go back to the version that ran before the last update."""
+    from .custom import PackageError, use_previous
+
+    try:
+        use_previous(module_id)
+    except PackageError as e:
+        raise APIError(str(e), 409) from None
+    return jsonify(admin_summary())
+
+
+@bp.delete("/admin/modules/packages/<module_id>")
+@admin_required
+def admin_remove(admin, module_id):
+    """Remove a custom module: its files, its policy and everyone's choice."""
+    from .custom import remove
+
+    if not remove(module_id):
+        raise APIError("No such custom module", 404)
     return jsonify(admin_summary())
 
 
