@@ -127,6 +127,10 @@ class Config:
     MODULE_MAX_ZIP_MB = float(os.environ.get("MODULE_MAX_ZIP_MB", "10"))
     MODULE_MAX_UNZIPPED_MB = float(os.environ.get("MODULE_MAX_UNZIPPED_MB", "25"))
     MODULE_MAX_FILES = int(os.environ.get("MODULE_MAX_FILES", "500"))
+    # Calls custom modules make for the signed-in person (app/modules/custom/rpc.py), per person and module.
+    MODULE_CALLS_PER_MINUTE = int(os.environ.get("MODULE_CALLS_PER_MINUTE", "240"))
+    MODULE_WRITES_PER_MINUTE = int(os.environ.get("MODULE_WRITES_PER_MINUTE", "30"))
+    MODULE_WRITES_PER_DAY = int(os.environ.get("MODULE_WRITES_PER_DAY", "1000"))
 
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")

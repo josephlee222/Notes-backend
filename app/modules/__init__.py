@@ -182,11 +182,17 @@ def enabled_for_users(user_ids, module_id):
 
 def as_list(user):
     """The modules list sent to the apps (in /api/auth/me): one entry per switchable module. A custom module's entry
-    also has "custom": what the apps need to show and open it (app/modules/custom app_info)."""
+    also has "custom": what the apps need to show and open it (app/modules/custom app_info), plus "granted": the
+    permissions this person agreed to (the apps ask again when the active version wants more)."""
     from .custom import active_packages, app_info
 
     packages = active_packages()
-    return [{"id": mid, **state, **({"custom": app_info(packages[mid])} if mid in packages else {})}
+    allowed = {}
+    if packages:
+        from .custom.rpc import grants_for
+        allowed = grants_for(user.id)
+    return [{"id": mid, **state,
+             **({"custom": {**app_info(packages[mid]), "granted": allowed.get(mid, [])}} if mid in packages else {})}
             for mid, state in effective(user).items()]
 
 
