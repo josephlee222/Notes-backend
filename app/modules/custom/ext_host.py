@@ -103,10 +103,11 @@ class ExtHost:
                    "Content-Security-Policy": module_csp(self.origin, module_id, version,
                                                          manifest.get("network", []), self.frame_ancestors)}
         if ext in (".html",):
-            # Pages are checked each time, so a removed module stops opening at once. no-transform keeps Cloudflare
+            # Kept for a few minutes in the browser only, so a note with many of a module's code blocks asks once
+            # (a removed module is gone from the app at once either way). no-transform keeps Cloudflare
             # from rewriting them (Rocket Loader, the analytics beacon): the page's CSP would block what it adds,
             # and Rocket Loader stops the module's own scripts from running.
-            headers["Cache-Control"] = "no-cache, no-transform"
+            headers["Cache-Control"] = "private, max-age=300, no-transform"
         f = open(path, "rb")
         headers["Content-Length"] = str(os.fstat(f.fileno()).st_size)
         resp = Response(wrap_file(environ, f), headers=headers, direct_passthrough=True)

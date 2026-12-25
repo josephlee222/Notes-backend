@@ -318,7 +318,8 @@ def consent(user, module_id):
 @bp.get("/admin/modules/<module_id>/audit")
 @admin_required
 def admin_audit(admin, module_id):
-    """The module's recent calls (newest first, up to 200) and counts by method and outcome for the last 7 days."""
+    """The module's recent calls (newest first, up to 200) and counts by method and outcome for the last 7 days.
+    kept_days: how long calls are kept."""
     from ...models import User
 
     since = utcnow() - timedelta(days=7)
@@ -328,6 +329,7 @@ def admin_audit(admin, module_id):
               .filter(ModuleAudit.module_id == module_id, ModuleAudit.created_at > since)
               .group_by(ModuleAudit.method, ModuleAudit.outcome).all())
     return jsonify({
+        "kept_days": current_app.config["MCP_AUDIT_RETENTION_DAYS"],
         "calls": [{"at": iso(a.created_at), "user": name, "method": a.method, "kind": a.kind, "outcome": a.outcome,
                    "note_id": a.note_id, "count": a.count, "version": a.version} for a, name in rows],
         "week": [{"method": m, "outcome": o, "count": c} for m, o, c in totals],

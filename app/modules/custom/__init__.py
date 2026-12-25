@@ -11,7 +11,8 @@ module.json:
   version    semver (1.2.3); hostApi: the slot and SDK contract it was built for (HOST_APIS)
   entry      the page the apps open (default index.html); icon: optional .svg or .png in the package
   permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage, events ("ui" is implied)
-  slots      where it shows: page, settings, panel, codeblock (with a language), note_action, command
+  slots      where it shows, each {type, entry?}: page, panel and note_action (title), codeblock (language; title and
+             template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
   network    https origins it may connect to besides its own files (its frames' connect-src)
 """
 import hashlib
@@ -35,6 +36,8 @@ VERSION_RE = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(
 LANG_RE = re.compile(r"^[a-z][a-z0-9-]{0,29}$")
 PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "events")
 SLOT_TYPES = ("page", "settings", "panel", "codeblock", "note_action", "command")
+# Longest starting text for a new code block.
+MAX_TEMPLATE = 2000
 # Fenced code languages the apps render themselves.
 BUILT_IN_LANGUAGES = {"mermaid", "math", "latex", "katex", "tex"}
 # Ids kept for built-in modules that may come later.
@@ -127,7 +130,16 @@ def check_manifest(m, files, builtin_ids):
                 raise PackageError("module.json: a codeblock slot needs its own \"language\" (letters, digits, "
                                    "dashes; not mermaid or math)")
             slot["language"] = lang
-        key = (slot["type"], slot.get("language"), slot.get("title"))
+            # What the apps' Insert menu calls the block, and the text a new one starts with.
+            slot["title"] = _text(s, "title", 40, required=False) or f"{out['name']} block"
+            template = s.get("template")
+            if template is not None:
+                if not isinstance(template, str) or len(template) > MAX_TEMPLATE or "```" in template:
+                    raise PackageError(f"module.json: a codeblock slot's \"template\" must be text of up to {MAX_TEMPLATE} "
+                                       "characters without ```")
+                slot["template"] = template.strip("\n")
+        # One renderer per language, one entry per title elsewhere.
+        key = (slot["type"], slot.get("language") or slot.get("title"))
         if key in seen or (slot["type"] in ("page", "settings") and any(k[0] == slot["type"] for k in seen)):
             raise PackageError(f"module.json: the {slot['type']} slot is listed twice")
         seen.add(key)

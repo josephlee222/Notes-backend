@@ -588,7 +588,9 @@ Admins install modules made outside the app from a zip (`app/modules/custom`): `
 types, file count and unpacked size are checked, and nothing in it runs on the server. Files go to
 `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept.
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
-version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too.
+version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
+the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new
+blocks), `panel` and `note_action` (with a `title`); `settings` and `command` are accepted and not shown yet.
 
 `app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
 `https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<file>`, each page with a CSP that allows
@@ -604,4 +606,5 @@ Modules never hold the person's token. They ask the app (postMessage), and the a
 `custom.granted`), `not_declared` for permissions the manifest didn't list, `module_disabled` when it is off, `locked`
 for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
 `MODULE_WRITES_PER_DAY` (1000). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
-`GET /api/admin/modules/<id>/audit` shows them. Text changes save a version named "<module> (module)".
+`GET /api/admin/modules/<id>/audit` returns the newest 200, a 7-day summary and `kept_days` (Admin › Features ›
+Activity). Text changes save a version named "<module> (module)".

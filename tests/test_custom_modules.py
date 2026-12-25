@@ -144,6 +144,12 @@ def _symlink_zip():
     (package(manifest(slots=[])), "\"slots\""),
     (package(manifest(slots=[{"type": "codeblock", "language": "mermaid"}])), "codeblock"),
     (package(manifest(slots=[{"type": "page"}, {"type": "page"}])), "listed twice"),
+    (package(manifest(slots=[{"type": "codeblock", "language": "kanban"},
+                             {"type": "codeblock", "language": "kanban", "title": "Again"}])), "listed twice"),
+    (package(manifest(slots=[{"type": "codeblock", "language": "kanban", "template": "```\nx"}])), "template"),
+    (package(manifest(slots=[{"type": "codeblock", "language": "kanban", "template": "x" * 2001}])), "template"),
+    (package(manifest(slots=[{"type": "panel"}])), "\"title\""),
+    (package(manifest(slots=[{"type": "note_action"}])), "\"title\""),
     (package(manifest(network=["http://api.example.com"])), "https origin"),
     (package(manifest(network=["https://api.example.com/path"])), "https origin"),
     (package(manifest(entry="main.html")), "\"entry\""),
@@ -175,7 +181,7 @@ def test_files_are_served_on_the_module_origin(client, admin_h):
     assert f"connect-src {EXT}/kanban/1.0.0/ https://api.example.com;" in csp
     assert "frame-ancestors https://notes.example.test" in csp and "default-src 'none'" in csp
     assert r.headers["X-Content-Type-Options"] == "nosniff" and "Set-Cookie" not in r.headers
-    assert r.headers["Cache-Control"] == "no-cache, no-transform"  # no Cloudflare Rocket Loader or beacon
+    assert r.headers["Cache-Control"] == "private, max-age=300, no-transform"  # no Cloudflare Rocket Loader or beacon
     js = client.get("/kanban/1.0.0/js/app.js", headers=HOST)
     assert js.status_code == 200 and js.headers["Content-Type"].startswith("text/javascript")
     assert "immutable" in js.headers["Cache-Control"]
@@ -188,3 +194,22 @@ def test_files_are_served_on_the_module_origin(client, admin_h):
     assert client.get("/kanban/1.0.0/index.html").status_code == 404
     client.delete("/api/admin/modules/packages/kanban", headers=admin_h)
     assert client.get("/kanban/1.0.0/", headers=HOST).status_code == 404
+
+
+def test_note_slots_reach_the_apps(client, admin_h, user_h):
+    """Code blocks, side panels and note menu actions: what the apps need to show them comes with the modules list."""
+    slots = [{"type": "codeblock", "language": "kanban", "title": "Kanban board", "template": "To do\n- First card\n"},
+             {"type": "codeblock", "language": "lanes"},
+             {"type": "panel", "title": "Board", "entry": "panel.html"},
+             {"type": "note_action", "title": "Add to board", "entry": "action.html"}]
+    files = {"index.html": "x", "panel.html": "x", "action.html": "x"}
+    assert install(client, admin_h, package(manifest(slots=slots), files)).status_code == 201
+    client.put("/api/admin/modules/kanban", headers=admin_h, json={"policy": "default_on"})
+    got = me_module(client, user_h, "kanban")["custom"]["slots"]
+    assert got == [
+        {"type": "codeblock", "entry": "index.html", "language": "kanban", "title": "Kanban board",
+         "template": "To do\n- First card"},
+        {"type": "codeblock", "entry": "index.html", "language": "lanes", "title": "Kanban block"},
+        {"type": "panel", "entry": "panel.html", "title": "Board"},
+        {"type": "note_action", "entry": "action.html", "title": "Add to board"},
+    ]
