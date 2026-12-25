@@ -10,10 +10,12 @@ module.json:
   name       shown to people (1 to 60 characters); summary: optional, up to 200
   version    semver (1.2.3); hostApi: the slot and SDK contract it was built for (HOST_APIS)
   entry      the page the apps open (default index.html); icon: optional .svg or .png in the package
-  permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage, events ("ui" is implied)
+  permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), events (hear
+             of note changes while open), webhooks ("ui" is implied)
   slots      where it shows, each {type, entry?}: page, panel and note_action (title), codeblock (language; title and
              template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
   network    https origins it may connect to besides its own files (its frames' connect-src)
+  webhook    with the webhooks permission: {url, events?, include?}, where note changes are sent (webhooks.py)
 """
 import hashlib
 import io
@@ -28,13 +30,14 @@ import zipfile
 from flask import current_app
 
 from ...extensions import db
-from ...models import ModuleGrant, ModulePackage, ModulePolicy, UserModule
+from ...models import ModuleData, ModuleGrant, ModulePackage, ModulePolicy, UserModule
+from . import webhooks
 
 HOST_APIS = (1,)
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{2,31}$")
 VERSION_RE = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(-[0-9A-Za-z.-]{1,20})?$")
 LANG_RE = re.compile(r"^[a-z][a-z0-9-]{0,29}$")
-PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "events")
+PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "events", "webhooks")
 SLOT_TYPES = ("page", "settings", "panel", "codeblock", "note_action", "command")
 # Longest starting text for a new code block.
 MAX_TEMPLATE = 2000
@@ -155,7 +158,44 @@ def check_manifest(m, files, builtin_ids):
             raise PackageError(f"module.json: \"{origin}\" in \"network\" must be an https origin, like "
                                "https://api.example.com (no path, no wildcard)")
         out["network"].append(origin)
+
+    hook = m.get("webhook")
+    if (hook is not None) != ("webhooks" in out["permissions"]):
+        raise PackageError("module.json: \"webhook\" and the \"webhooks\" permission go together")
+    if hook is not None:
+        out["webhook"] = _check_webhook(hook, out["permissions"])
     return out
+
+
+def _check_webhook(hook, permissions):
+    if not isinstance(hook, dict):
+        raise PackageError("module.json: \"webhook\" must be an object with a \"url\"")
+    url = hook.get("url")
+    schemes = "https?" if current_app.config["MODULE_WEBHOOK_ALLOW_PRIVATE"] else "https"
+    if not isinstance(url, str) or len(url) > 500 or \
+            not re.match(rf"^{schemes}://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{{1,5}})?(/[!-~]*)?$", url) or "#" in url:
+        raise PackageError("module.json: the webhook's \"url\" must be an https address, like "
+                           "https://hooks.example.com/notes")
+    events = hook.get("events", list(webhooks.EVENTS))
+    if not isinstance(events, list) or not events or any(e not in webhooks.EVENTS for e in events):
+        raise PackageError("module.json: the webhook's \"events\" may hold " + ", ".join(webhooks.EVENTS))
+    include = hook.get("include", "ids")
+    if include not in ("ids", "note"):
+        raise PackageError("module.json: the webhook's \"include\" must be ids or note")
+    if include == "note" and "notes.read" not in permissions:
+        raise PackageError("module.json: a webhook that includes the note also needs notes.read")
+    return {"url": url, "events": [e for e in webhooks.EVENTS if e in events], "include": include}
+
+
+def hook_permission(hook):
+    """The webhooks permission as people agree to it: what is sent and to which host. Sending more, or somewhere
+    else, therefore asks them again."""
+    return f"webhooks:{hook['include']}:{webhooks.host_of(hook['url'])}"
+
+
+def asks(manifest):
+    """The permissions people are asked for."""
+    return [hook_permission(manifest["webhook"]) if p == "webhooks" else p for p in manifest["permissions"]]
 
 
 def _member_path(info):
@@ -255,6 +295,7 @@ def install(data, admin, builtin_ids):
                         size=sum(len(b) for b in files.values()), files=len(files),
                         sha256=hashlib.sha256(data).hexdigest(), installed_by=admin.id)
     db.session.add(row)
+    webhooks.sync_hook(mid, manifest)
     db.session.commit()
     return row
 
@@ -268,11 +309,13 @@ def use_previous(module_id):
     shutil.rmtree(package_dir(module_id, newest.version), ignore_errors=True)
     db.session.delete(newest)
     previous.active = True
+    webhooks.sync_hook(module_id, previous.manifest)
     db.session.commit()
 
 
 def remove(module_id):
-    """Remove a custom module: its files, versions, policy and everyone's choice. Returns False if not installed."""
+    """Remove a custom module: its files, versions, policy, everyone's choice, and what it kept for them. Returns
+    False if not installed. (Turning it off instead keeps all of that.)"""
     rows = ModulePackage.query.filter_by(module_id=module_id).all()
     if not rows:
         return False
@@ -281,6 +324,8 @@ def remove(module_id):
     ModulePolicy.query.filter_by(module_id=module_id).delete()
     UserModule.query.filter_by(module_id=module_id).delete()
     ModuleGrant.query.filter_by(module_id=module_id).delete()
+    ModuleData.query.filter_by(module_id=module_id).delete()
+    webhooks.drop(module_id)
     db.session.commit()
     shutil.rmtree(os.path.join(current_app.config["MODULES_DIR"], module_id), ignore_errors=True)
     return True
@@ -304,6 +349,6 @@ def app_info(row):
     m = row.manifest
     return {k: v for k, v in {
         "name": m["name"], "summary": m.get("summary"), "version": row.version, "hostApi": row.host_api,
-        "base": base_url(row), "entry": m["entry"], "icon": m.get("icon"), "permissions": m["permissions"],
+        "base": base_url(row), "entry": m["entry"], "icon": m.get("icon"), "permissions": asks(m),
         "slots": m["slots"], "network": m["network"],
     }.items() if v is not None}

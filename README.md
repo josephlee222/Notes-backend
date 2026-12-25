@@ -165,7 +165,7 @@ get 401 `"Session expired, please sign in again"`. Too many failed logins return
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/notes` | | `{notes, server_time}`: non-deleted notes (`?include_deleted=true` for all) |
-| GET | `/api/notes?since=<server_time>` | | `{notes, server_time}`: every note changed on the server after `since`, **including tombstones** |
+| GET | `/api/notes?since=<server_time>` | | `{notes, server_time}`: every note changed on the server after `since`, **including tombstones**. It looks `SYNC_OVERLAP` (10) seconds further back, for notes that were being saved during the last sync, so a note can come twice |
 | PUT | `/api/notes/<uuid>` | `{title?, content?, pinned?, deleted?, created_at?, updated_at?}` | 201 created / 200 stored note |
 | POST | `/api/notes` | same, plus optional `id` | 201 / 200 |
 | PATCH | `/api/notes/<uuid>` | partial fields | 200 |
@@ -583,8 +583,8 @@ themselves are ordinary notes, so they keep syncing.
 
 Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
 (multipart `file`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before the last update) and
-`DELETE /api/admin/modules/packages/<id>` (files, policy and choices). The zip holds `module.json` (id, name, version,
-`hostApi`, entry, icon, permissions, slots, network; see the module's docstring) and static files; paths, links, file
+`DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
+`hostApi`, entry, icon, permissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
 types, file count and unpacked size are checked, and nothing in it runs on the server. Files go to
 `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept.
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
@@ -608,3 +608,33 @@ for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_P
 `MODULE_WRITES_PER_DAY` (1000). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
 `GET /api/admin/modules/<id>/audit` returns the newest 200, a 7-day summary and `kept_days` (Admin › Features ›
 Activity). Text changes save a version named "<module> (module)".
+
+**Saved data** (`storage.py`, permission `storage`): `storage.get`, `storage.list`, `storage.set` and `storage.delete` keep
+small JSON values by key in `module_data`, per person and module: 1,000 keys and `MODULE_STORAGE_KB` (1024) in all, then
+413 `storage_full` with `used` and `limit`. The data stays while the module is off, goes along in the person's export
+(`modules/<id>.json`) and is deleted by the person (`DELETE /api/modules/<id>/data`) or with the module. The module lists
+show how much there is (`saved`).
+
+**Note changes** (`app/note_events.py`): SQLAlchemy session events collect which notes a transaction created, changed or
+deleted, whoever did it (app, AI apps, modules, live editing). Listeners registered with `before_commit` run inside that
+transaction, ones with `after_commit` after it. Two use it:
+
+- *Live events* (permission `events`): `app/live_wake.py` wakes the live server, whose socket `/api/events/ws`
+  (`live_server/events.py`) tells the people who can see the note `{"type": "changed"}`. The web app then syncs and tells
+  the open modules which notes changed. It says nothing about the notes themselves, and without the live server the app
+  polls.
+- *Webhooks* (permission `webhooks`, `webhooks.py`): `"webhook": {"url", "events", "include"}` in `module.json` sends note
+  changes to the module's own server for the people who agreed. The consent names the host and whether the notes go along
+  (`webhooks:<ids|note>:<host>`), so a version that changes either asks again. Changes wait in `module_deliveries`, one row
+  per person and note, until `MODULE_WEBHOOK_DELAY` (10) seconds after the last edit, at most `MODULE_WEBHOOK_MAX_WAIT`
+  (60) after the first. The `main` worker sends them from its own thread, signed as
+  [Standard Webhooks](https://www.standardwebhooks.com) describes (HMAC-SHA256), and tries again after 30 s, 2 min,
+  10 min, 1 h, 4 h and 4 h. `app/safe_http.py` makes the request: public addresses only, checked and pinned at the same
+  lookup, no redirects, 10 seconds. `MODULE_WEBHOOK_ALLOW_PRIVATE` lifts that for local tests; never set it in
+  production.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/admin/modules/<id>/webhook` | | the webhook with `last_ok_at`, `last_error`, `last_error_at`, `waiting` and `secret` |
+| POST | `/api/admin/modules/<id>/webhook/secret` | | the same with a new secret; the old one stops working at once |
+| POST | `/api/admin/modules/<id>/webhook/test` | | sends `webhook.test` now: `{ok, error}` |

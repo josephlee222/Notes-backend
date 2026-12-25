@@ -16,6 +16,7 @@ def app(tmp_path):
         "ADMIN_PASSWORD": "adminpass",
         "ALLOW_REGISTRATION": True,
         "THUMBS_IN_BACKGROUND": False,
+        "SYNC_OVERLAP": 0,
     })
     with app.app_context():
         db.create_all()

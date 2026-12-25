@@ -183,16 +183,18 @@ def enabled_for_users(user_ids, module_id):
 def as_list(user):
     """The modules list sent to the apps (in /api/auth/me): one entry per switchable module. A custom module's entry
     also has "custom": what the apps need to show and open it (app/modules/custom app_info), plus "granted": the
-    permissions this person agreed to (the apps ask again when the active version wants more)."""
-    from .custom import active_packages, app_info
+    permissions this person agreed to (the apps ask again when the active version wants more), and "saved": how many
+    bytes it keeps for them."""
+    from .custom import active_packages, app_info, storage
 
     packages = active_packages()
-    allowed = {}
+    allowed, saved = {}, {}
     if packages:
         from .custom.rpc import grants_for
-        allowed = grants_for(user.id)
+        allowed, saved = grants_for(user.id), storage.used_by_module(user.id)
     return [{"id": mid, **state,
-             **({"custom": {**app_info(packages[mid]), "granted": allowed.get(mid, [])}} if mid in packages else {})}
+             **({"custom": {**app_info(packages[mid]), "granted": allowed.get(mid, []), "saved": saved.get(mid, 0)}}
+                if mid in packages else {})}
             for mid, state in effective(user).items()]
 
 
@@ -256,7 +258,7 @@ def set_policy(module_id, policy):
 
 def admin_summary():
     """Each module with its policy and how many active users have it on."""
-    from .custom import ModulePackage, active_packages, app_info
+    from .custom import ModulePackage, active_packages, app_info, storage, webhooks
 
     mods = switchable()
     pol = policies(mods)
@@ -264,6 +266,7 @@ def admin_summary():
     kept = {mid for (mid,) in db.session.query(ModulePackage.module_id).filter(ModulePackage.active.is_(False))}
     names = dict(db.session.query(User.id, User.username).filter(
         User.id.in_([p.installed_by for p in packages.values() if p.installed_by])).all()) if packages else {}
+    saved = storage.totals() if packages else {}
     total = User.query.filter(User.is_active.is_(True)).count()
     counts = {}
     rows = (db.session.query(UserModule.module_id, UserModule.enabled, db.func.count())
@@ -282,7 +285,9 @@ def admin_summary():
             row = packages[mid]
             entry["custom"] = {**app_info(row), "size": row.size, "files": row.files,
                                "installed_at": row.installed_at.isoformat() + "Z",
-                               "installed_by": names.get(row.installed_by), "can_undo": mid in kept}
+                               "installed_by": names.get(row.installed_by), "can_undo": mid in kept,
+                               "saved": saved.get(mid, {"people": 0, "bytes": 0}),
+                               "webhook": webhooks.summary(mid, row.manifest)}
         out.append(entry)
     return out
 
@@ -373,7 +378,7 @@ def admin_undo(admin, module_id):
 @bp.delete("/admin/modules/packages/<module_id>")
 @admin_required
 def admin_remove(admin, module_id):
-    """Remove a custom module: its files, its policy and everyone's choice."""
+    """Remove a custom module: its files, its policy, everyone's choice and what it kept for them."""
     from .custom import remove
 
     if not remove(module_id):

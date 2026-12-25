@@ -1,6 +1,7 @@
 """Background workers.
 
-- "main": reminders (every REMINDER_POLL_SECONDS), hourly trash purge and auth-attempt pruning.
+- "main": reminders (every REMINDER_POLL_SECONDS), hourly trash purge and auth-attempt pruning. A thread of its own
+  sends custom modules' webhooks, so slow receivers never delay reminders.
 - "slow": OCR of new images and backups, so long jobs never delay reminders.
 - "mcp": not a worker loop; the MCP server process (mcp_server/) writes this heartbeat while it runs.
 - "live": likewise, written by the live-editing WebSocket server (live_server/).
@@ -116,6 +117,9 @@ def run_worker(kind):
                     beat(kind)
                 time.sleep(30)
         threading.Thread(target=ticker, daemon=True).start()
+    else:
+        from .modules.custom import webhooks
+        threading.Thread(target=webhooks.run, args=(app,), name="webhooks", daemon=True).start()
 
     log.info("%s worker started (every %ss)", kind, interval)
     while True:

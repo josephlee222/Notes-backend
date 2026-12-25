@@ -299,6 +299,7 @@ def list_notes(user):
     q = _accessible_query(user)
     revoked = []
     if since:
+        since -= timedelta(seconds=current_app.config["SYNC_OVERLAP"])
         mine_changed = db.session.query(NoteCollaborator.note_id).filter(
             NoteCollaborator.user_id == user.id, NoteCollaborator.settings_at > since)
         q = q.filter(db.or_(Note.synced_at > since, Note.id.in_(mine_changed)))
@@ -696,8 +697,6 @@ PRESENCE_WINDOW = 10
 @bp.post("/notes/<note_id>/presence")
 @login_required
 def presence(user, note_id):
-    from datetime import timedelta
-
     note = _get_note(user, note_id)
     now = utcnow()
     p = db.session.get(NotePresence, (note.id, user.id))

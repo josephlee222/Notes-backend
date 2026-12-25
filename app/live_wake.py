@@ -5,6 +5,9 @@ second for changes made elsewhere. To push a change at once instead, the process
 tiny UDP datagram (the note id) on 127.0.0.1 to every live-server process; they then check just that
 note. Each live-server process registers its port as a file in LIVE_WAKE_DIR. Best effort: a lost
 datagram only means the change goes out at the next regular check.
+
+The same way it says that a note changed at all (note_events.py), for people with the event socket open
+(live_server/events.py): "note:<note id>" or, when only one person's side changed or many notes did, "user:<user id>".
 """
 import logging
 import os
@@ -12,6 +15,8 @@ import socket
 import time
 
 from flask import current_app
+
+from . import note_events
 
 log = logging.getLogger(__name__)
 
@@ -69,8 +74,24 @@ def own_sender_port():
     return _sender().getsockname()[1]
 
 
+# More changed notes than this in one go (an import, a renamed label): name the people instead of the notes.
+MANY_NOTES = 20
+
+
+@note_events.after_commit
+def notes_changed(changes):
+    if not _listeners():
+        return
+    if len(changes) > MANY_NOTES:
+        messages = {f"user:{c.user_id or c.owner_id}" for c in changes}
+    else:
+        messages = {f"note:{c.note_id}" if c.user_id is None else f"user:{c.user_id}" for c in changes}
+    for m in messages:
+        notify(m)
+
+
 def notify(note_id, app=None):
-    """Tell every live-server process that this note's live document changed."""
+    """Tell every live-server process that this note's live document changed (or one of the messages above)."""
     ports = _listeners(app)
     if not ports:
         return
