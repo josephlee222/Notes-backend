@@ -143,6 +143,7 @@ def test_rate_limit_and_audit(client, app, user_h, admin_h, board):
     outcomes = [c["outcome"] for c in audit["calls"]]
     assert outcomes.count("ok") == 4 and outcomes.count("limited") == 2
     assert all(c["user"] == "alice" for c in audit["calls"])
+    assert audit["kept_days"] == app.config["MCP_AUDIT_RETENTION_DAYS"]
     assert client.get("/api/admin/modules/kanban/audit", headers=user_h).status_code == 403
     with app.app_context():
         assert db.session.query(ModuleAudit).count() == 6
