@@ -329,5 +329,14 @@
 ["*《书》*\n牛奶&#x20;", "*《书》*\n牛奶"],
 ["> 《书》注意：[请看《书》\t](https://example.com/p)，&#x20;", "> 《书》注意：[请看《书》\t](https://example.com/p)，"],
 ["**A:&#x20;**&#xA;- x", "**A:** &#xA;- x"],
-["http\\://e.co&#x6D;_a_", "http\\://e.com*a*"]
+["http\\://e.co&#x6D;_a_", "http\\://e.com*a*"],
+["Trip\r\n\r\n- **Pack:&#x20;**&#x74;ent\n- stove\n- map\r\n\r\nBye\r\n", "Trip\r\n\r\n- **Pack:** tent\n- stove\n- map\r\n\r\nBye\r\n"],
+["From Windows\r\n\r\n**Milk:&#x20;**&#xA;two&#x20;\nand eggs\r\n", "From Windows\r\n\r\n**Milk:**\ntwo\nand eggs\r\n"],
+["_&nbsp;_&#x62;ut **&nbsp;** x&#x20;", "_&nbsp;_&#x62;ut **&nbsp;** x"],
+["abc\n\\\n<b>d</b>", "abc\n\\\n<b>d</b>"],
+["Write&#xA;\n<b>**a&#x20;**&#x62;</b>", "Write&#xA;\n<b>**a&#x20;**&#x62;</b>"],
+["- > a\n> **b&#x20;**&#x63;\n\n    code&#x20;", "- > a\n> **b** c\n\n    code&#x20;"],
+["**www\\.example.com&#xA0;**_&#x61;_", "**www\\.example.com&#xA0;**_&#x61;_"],
+["**&#x61;_b\\_c**_~~&#x9;~~_$x$", "**&#x61;_b\\_c**\t$x$"],
+["<![CDATA[\na\n\n**b&#x20;**\n]]>", "<![CDATA[\na\n\n**b&#x20;**\n]]>"]
 ]

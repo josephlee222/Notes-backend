@@ -46,5 +46,7 @@
  ["**[[Note]]**です *a*b", "Noteです ab"],
  ["", ""],
  ["\\", ""],
- ["****", "****"]
+ ["****", "****"],
+ ["**now _or** never_ and ~~a *b~~ c*", "now _or never_ and a *b c*"],
+ ["&constructor; &amp;", "&constructor; &"]
 ]

@@ -12,6 +12,9 @@ const TASK = /^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$/;
 const FENCE = /^\s*(?:>\s*)*(```|~~~)/;
 const DUE = /\s*(?:📅\s*|\bdue:\s*)(\d{4}-\d{2}-\d{2})\b/g;
 
+// Settings at the top of a note ("title: x" between two lines of dashes), as in src/markdown/frontMatter.js of the web app.
+const SETTINGS = /^---[ \t]*\r?\n(?=[^\s#:-])(?:(?:[^\s#:\]}-](?:[^\r\n:]|:(?![ \t\r\n]))*:(?=[ \t\r\n])[^\r\n]*|- [^\r\n]*|[ \t]+\S[^\r\n]*|#[^\r\n]*|[\]}][^\r\n]*)\r?\n)+---[ \t]*(?=\r?\n|$)/;
+
 const escape = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /** Each line outside code blocks: fn(text, number from 0). */
@@ -146,8 +149,9 @@ function dueChips(root, doc) {
  */
 export function renderNote(content, { imageOrigin = '', links = {}, link = () => '' } = {}) {
   ctx = { links, link, footnotes: new Map() };
-  const text = (content || '').split('\n');
-  eachLine(content || '', (raw, i) => {
+  content = (content || '').replace(SETTINGS, (s) => s.replace(/[^\n]/g, '')); // (empty lines: the numbers stay right)
+  const text = content.split('\n');
+  eachLine(content, (raw, i) => {
     const footnote = /^ {0,3}\[\^([^\]\s]{1,100})\]:/.exec(raw);
     if (footnote) ctx.footnotes.set(footnote[1], 0);
     // The bar inside [[Title|shown text]] is not the end of a table cell.
@@ -174,7 +178,7 @@ export function renderNote(content, { imageOrigin = '', links = {}, link = () =>
   const doc = frag.ownerDocument;
 
   // Checklist items: the native boxes become our own animated ones, numbered in reading order.
-  const lines = taskLines(content || '');
+  const lines = taskLines(content);
   const boxes = [...frag.querySelectorAll('input[type="checkbox"]')];
   const ticks = boxes.length === lines.length ? lines : null;
   boxes.forEach((box, i) => {

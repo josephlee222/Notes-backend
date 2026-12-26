@@ -36,6 +36,9 @@ def test_a_second_time_changes_nothing():
     ("abc\n\\", "abc"), ("- abc\n  \\\n- d", "- abc\n- d"), ("a\n\n\\\n\nb", "a\n\n\n\nb"), ("a\n\n&#x20;\n\nb", "a\n\n\n\nb"),
     ("| **a&#x20;** | b&#x20; |\n| - | - |\n| \\| | _c&#x20;_ |", "| **a** | b |\n| - | - |\n| \\| | _c_ |"),
     ("a&#x20;\r\nb\r\n", "a\r\nb\r\n"),
+    # A list the old editor wrote again in a note from Windows: only its lines end in \n.
+    ("Trip\r\n\r\n- **Pack:&#x20;**&#x74;ent\n- stove\n- map\r\n\r\nBye\r\n", "Trip\r\n\r\n- **Pack:** tent\n- stove\n- map\r\n\r\nBye\r\n"),
+    ("**A:&#x20;**&#xA;b\r\nc\n", "**A:**\r\nb\r\nc\n"), ("_&nbsp;_&#x62; x&#x20;", "_&nbsp;_&#x62; x"),
     ("**A:&#x20;**&#xA;- x", "**A:** &#xA;- x"), ("http\\://e.co&#x6D;_a_", "http\\://e.com*a*"),
     ("[**plan&#x20;**](https://e.com/a&#x20;b)&#x20;", "[**plan** ](https://e.com/a&#x20;b)"),
 ])
@@ -51,10 +54,17 @@ def test_codes_go(before, after):
     "**Note:**&#x74;ext", "~~!~~&#x74;",  # nothing else would read the same
     "&#x20;- no list", "&#x20;# no heading", "&#x20;  indented",
     "- [ ] &#x20;", "> &#x20;", "- a\n\n&#x20;\n\n- another list", "x&#xD83D;**y**",
-    "one\n\\\ntwo", "ends in \\\\", "",
+    "one\n\\\ntwo", "ends in \\\\", "", "a&#x20;\rb&#x20;", "a\n\\\n<b>c</b>", "-&#xA;", "- > a\n> b\n\n    code&#x20;", "<![CDATA[\n\nb&#x20;\n]]>",
 ])
 def test_anything_else_stays(text):
     assert clean(text) == text
+
+
+def test_no_letter_is_ever_lost(monkeypatch):
+    """Whatever goes wrong in the clean-up: the note stays as it was."""
+    from app.services import clean_text
+    monkeypatch.setattr(clean_text, "_once", lambda content, _effort: content.replace("milk", ""))
+    assert clean("Buy milk&#x20;") == "Buy milk&#x20;"
 
 
 def test_odd_text_is_quick():
@@ -64,6 +74,18 @@ def test_odd_text_is_quick():
                  "[&#x20;", "| &#x20;", "`&#x20;"):
         clean((part * n)[:n] + "&#x20;")
     assert time.process_time() - start < 60  # (10 s here)
+
+
+def test_many_odd_lines_share_the_effort(monkeypatch):
+    """One line may take a few seconds when its codes have to be tried one by one, but not each of a thousand."""
+    from app.services import clean_text
+    read_again, same = [], clean_text._same
+    monkeypatch.setattr(clean_text, "_EFFORT", 20_000)
+    monkeypatch.setattr(clean_text, "_same", lambda old, new: read_again.append(len(old)) or same(old, new))
+    odd = "_&#xA;" * 40
+    text = clean("\n\n".join([odd] * 100 + ["**Note:&#x20;**&#x74;ext"]))
+    assert text.endswith("**Note:** text")  # what can go at once still goes
+    assert sum(read_again) < 20_000 + 5 * len(odd) * 101  # (at least two tries for each line, each time through)
 
 
 # ---- all stored notes ----------------------------------------------------------
@@ -103,7 +125,7 @@ def test_all_notes(app, client, user_h, admin_h, a_while_ago):
     assert r.status_code == 201, r.get_json()
     since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
 
-    counts = {"notes": 4, "codes": 9, "changed": 0, "more": False, "skipped": {"locked": 1, "in_use": 0, "erased": 0}}
+    counts = {"notes": 4, "codes": 9, "changed": 0, "more": False, "skipped": {"locked": 1, "in_use": 0, "erased": 0, "failed": 0}}
     assert _clean(client, admin_h, False) == counts and _get(client, user_h, note) == note
     assert _clean(client, admin_h, True) == {**counts, "changed": 4}
 
@@ -151,6 +173,20 @@ def test_a_note_changed_in_between_waits(app, client, user_h, a_while_ago):
     with app.app_context():
         assert clean_notes._write(Note, {note["id"]: ("what it said before", "x")}) == 0
         assert db.session.get(Note, note["id"]).content == OLD and not NoteVersion.query.count()
+
+
+def test_one_odd_note_does_not_stop_the_others(client, user_h, admin_h, a_while_ago, monkeypatch):
+    odd, note = _note(client, user_h, "odd&#x20;"), _note(client, user_h, OLD)
+
+    def failing(content):
+        if content.startswith("odd"):
+            raise IndexError
+        return clean(content)
+
+    monkeypatch.setattr(clean_notes, "clean", failing)
+    found = _clean(client, admin_h, True)
+    assert (found["changed"], found["skipped"]["failed"]) == (1, 1)
+    assert _get(client, user_h, note)["content"] == NEW and _get(client, user_h, odd)["content"] == "odd&#x20;"
 
 
 @pytest.mark.parametrize("typed", ["**Agenda:** budget for the whole trip", "**Agenda:&#x20;**&#x62;udget for the whole trip"])

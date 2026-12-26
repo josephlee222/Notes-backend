@@ -70,7 +70,7 @@ def register_cli(app):
         found = clean_notes.run(apply)
         skipped = found["skipped"]
         click.echo(f"{found['codes']} codes in {found['notes']} notes and marketplace templates. Changed: {found['changed']}. "
-                   f"Left alone: {skipped['in_use']} in use, {skipped['locked']} locked, {skipped['erased']} erased.")
+                   f"Left alone: {skipped['in_use']} in use, {skipped['locked']} locked, {skipped['erased']} erased, {skipped['failed']} failed.")
         if not apply and found["notes"]:
             click.echo("Nothing has changed yet. To take them out: flask clean-text --apply")
 

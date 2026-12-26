@@ -208,5 +208,26 @@
   "mine": "**重要：**必ず読む\n\n注意",
   "theirs": "**重要：**&#x5FC5;ず読む\n今日中に\n\n注意",
   "merged": "**重要：**必ず読む\n今日中に\n\n注意"
+ },
+ {
+  "name": "only other marks, and the codes gone: an edit",
+  "base": "**Agenda:&#x20;**&#x62;udget\n",
+  "mine": "**Agenda:** budget\n",
+  "theirs": "**Agenda: budget**\n",
+  "merged": "**Agenda: budget**\n"
+ },
+ {
+  "name": "a line with a code isn't one that only looks like it",
+  "base": "2 * 3 = 6&#x20;\n\n23=6\n\n**Total:&#x20;**&#x31;0\n\nTotal: 10",
+  "mine": "2 * 3 = 6&#x20;\n\n23=6\n\n**Total:&#x20;**&#x31;0\n\nTotal: 10 euros",
+  "theirs": "2 * 3 = 6&#x20;\n\n23=6\n\n**Total:&#x20;**&#x31;0\n\nSum\n\nTotal: 10",
+  "merged": "2 * 3 = 6&#x20;\n\n23=6\n\n**Total:&#x20;**&#x31;0\n\nSum\n\nTotal: 10 euros"
+ },
+ {
+  "name": "some codes gone, and an edit in the line",
+  "base": "**a:&#x20;**&#x62; and **Note:**&#x74;ext",
+  "mine": "**a:** b and **Note:**&#x74;ext",
+  "theirs": "**a:&#x20;**&#x62; and **Note:**&#x74;ext, more",
+  "merged": "**a:&#x20;**&#x62; and **Note:**&#x74;ext, more"
  }
 ]

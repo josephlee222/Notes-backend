@@ -224,6 +224,13 @@ const checks = {
     assert.equal(await f.locator('.md p').nth(1).textContent(), '2 ** 3 and 4**');
   },
 
+  async 'settings at the top of a note are not shown'({ show }) {
+    const f = await show('get_note', () => noteCard('n1', 'Trip', '---\ntitle: Trip\ntags:\n  - travel\n---\n\nPack\n\n- [x] tent\n\n---\nNote: later\n\n---'));
+    assert.deepEqual((await f.locator('.md section').allTextContents()).map((s) => s.trim()), ['Pack', 'tent', '', 'Note: later', '']);
+    assert.deepEqual(await f.locator('section').evaluateAll((all) => all.map((s) => s.dataset.from)), ['6', '8', '10', '11', '13']);
+    assert.equal(await ticks(f), 'x');
+  },
+
   async 'a moved reminder takes the card to its week'({ show, log }) {
     let at = '2026-12-28T02:00:00Z'; // 10:00 in Singapore
     const f = await show('agenda', async (name, a) => {
