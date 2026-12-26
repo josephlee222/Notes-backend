@@ -10,15 +10,21 @@ The server checks again, on its own: the module is installed and on for this per
 permission the method needs (else 403 code consent_needed), and the per-person limits. Every call is written to
 module_audit (ids and counts only). Consent is recorded with POST /api/modules/<id>/consent.
 
-Methods (host API 1):
-  notes.list   notes.read   {query?, label?, archived? (false), limit? (20, up to 50), offset?} -> {notes, total}
+Methods (the ones marked 2 came with host API 2, and so did the fields with a *):
+  notes.list   notes.read   {query?, label?, nested*?, archived? (false), limit? (20, up to 200), offset?} -> {notes,
+               total}; nested: also notes with a label under this one ("Board" finds "Board/Done")
   notes.get    notes.read   {id} -> {note}
-  notes.create notes.write  {title?, content?, tags?, color?, pinned?} -> {note}
-  notes.update notes.write  {id, updated_at?, title?, content?, tags?, color?, pinned?, archived?} -> {note};
-               with updated_at, a note changed since gives 409 code conflict (and the note as it is now)
+  notes.create notes.write  {title?, content?, tags?, color?, pinned?, reminder_at*?} -> {note}
+  notes.update notes.write  {id, updated_at?, title?, content?, tags?, color?, pinned?, archived?, reminder_at*?} ->
+               {note}; with updated_at, a note changed since gives 409 code conflict (and the note as it is now)
+  notes.updateMany 2 notes.write  {ids (up to 200), add_labels?, remove_labels?, color?, pinned?, archived?,
+               reminder_at?} -> {notes, failed: [{id, code}]}: organise several notes in one go
   labels.list  labels.read  {} -> {labels: [{name, count}]}
+  labels.rename 2 notes.write  {from, to} -> {changed}: on all the person's notes, with the labels under it
   storage.*    storage      small JSON values the module keeps for this person (storage.py)
-Locked notes are listed without their text and can't be read or changed by modules.
+Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*.
+Locked notes are listed without their text and can't be read or changed by modules. How a note is organised (labels,
+colour, pin, archive, reminder) is each person's own, so that can change on notes shared with them to view, too.
 """
 import json
 import re
@@ -29,8 +35,9 @@ from datetime import timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
+from ... import tasks
 from ...extensions import db
-from ...models import ModuleAudit, ModuleGrant, iso, utcnow
+from ...models import ModuleAudit, ModuleGrant, Note, iso, prefetch_notes, utcnow
 from ...services import notes as svc
 from ...utils import APIError, admin_required, login_required, parse_dt
 from . import storage, webhooks
@@ -38,8 +45,10 @@ from .errors import RpcError
 
 bp = Blueprint("module_rpc", __name__, url_prefix="/api")
 
-NOTE_FIELDS = ("title", "content", "tags", "color", "pinned", "archived")
-MAX_LIST = 50
+NOTE_FIELDS = ("title", "content", "tags", "color", "pinned", "archived", "reminder_at")
+# What a person may change for themselves on any note they can see (notes.PERSONAL_FIELDS).
+OWN_FIELDS = ("tags", "color", "pinned", "archived", "reminder_at")
+MAX_LIST = 200
 _mutex = threading.Lock()
 _recent = defaultdict(deque)
 
@@ -124,7 +133,19 @@ def prune(now=None):
 
 # ---- Methods ----------------------------------------------------------------------------------------------------------
 
-def note_view(user, n, full):
+def _reminders_on(user):
+    """Reminders are a feature of their own: a person who turned them off neither sees nor sets them here."""
+    from .. import enabled_by_id
+
+    return enabled_by_id(user.id, "reminders")
+
+
+def note_views(user, notes):
+    reminders = _reminders_on(user)
+    return [note_view(user, n, False, reminders) for n in notes]
+
+
+def note_view(user, n, full, reminders=None):
     """A note as modules see it: all of it, or with an excerpt. A locked one has neither title nor text."""
     m = n.settings_for(user) or n
     out = {"id": n.id, "updated_at": iso(n.updated_at), "created_at": iso(n.created_at), "tags": m.tags,
@@ -134,6 +155,12 @@ def note_view(user, n, full):
         out["title"] = None
         return out
     out["title"] = n.title
+    if reminders is None:
+        reminders = _reminders_on(user)
+    out["reminder_at"] = iso(m.reminder_at) if reminders else None
+    out["tasks"] = tasks.counts(n.content)
+    out["due"] = min((t["due"] for t in tasks.tasks_in(n.content) if t["due"] and not t["done"]), default=None) \
+        if out["tasks"] else None
     if full:
         out["content"] = n.content or ""
     else:
@@ -158,18 +185,26 @@ def _text(params, key, limit=None):
     return v
 
 
-def _fields(params):
+def _labels(v, key="tags"):
+    if not isinstance(v, list) or not all(isinstance(t, str) for t in v):
+        raise RpcError(f"\"{key}\" must be a list of labels")
+    return v
+
+
+def _fields(user, params, allowed=NOTE_FIELDS):
     data = {}
-    for k in NOTE_FIELDS:
+    for k in allowed:
         if k not in params:
             continue
         v = params[k]
-        if k in ("title", "content", "color") and v is not None and not isinstance(v, str):
+        if k in ("title", "content", "color", "reminder_at") and v is not None and not isinstance(v, str):
             raise RpcError(f"\"{k}\" must be text")
         if k in ("pinned", "archived") and not isinstance(v, bool):
             raise RpcError(f"\"{k}\" must be true or false")
-        if k == "tags" and (not isinstance(v, list) or not all(isinstance(t, str) for t in v)):
-            raise RpcError("\"tags\" must be a list of labels")
+        if k == "tags":
+            _labels(v)
+        if k == "reminder_at" and not _reminders_on(user):
+            raise RpcError("Reminders are turned off in Settings › Features", 403, code="reminders_off")
         data[k] = v
     return data
 
@@ -191,10 +226,13 @@ def m_notes_list(user, p, ctx):
     archived = p.get("archived", False)
     if archived not in (True, False, None):
         raise RpcError("\"archived\" must be true, false or null")
+    nested = p.get("nested", False)
+    if not isinstance(nested, bool):
+        raise RpcError("\"nested\" must be true or false")
     notes, total = svc.search(user, text=_text(p, "query", 200) or None, label=_text(p, "label", 200) or None,
-                              archived=archived, limit=limit, offset=offset)
+                              nested=nested, archived=archived, limit=limit, offset=offset)
     ctx["count"] = len(notes)
-    return {"notes": [note_view(user, n, False) for n in notes], "total": total}
+    return {"notes": note_views(user, notes), "total": total}
 
 
 def m_notes_get(user, p, ctx):
@@ -204,7 +242,7 @@ def m_notes_get(user, p, ctx):
 
 
 def m_notes_create(user, p, ctx):
-    data = _fields(p)
+    data = _fields(user, p)
     data.pop("archived", None)
     n = svc.create(user, data, source=ctx["source"], app_name=ctx["source"])
     ctx["note_id"] = n.id
@@ -214,17 +252,54 @@ def m_notes_create(user, p, ctx):
 def m_notes_update(user, p, ctx):
     n = _readable(user, p.get("id"))
     ctx["note_id"] = n.id
-    if n.permission_for(user) not in ("owner", "edit"):
+    data = _fields(user, p)
+    if n.permission_for(user) not in ("owner", "edit") and not all(k in OWN_FIELDS for k in data):
         raise RpcError("You can only view this note", 403, code="read_only")
     if "updated_at" in p:
         expected = parse_dt(p.get("updated_at"), "updated_at")
         if expected is None or abs((n.updated_at - expected).total_seconds()) > 0.001:
             raise RpcError("The note changed since you read it", 409, code="conflict", note=note_view(user, n, True))
-    data = _fields(p)
     if not data:
         raise RpcError("Send at least one of: " + ", ".join(NOTE_FIELDS))
     svc.edit(user, n, data, source=ctx["source"])
     return {"note": note_view(user, n, True)}
+
+
+def m_notes_update_many(user, p, ctx):
+    """Labels, colour, pin, archive and reminder of up to MAX_LIST notes, saved together. Only what is the person's own
+    to change, never the text, so nothing here can conflict with someone's writing."""
+    ids = p.get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > MAX_LIST or not all(isinstance(i, str) and i for i in ids):
+        raise RpcError(f"\"ids\" must be a list of 1 to {MAX_LIST} note ids")
+    if "title" in p or "content" in p or "tags" in p:
+        raise RpcError("notes.updateMany changes how notes are organised: use add_labels and remove_labels for labels, "
+                       "and notes.update for text")
+    data = _fields(user, p, [k for k in OWN_FIELDS if k != "tags"])
+    add, remove = _labels(p.get("add_labels", []), "add_labels"), _labels(p.get("remove_labels", []), "remove_labels")
+    if not data and not add and not remove:
+        raise RpcError("Send at least one of: add_labels, remove_labels, " + ", ".join(k for k in OWN_FIELDS if k != "tags"))
+    ids = list(dict.fromkeys(ids))
+    found = prefetch_notes(svc.accessible_query(user).filter(
+        Note.id.in_(ids), Note.deleted_at.is_(None), Note.purged.is_(False)).all(), user)
+    by_id = {n.id: n for n in found}
+    changed, failed = [], []
+    for i in ids:
+        n = by_id.get(i)
+        if n is None or svc.is_locked(n):
+            failed.append({"id": i, "code": "locked" if n else "not_found"})
+        else:
+            changed.append(n)
+    svc.organise(user, changed, data, add, remove)
+    ctx["count"] = len(changed)
+    return {"notes": note_views(user, changed), "failed": failed}
+
+
+def m_labels_rename(user, p, ctx):
+    old, new = _text(p, "from", 64), _text(p, "to", 64)
+    if not (old or "").strip() or not (new or "").strip():
+        raise RpcError("Send \"from\" and \"to\"")
+    ctx["count"] = svc.rename_label(user, old, new)
+    return {"changed": ctx["count"]}
 
 
 def m_labels_list(user, p, ctx):
@@ -239,7 +314,9 @@ METHODS = {
     "notes.get": (m_notes_get, "notes.read", "read"),
     "notes.create": (m_notes_create, "notes.write", "write"),
     "notes.update": (m_notes_update, "notes.write", "write"),
+    "notes.updateMany": (m_notes_update_many, "notes.write", "write"),
     "labels.list": (m_labels_list, "labels.read", "read"),
+    "labels.rename": (m_labels_rename, "notes.write", "write"),
     **storage.METHODS,
 }
 

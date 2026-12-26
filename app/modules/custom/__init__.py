@@ -33,7 +33,8 @@ from ...extensions import db
 from ...models import ModuleData, ModuleGrant, ModulePackage, ModulePolicy, UserModule
 from . import webhooks
 
-HOST_APIS = (1,)
+# 2 added notes.updateMany, labels.rename and more to notes.list (rpc.py), and code blocks that change their own text.
+HOST_APIS = (1, 2)
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{2,31}$")
 VERSION_RE = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(-[0-9A-Za-z.-]{1,20})?$")
 LANG_RE = re.compile(r"^[a-z][a-z0-9-]{0,29}$")

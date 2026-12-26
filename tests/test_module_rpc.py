@@ -160,3 +160,114 @@ def test_remove_drops_grants(client, admin_h, user_h, board):
 def test_module_files_allow_any_origin(client, board):
     r = client.get("/kanban/1.0.0/app.js", headers=HOST)
     assert r.headers["Access-Control-Allow-Origin"] == "*"
+
+
+# ---- Host API 2 -------------------------------------------------------------------------------------------------------
+
+def test_host_api_2_installs(client, admin_h):
+    assert install(client, admin_h, package(manifest(hostApi=2))).status_code == 201
+    assert install(client, admin_h, package(manifest(version="1.0.1", hostApi=3))).status_code == 422
+
+
+def make(client, h, **kw):
+    return client.post("/api/notes", headers=h, json=kw).get_json()
+
+
+def test_list_nested_labels_tasks_and_dates(client, user_h, board):
+    allow(client, user_h)
+    make(client, user_h, title="Todo", tags=["Board/To do"], reminder_at="2027-01-04T01:00:00Z",
+         content="- [ ] Later 📅 2027-02-01\n- [ ] Soon 📅 2027-01-02\n- [x] Past 📅 2026-01-01\ntext")
+    make(client, user_h, title="Deep", tags=["board/Doing/Now"])
+    make(client, user_h, title="Plain", tags=["Board"])
+    make(client, user_h, title="Other", tags=["Boardroom", "My Board/x"])
+    make(client, user_h, title="Japanese", tags=["仕事/進行中"])
+
+    def titles(**p):
+        return sorted(n["title"] for n in call(client, user_h, "notes.list", **p).get_json()["result"]["notes"])
+
+    assert titles(label="Board", nested=True) == ["Deep", "Plain", "Todo"]
+    assert titles(label="Board") == ["Plain"]
+    assert titles(label="仕事", nested=True) == ["Japanese"]
+    assert titles(label="Bo_rd", nested=True) == [] and titles(label="%", nested=True) == []
+    assert call(client, user_h, "notes.list", nested="yes").status_code == 400
+    assert call(client, user_h, "notes.list", limit=200).status_code == 200
+
+    n = next(x for x in call(client, user_h, "notes.list", label="Board", nested=True).get_json()["result"]["notes"]
+             if x["title"] == "Todo")
+    assert n["tasks"] == {"done": 1, "total": 3} and n["due"] == "2027-01-02"
+    assert n["reminder_at"].startswith("2027-01-04T01:00:00")
+    plain = call(client, user_h, "notes.list", label="Board").get_json()["result"]["notes"][0]
+    assert plain["tasks"] is None and plain["due"] is None and plain["reminder_at"] is None
+
+
+def test_reminders_follow_the_feature(client, user_h, board):
+    allow(client, user_h)
+    note = call(client, user_h, "notes.create", title="Card", reminder_at="2027-01-04T09:00:00+08:00")
+    note = note.get_json()["result"]["note"]
+    assert note["reminder_at"].startswith("2027-01-04T01:00:00")
+    r = call(client, user_h, "notes.update", id=note["id"], reminder_at=None).get_json()["result"]["note"]
+    assert r["reminder_at"] is None
+    assert call(client, user_h, "notes.update", id=note["id"], reminder_at="soon").status_code == 400
+    assert call(client, user_h, "notes.update", id=note["id"], reminder_at=5).status_code == 400
+    call(client, user_h, "notes.update", id=note["id"], reminder_at="2027-01-04T01:00:00Z")
+    client.put("/api/modules/reminders", headers=user_h, json={"enabled": False})
+    assert call(client, user_h, "notes.get", id=note["id"]).get_json()["result"]["note"]["reminder_at"] is None
+    r = call(client, user_h, "notes.update", id=note["id"], reminder_at=None)
+    assert r.status_code == 403 and r.get_json()["code"] == "reminders_off"
+    # Other changes still work, and leave the hidden reminder alone.
+    assert call(client, user_h, "notes.update", id=note["id"], color="amber").status_code == 200
+    assert client.get(f"/api/notes/{note['id']}", headers=user_h).get_json()["reminder_at"] is not None
+
+
+def test_view_only_notes_can_be_organised(client, user_h, admin_h, board):
+    allow(client, user_h)
+    n = make(client, admin_h, title="Theirs", content="Text", tags=["Owner"])
+    r = client.post(f"/api/notes/{n['id']}/collaborators", headers=admin_h,
+                    json={"username": "alice", "permission": "view"})
+    assert r.status_code in (200, 201)
+    got = call(client, user_h, "notes.get", id=n["id"]).get_json()["result"]["note"]
+    assert got["permission"] == "view" and got["tags"] == []
+    r = call(client, user_h, "notes.update", id=n["id"], tags=["Board/Doing"], updated_at=got["updated_at"])
+    assert r.status_code == 200 and r.get_json()["result"]["note"]["tags"] == ["Board/Doing"]
+    r = call(client, user_h, "notes.update", id=n["id"], tags=["Board/Done"], title="Mine")
+    assert r.status_code == 403 and r.get_json()["code"] == "read_only"
+    owner = client.get(f"/api/notes/{n['id']}", headers=admin_h).get_json()
+    assert owner["tags"] == ["Owner"] and owner["title"] == "Theirs" and owner["updated_at"] == n["updated_at"]
+    r = call(client, user_h, "notes.updateMany", ids=[n["id"]], add_labels=["Board/Done"], remove_labels=["board/doing"])
+    assert r.get_json()["result"]["notes"][0]["tags"] == ["Board/Done"]
+    assert client.get(f"/api/notes/{n['id']}", headers=admin_h).get_json()["tags"] == ["Owner"]
+
+
+def test_update_many(client, app, user_h, admin_h, board):
+    allow(client, user_h)
+    a = make(client, user_h, title="A", tags=["Board/Done", "Home"])
+    b = make(client, user_h, title="B", tags=["Board/Done"])
+    locked = make(client, user_h, title="L", tags=["Board/Done"], locked=True)
+    theirs = make(client, admin_h, title="Not mine")
+    ids = [a["id"], b["id"], b["id"], locked["id"], theirs["id"], "nope"]
+    r = call(client, user_h, "notes.updateMany", ids=ids, archived=True, remove_labels=["BOARD/done"], add_labels=["Old"])
+    assert r.status_code == 200, r.get_json()
+    out = r.get_json()["result"]
+    assert [(n["title"], n["tags"], n["archived"]) for n in out["notes"]] == \
+        [("A", ["Home", "Old"], True), ("B", ["Old"], True)]
+    assert {f["id"]: f["code"] for f in out["failed"]} == \
+        {locked["id"]: "locked", theirs["id"]: "not_found", "nope": "not_found"}
+    assert client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["updated_at"] > a["updated_at"]
+    assert client.get(f"/api/notes/{theirs['id']}", headers=admin_h).get_json()["archived"] is False
+    with app.app_context():
+        row = ModuleAudit.query.filter_by(method="notes.updateMany").order_by(ModuleAudit.id.desc()).first()
+        assert row.count == 2 and row.kind == "write" and row.outcome == "ok"
+    for bad in ({"ids": []}, {"ids": ["x"] * 201, "archived": True}, {"ids": [a["id"]]}, {"ids": "x", "archived": True},
+                {"ids": [a["id"]], "content": "no"}, {"ids": [a["id"]], "tags": []}, {"ids": [a["id"]], "add_labels": "x"}):
+        assert call(client, user_h, "notes.updateMany", **bad).status_code == 400, bad
+
+
+def test_rename_label(client, user_h, board):
+    allow(client, user_h)
+    a = make(client, user_h, title="A", tags=["Board/Doing", "x"])
+    make(client, user_h, title="B", tags=["board/doing/deep"], archived=True)
+    r = call(client, user_h, "labels.rename", **{"from": "Board/Doing", "to": "Board/In progress"})
+    assert r.status_code == 200 and r.get_json()["result"] == {"changed": 2}
+    assert client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["tags"] == ["Board/In progress", "x"]
+    assert call(client, user_h, "labels.rename", **{"from": "x", "to": " "}).status_code == 400
+    assert call(client, user_h, "labels.rename", **{"to": "y"}).status_code == 400
