@@ -4,7 +4,8 @@ Endpoints (issuer = OAUTH_ISSUER, normally https://notes-api.cat2.link):
 - GET  /.well-known/oauth-authorization-server   RFC 8414 metadata
 - GET  /oauth/authorize                           checks the request, then sends the browser to the PWA consent page
 - GET  /api/oauth/request                         (signed-in user) what the consent page should show
-- POST /api/oauth/consent                         (signed-in user) approve or deny; returns the redirect URL
+- POST /api/oauth/consent                         (signed-in user) approve (permissions, labels) or deny; returns the
+                                                  redirect URL
 - POST /oauth/token                               authorization_code (PKCE S256) and refresh_token (rotating)
 - POST /oauth/register                            Dynamic Client Registration (public clients only)
 - POST /oauth/revoke                              RFC 7009
@@ -27,6 +28,8 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from . import safe_http
 from .extensions import db
+from .http_body import whole_text
+from .mcp_api import clean_label_limit
 from .mcp_auth import (DEFAULT_SCOPES, OFFLINE, SCOPES, clean_scopes, grant_problem, hash_token, issue_oauth_tokens,
                        mcp_globally_enabled, revoke_grant)
 from .models import AuthAttempt, McpGrant, McpToken, OAuthClient, OAuthCode, User, utcnow
@@ -40,6 +43,8 @@ CIMD_TTL = timedelta(hours=24)
 CIMD_RETRY_SECONDS = 60  # an address that just failed isn't asked again for this long
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*$")
+NAME_MAX = 120
+TURNS_TEXT = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")  # marks that set the writing direction
 
 
 def _issuer():
@@ -122,6 +127,11 @@ def _valid_redirect(uri):
         return True
     # Private-use URI schemes of native apps (e.g. "cursor://..."), never web-dangerous ones.
     return bool(SCHEME_RE.match(p.scheme or "")) and p.scheme not in ("http", "javascript", "data", "file", "vbscript")
+
+
+def _app_name(value, fallback):
+    """What an app calls itself, as one line of text that can't turn around or hide the words next to it."""
+    return " ".join(TURNS_TEXT.sub("", whole_text(str(value or ""))).split())[:NAME_MAX] or fallback
 
 
 def redirect_allowed(client, uri):
@@ -207,7 +217,7 @@ def get_client(client_id):
             if client is None:
                 client = OAuthClient(client_id=client_id, kind="cimd", created_at=now)
                 db.session.add(client)
-            client.name = str(doc.get("client_name") or urlparse(client_id).hostname)[:255]
+            client.name = _app_name(doc.get("client_name"), urlparse(client_id).hostname)[:255]
             client.redirect_uris = doc["redirect_uris"][:20]
             client.client_uri = str(doc.get("client_uri") or "")[:512] or None
             client.fetched_at = now
@@ -228,8 +238,8 @@ def register():
     if method != "none":
         raise OAuthError("invalid_client_metadata", "Only public clients (token_endpoint_auth_method none) "
                                                     "are supported")
-    name = str(data.get("client_name") or "Unnamed app").strip()[:120] or "Unnamed app"
-    client = OAuthClient(client_id="dcr_" + secrets.token_urlsafe(24), kind="dcr", name=name,
+    client = OAuthClient(client_id="dcr_" + secrets.token_urlsafe(24), kind="dcr",
+                         name=_app_name(data.get("client_name"), "Unnamed app"),
                          client_uri=str(data.get("client_uri") or "")[:512] or None, created_at=utcnow())
     client.redirect_uris = uris
     db.session.add(client)
@@ -314,6 +324,17 @@ def _redirect_info(uri):
     return {"redirect_host": p.hostname, "redirect_kind": "web"}
 
 
+def _limit_before(user, client, redirect_uri):
+    """The labels this app was limited to when it was last connected (also if it was disconnected since), or None. An
+    app that registers anew each time it connects, as many do, is the one that had this name and address before."""
+    before = db.session.query(McpGrant, OAuthClient) \
+        .join(OAuthClient, OAuthClient.client_id == McpGrant.client_id) \
+        .filter(McpGrant.user_id == user.id, McpGrant.kind == "oauth").order_by(McpGrant.id.desc()).all()
+    same = [g for g, c in before if c is client] \
+        or [g for g, c in before if c.name == client.name and redirect_allowed(c, redirect_uri)]
+    return same[0].label_limit if same else None
+
+
 @bp.get("/api/oauth/request")
 @login_required
 def consent_info(user):
@@ -329,6 +350,7 @@ def consent_info(user):
         "scopes": [{"scope": s, "label": label, "requested": s in requested, "required": s == "notes:read",
                     "default": s in defaults and s in requested} for s, label in SCOPES.items()],
         "offline": OFFLINE in requested,
+        "label_limit": _limit_before(user, client, data["r"]),
         "ai_enabled": bool(user.mcp_enabled),
         "ai_globally_enabled": mcp_globally_enabled(),
         "username": user.username,
@@ -346,6 +368,9 @@ def consent(user):
                                                        state=data.get("st"))})
     if not mcp_globally_enabled():
         raise APIError("AI app access is turned off on this server", 403)
+    # Left out by web apps from before Dec 2026, which don't ask: the connection keeps what it has.
+    limited = "label_limit" in body
+    labels = clean_label_limit(body.get("label_limit"))
     if not user.mcp_enabled:
         if not body.get("enable_ai"):
             raise APIError("Turn on \"Allow AI apps\" to connect this app", 400)
@@ -365,6 +390,8 @@ def consent(user):
         db.session.add(grant)
     grant.name = client.name
     grant.scopes = " ".join(scopes)
+    if limited:
+        grant.label_limit = labels
     grant.token_version = user.token_version or 0
     grant.last_used_at = now
     db.session.flush()

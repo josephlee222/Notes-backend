@@ -67,9 +67,10 @@ def activity(user, grant_id):
     return jsonify({"grant": g.to_dict(), "activity": [r.to_dict() for r in rows]})
 
 
-def _clean_label_limit(value):
-    """None/[] for no limit, else a list of up to 20 distinct label names."""
-    if value is None or value == []:
+def clean_label_limit(value):
+    """None for no limit, else a list of 1 to 20 distinct label names. A list without any is refused: the app would
+    see every note, when what was asked for is some of them."""
+    if value is None:
         return None
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise APIError("label_limit must be a list of label names, or null for no limit")
@@ -80,7 +81,9 @@ def _clean_label_limit(value):
             out.append(v)
     if len(out) > 20:
         raise APIError("label_limit can hold at most 20 labels")
-    return out or None
+    if not out:
+        raise APIError("label_limit needs at least one label, or null for no limit")
+    return out
 
 
 @bp.patch("/mcp/grants/<int:grant_id>")
@@ -91,7 +94,7 @@ def update_grant(user, grant_id):
     g = _own_grant(user, grant_id)
     data = request.get_json(silent=True) or {}
     if "label_limit" in data:
-        g.label_limit = _clean_label_limit(data["label_limit"])
+        g.label_limit = clean_label_limit(data["label_limit"])
     if "name" in data:
         name = str(data["name"] or "").strip()[:80]
         if not name:
@@ -136,11 +139,8 @@ def new_token(user):
         raise APIError("You can have at most 20 access tokens; revoke one first")
     if not user.mcp_enabled:
         user.mcp_enabled = True  # creating a token is an explicit opt-in
-    labels = _clean_label_limit(data.get("label_limit"))
-    grant, raw = create_pat(user, name, data.get("scopes") or ["notes:read"], days)
-    if labels:
-        grant.label_limit = labels
-        db.session.commit()
+    grant, raw = create_pat(user, name, data.get("scopes") or ["notes:read"], days,
+                            clean_label_limit(data.get("label_limit")))
     return jsonify({"token": raw, **grant.to_dict(prefix=raw[:12])}), 201
 
 
