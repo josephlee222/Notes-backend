@@ -270,9 +270,10 @@ def tasks_payload(call, rows, heading, today, total, filters=None, change=None):
 MAX_AGENDA_EDITS = 200
 
 
-def agenda_payload(call, start, end, reminders, edited, tasks, focus=None, change=None):
-    """The agenda card for start..end: reminders, open tasks due in those days and notes created or edited.
-    focus: a note id the card should point at (a reminder just set)."""
+def agenda_payload(call, start, end, reminders, edited, tasks, focus=None, change=None, more_late=0):
+    """The agenda card for start..end: reminders, open tasks due in those days and notes created or edited. Reminders and
+    tasks from before start are overdue ones, which the card shows above today; more_late: how many of them were left
+    out. focus: a note id the card should point at (a reminder just set)."""
     edited = edited[:MAX_AGENDA_EDITS]
     refs = _refs(call, list(reminders) + list(edited) + [n for n, _ in tasks])
     labels = sorted({lab for r in refs.values() for lab in r["labels"]})
@@ -281,7 +282,7 @@ def agenda_payload(call, start, end, reminders, edited, tasks, focus=None, chang
         "reminders": [{"note_id": n.id, "at": iso((n.settings_for(call.user) or n).reminder_at)} for n in reminders],
         "edits": [{"note_id": n.id, "at": _edited(n), "created_at": iso(n.created_at)} for n in edited],
         "tasks": [task_item(n, t) for n, t in tasks],
-        "notes": refs, "focus": focus, "change": change,
+        "notes": refs, "focus": focus, "change": change, "more_late": more_late,
         "can_write": "notes:write" in call.grant.scope_list,
         "calendar_link": f"{call.cfg['FRONTEND_URL']}/calendar",
         "label_colors": label_colors(call.user, labels),

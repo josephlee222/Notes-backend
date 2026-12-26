@@ -1,5 +1,8 @@
 """Phase 2 cards: list_tasks and the tasks card, the agenda card, and their card actions."""
+from datetime import timedelta
+
 from app import tasks as tk
+from app.models import iso, utcnow
 
 from .test_mcp import new_note, pat
 from .test_mcp_cards import cards, initialize, raw_call, tools, wait_capable  # noqa: F401 (fixture)
@@ -103,6 +106,31 @@ def test_agenda_card(app, client, admin_h, cards):  # noqa: F811
     res = raw_call(cards, token, "ui_set_reminder", note_id=n["id"], reminder_at=None)
     assert res["structuredContent"] == {"v": 1, "card": "reminder", "note_id": n["id"], "at": None}
     assert client.get(f"/api/notes/{n['id']}", headers=admin_h).get_json()["reminder_at"] is None
+
+
+def test_agenda_card_has_what_is_overdue(app, client, admin_h, cards):  # noqa: F811
+    now = utcnow()
+
+    def day(n):
+        return (now + timedelta(days=n)).date().isoformat()
+    new_note(client, admin_h, title="Bills", content=f"- [ ] rent 📅 {day(-9)}\n- [ ] gym 📅 {day(0)}\n- [x] tax 📅 {day(-9)}")
+    for title, days in (("Dentist", -3), ("Long ago", -40), ("Soon", 1)):
+        new_note(client, admin_h, title=title, content="", reminder_at=iso(now + timedelta(days=days)))
+    token = pat(client, admin_h)
+    initialize(cards, token)
+    wait_capable(app)
+
+    def card(tool, first, last):
+        c = raw_call(cards, token, tool, start=f"{day(first)}T00:00:00Z", end=f"{day(last)}T00:00:00Z")["structuredContent"]
+        return [c["notes"][r["note_id"]]["title"] for r in c["reminders"]], [t["text"] for t in c["tasks"]], c["more_late"]
+    for tool in ("agenda", "ui_agenda"):  # (the second when the person comes back from another week)
+        assert card(tool, 0, 7) == (["Dentist", "Soon"], ["rent", "gym"], 0)
+        assert card(tool, 5, 12) == ([], [], 0)  # without today, nothing is
+    # A long list has the oldest, as in the text, and says how many it left out. Yesterday is there for the week strip.
+    new_note(client, admin_h, title="Old", content="\n".join(f"- [ ] old {i} 📅 {day(-8)}" for i in range(40))
+             + f"\n- [ ] yesterday 📅 {day(-1)}")
+    _, tasks, more = card("agenda", 0, 7)
+    assert tasks == ["rent", *(f"old {i}" for i in range(29)), "yesterday", "gym"] and more == 11
 
 
 def test_new_tools_are_listed(app, client, admin_h, user_h, cards):  # noqa: F811

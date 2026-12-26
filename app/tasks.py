@@ -147,12 +147,18 @@ def set_due(content, line, expected, due):
 
 
 def find_item(content, line, text):
-    """The items (as in tasks_in) that read like text, the one nearest to line first (line None: in the note's order).
-    text is the item as list_tasks shows it, with or without its date, or its whole line in the note."""
+    """The items (as in tasks_in) that text can mean: one when it's clear, several when the caller has to ask. text is
+    the item as list_tasks shows it, or its whole line in the note; line is where it was then, or None."""
     m = TASK.match(text)
-    want = parse_due(m.group(5) if m else text)[1]
+    due, want = parse_due(m.group(5) if m else text)
     same = [t for t in tasks_in(content) if t["text"] == want]
-    return same if line is None else sorted(same, key=lambda t: abs(t["line"] - line))
+    # With the tick and date that text gives, if any.
+    exact = [t for t in same if due in (None, t["due"]) and (not m or t["done"] == (m.group(3) != " "))]
+    here = [t for t in same if t["line"] == line]
+    if here and (here[0] in exact or not exact):
+        return here
+    # Another item fits text better than the one on line: either that one was changed since, or it slid there.
+    return same if here else exact or same
 
 
 def item_line(text, due=None):

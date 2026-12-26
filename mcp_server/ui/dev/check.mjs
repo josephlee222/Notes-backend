@@ -247,6 +247,49 @@ const checks = {
     assert.deepEqual(calls, ['2027-02-10T01:30:00.000Z', '2026-12-28T02:00:00Z', '2026-12-29T00:00:00.000Z']);
   },
 
+  async 'what is overdue stands above today'({ show, log }) {
+    const at = (day, hour) => `2026-12-${day}T0${hour}:00:00Z`;
+    const late = [...Array(7).keys()].map((i) => task(i, { text: `late ${i}`, due: `2026-12-1${i}` }));
+    let reminders = [{ note_id: 'n1', at: at(24, 1) }, { note_id: 'n2', at: at(26, 1) }]; // two days ago, and 9:00 today
+    const f = await show('agenda', async (name, a) => {
+      if (name === 'ui_toggle_task') return tasksCard([]);
+      if (name === 'ui_set_reminder') { reminders = [{ note_id: 'n1', at: a.reminder_at }, reminders[1]]; return answer('reminder', { note_id: 'n1', at: a.reminder_at }); }
+      const today = name === 'agenda' || (a.start <= at(26, 2) && a.end > at(26, 2));
+      return agendaCard(a.start || '2026-12-25T16:00:00Z', a.end || '2027-01-01T16:00:00Z', today ? reminders : [],
+        today ? { tasks: [...late, task(9, { text: 'now', due: '2026-12-26' })], more_late: 12 } : {});
+    }, { timezoneId: 'Asia/Singapore', now: at(26, 2) });
+    const over = f.locator('.g-overdue');
+    const rows = () => over.locator('.ag-title, .task-text').allTextContents();
+    assert.deepEqual(await f.locator('.group-head').allTextContents(), ['Overdue20', 'Today']);
+    assert.deepEqual(await rows(), ['Dentist', 'late 0', 'late 1', 'late 2', 'late 3']);
+    assert.deepEqual([await over.locator('.ag-time').textContent(), await over.locator('.late').nth(1).textContent()], ['24 Dec', '10 Dec']);
+    assert.deepEqual(await f.locator('.ag-day > ul').locator('.ag-title, .task-text').allTextContents(), ['Taxes', 'now']);
+    await over.getByText('Show 3 more').click();
+    assert.equal((await rows()).length, 8);
+    await over.getByText('12 more in Notes.').waitFor();
+    await over.locator('.tick').first().click(); // stays where it is, for the Undo
+    assert.match(await message(f), /Done/);
+    assert.deepEqual([(await rows()).length, await ticks(f)], [8, 'x_______']);
+    // Another day of the week doesn't have it, nor does another week. Today has it again.
+    await f.locator('.wd').nth(1).click();
+    assert.equal(await over.count(), 0);
+    await f.getByRole('button', { name: 'Next week' }).click();
+    await wait(200);
+    assert.equal(await over.count(), 0);
+    await f.getByRole('button', { name: 'Today', exact: true }).click();
+    await over.waitFor();
+    // Moved to tomorrow, and back to where it was with Undo.
+    await over.getByRole('button', { name: 'Change reminder' }).click();
+    await f.locator('input[type=datetime-local]').fill('2026-12-27T09:30');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await wait(300);
+    assert.deepEqual([await heading(f), await f.locator('.ag-title').allTextContents()], ['Tomorrow', ['Dentist']]);
+    await f.locator('.snack-act').click();
+    await wait(300);
+    assert.equal((await rows())[0], 'Dentist');
+    assert.deepEqual((await log()).filter((l) => l.call === 'ui_set_reminder').map((l) => l.args.reminder_at), ['2026-12-27T01:30:00.000Z', at(24, 1)]);
+  },
+
   async 'the colours are those of the chat app, whatever the device is set to'({ show }) {
     const cards = {
       get_note: () => { const c = noteCard('n1', 'Trip', '- [ ] Pack 📅 2026-01-05\n\n`code`'); c.structuredContent.note.color = 'amber'; return c; },

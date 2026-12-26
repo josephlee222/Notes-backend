@@ -604,10 +604,14 @@ review, daily plan, checklist from a note, meeting notes from a template, tidy m
 What the tools keep to, so that an AI app never works from half an answer or a guess:
 
 - An argument a tool doesn't have is refused with the names it does have (the MCP SDK would drop it); names starting
-  with `_` are ignored. `tests/test_mcp_tools.py` calls every tool with wrong arguments, so a new tool needs a line there.
+  with `_` are ignored, and so is anything sent to a tool without arguments. `tests/test_mcp_tools.py` calls every
+  tool with wrong arguments, so a new tool needs a line there.
 - An answer that leaves something out says how much, and how to get it: `cursor` for lists, `offset` for long texts.
-- Notes doesn't know the user's time zone. A reminder without a UTC offset is refused; `agenda` takes the days from
-  `start`'s offset, and `agenda` and `list_tasks` take the user's date as `today`.
+- Notes doesn't know the user's time zone. A reminder without a UTC offset is refused; `agenda` and `list_reminders`
+  take the days from `time_zone` ("Europe/Berlin", right also when the clocks change in between) or else from the
+  offset of `start` or `end`, and `agenda` and `list_tasks` take the user's date as `today`.
+- `update_task` doesn't guess between items that read the same: when `line` doesn't settle it, it asks, naming their
+  lines and what differs. It says so when there was nothing to change.
 - Dates people see ("edited") are `edited_at`; `updated_at` is only the version `update_note` asks for.
 - Colours are the app's seven note colours; other common names go to the nearest one and the answer says so.
 - `get_note` tells the owner who can see the note, and adds the text recognised in its pictures (marked as not part of
@@ -646,7 +650,8 @@ note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list
 `set_reminder`) also return `structuredContent` that a small card app renders: the note with its changed lines
 highlighted and tickable checklists; a list of notes that opens in place; tasks grouped by due date with tick and
 undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip, reminders you can move
-or clear, tasks due and notes edited each day. `[[Links]]` in a note open the other note in the same card: the
+or clear, tasks due and notes edited each day, and what is overdue above today (the oldest 30 reminders and 30
+tasks, like in the text; `more_late` says how many more there are). `[[Links]]` in a note open the other note in the same card: the
 payload's `links` gives `{what stands in the link: note id}` for the notes this connection may open, never for a
 locked one, and a link without an id is plain text. Notes carry `edited_at` (shown as "Edited ...") beside
 `updated_at` (the version, for conflict checks). Days and times are in the device's own time zone, like in the web
@@ -668,7 +673,8 @@ from a tool registered with `card=True`, and add a component to `mcp_server/ui/s
 cards locally, open `mcp_server/ui/dev/host.html` (a tiny MCP Apps host) or run `node dev/preview.mjs` for
 Playwright screenshots (`BROWSER=chromium|firefox|webkit`: cards must work in all three engines). `npm run check`
 clicks through the built cards against a made-up server in all three engines (or the one in `BROWSER`): adding tasks,
-quick ticks, links, reminders, time zones, themes. `npm run check-tokens` checks colours still match the web app.
+quick ticks, links, reminders, overdue items, time zones, themes. `npm run check-tokens` checks colours still
+match the web app.
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add
