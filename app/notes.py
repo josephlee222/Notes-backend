@@ -400,9 +400,12 @@ def _edited(note, data, now, relocked):
         at = parse_dt(data.get("updated_at"), "updated_at") or now
     at = min(at, now)
     was = note.edited_at or note.updated_at or at
-    note.edited_at = max(at, was)
-    if note.deleted_at and at > was:
-        note.deleted_at = now  # written in where it wasn't known to be in Trash: the new words get their full time there
+    if note.deleted_at and (at > was or not relocked):
+        # Written in where it wasn't known to be in Trash: the new words get their full time there. That both times are
+        # the same tells the device that they went in there, also when it has to send them again (sync.js, send()).
+        note.edited_at = note.deleted_at = now
+    else:
+        note.edited_at = max(at, was)
 
 
 def _apply_text(note, data, now, is_new=False, owner=True):
@@ -777,7 +780,8 @@ def purge_expired_trash(now=None):
 def tidy_after_update():
     """While an update rolls out, the version before it goes on saving for about a minute. From before Dec 2026 that
     leaves notes without an edited_at, which sort behind all others, and labels as \\u codes, which a search for their
-    text doesn't find."""
+    text doesn't find. (A note it only wrote in keeps its older edited_at until its text changes again: nothing stored
+    tells such an edit from a new pin.)"""
     write_lock()
     Note.query.filter(Note.edited_at.is_(None)).update({"edited_at": Note.updated_at}, synchronize_session=False)
     for model in (Note, NoteCollaborator, TemplateListing):

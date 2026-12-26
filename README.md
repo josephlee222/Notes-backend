@@ -478,7 +478,9 @@ after they were added: what the owner took out before sharing it is not theirs t
 | DELETE | `/api/trash` | `{purged: n}` |
 
 A note that is written in while it is in Trash, on a device that hadn't heard of that, stays there with the new words. Its
-`deleted_at` becomes now, so they are kept for the full `TRASH_RETENTION_DAYS`.
+`deleted_at` becomes now, so they are kept for the full `TRASH_RETENTION_DAYS`, and so does its `edited_at`: when the two
+are the same, the last words went in while it was there, and the web app says so. A note that was put there with them has a
+later `deleted_at`.
 
 A purged note stays as a tombstone (`deleted: true, purged: true`) so other devices sync the removal: its id and dates.
 Everything else is wiped: title and text, labels and settings, the encrypted text, versions, live editing's copy, comments,
