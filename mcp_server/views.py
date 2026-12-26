@@ -158,7 +158,7 @@ def linked_notes(call, n, text):
            if i in targets or (title or "").strip().lower() in titles]
     found = {}
     for m in sorted(Note.query.filter(Note.id.in_(ids)), key=lambda m: m.edited_at or m.updated_at):
-        if svc.in_labels(m, call.labels):
+        if svc.in_labels(m, call.labels, call.user):
             found[m.title.strip().lower()] = found[m.id] = m.id
     return {t: found.get(t) or found[t.lower()] for t in targets if t in found or t.lower() in found}
 
