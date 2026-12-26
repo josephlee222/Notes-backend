@@ -296,6 +296,13 @@ text the client last got from the server. When the note changed on the server si
 the client's edit into the current text instead of overwriting it (or, if the client's `updated_at` is older,
 dropping it), so edits made offline on one device survive changes made meanwhile elsewhere.
 
+Different lines are merged line by line and one line word by word; where both changed the same words, both lines
+are kept (`app/merge.py`, the same rules as the web app's `src/merge.js`; both run `tests/merge_cases.json`). The
+base must be a text the server has: after an answer, the text that was **sent**, not the one that came back if the
+note was edited again meanwhile. `sent_hashes` (a list of SHA-256 hex digests) names texts sent since the base whose
+answer never arrived; if the note holds one of them, the client's text is taken as it is. A save takes the
+database's write lock before it reads the note, so saves in the same moment are merged one after the other.
+
 ### Graph, public notebooks, comments
 
 | Method | Path | Body | Response |

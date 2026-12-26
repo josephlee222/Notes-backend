@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import uuid
@@ -5,7 +6,7 @@ from datetime import timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
-from .extensions import db
+from .extensions import db, write_lock
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
                      utcnow)
 from .note_rows import note_dicts
@@ -87,14 +88,14 @@ def clean_tags(value):
         return []
     if not isinstance(value, list):
         raise APIError("tags must be an array of strings")
-    out = []
+    out = {}
     for t in value:
         if not isinstance(t, str):
             raise APIError("tags must be an array of strings")
         t = t.strip()[:64]
-        if t and t.lower() not in {o.lower() for o in out}:
-            out.append(t)
-    return out[:MAX_TAGS]
+        if t and len(out) < MAX_TAGS:
+            out.setdefault(t.lower(), t)
+    return list(out.values())
 
 
 def fold_folder(tags, folder):
@@ -160,15 +161,25 @@ def purge(note, now):
     _touch(note, now)
 
 
+def text_hash(text):
+    """How a client names a text it sent before (sent_hashes, below)."""
+    return hashlib.sha256((text or "").encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def _merge_base(note, data, new_title, new_content, is_new):
     """A client that says which text its edit started from (base_title / base_content) gets a three-way
-    merge instead of last-write-wins, so edits made offline don't wipe what others wrote meanwhile."""
+    merge instead of last-write-wins, so edits made offline don't wipe what others wrote meanwhile.
+
+    sent_hashes: hashes of the texts it sent since that base without getting an answer (the connection dropped).
+    When the note holds one of those, the new text was typed on from it: it isn't someone else's edit."""
     if is_new or note.encrypted or data.get("encrypted"):
         return new_title, new_content
     from .merge import merge3
     base_c, base_t = data.get("base_content"), data.get("base_title")
     if "content" in data and isinstance(base_c, str) and note.content != base_c:
-        new_content = merge3(base_c, note.content, new_content)
+        sent = data.get("sent_hashes")
+        if not (isinstance(sent, list) and sent and text_hash(note.content) in sent):
+            new_content = merge3(base_c, note.content, new_content)
     if "title" in data and isinstance(base_t, str) and note.title != base_t and new_title == base_t[:255]:
         new_title = note.title  # only the other side changed the title
     return new_title, new_content
@@ -336,6 +347,7 @@ def _json_str(s):
 def create_note(user):
     data = request.get_json(silent=True) or {}
     note_id = _valid_id(data["id"]) if data.get("id") else str(uuid.uuid4())
+    write_lock()
     existing = db.session.get(Note, note_id)
     if existing is not None:
         perm = existing.permission_for(user)
@@ -358,6 +370,7 @@ def get_note(user, note_id):
 def put_note(user, note_id):
     note_id = _valid_id(note_id)
     data = request.get_json(silent=True) or {}
+    write_lock()
     note = db.session.get(Note, note_id)
     if note is not None:
         note = _get_note(user, note_id, "edit")
@@ -367,8 +380,9 @@ def put_note(user, note_id):
 @bp.patch("/notes/<note_id>")
 @login_required
 def patch_note(user, note_id):
-    note = _get_note(user, note_id, "edit")
-    return _upsert(user, note, request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    write_lock()
+    return _upsert(user, _get_note(user, note_id, "edit"), data)
 
 
 @bp.patch("/notes/<note_id>/mine")
@@ -376,10 +390,11 @@ def patch_note(user, note_id):
 def patch_mine(user, note_id):
     """Change only your own pin, archive, colour, labels or reminder for a note. Works with view access too,
     and never changes the note for anyone else."""
+    data = {k: v for k, v in (request.get_json(silent=True) or {}).items() if k in PERSONAL_FIELDS}
+    write_lock()
     note = _get_note(user, note_id, "view")
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
-    data = {k: v for k, v in (request.get_json(silent=True) or {}).items() if k in PERSONAL_FIELDS}
     now = utcnow()
     target = note.settings_for(user)
     if apply_personal(target, data, now) and target is note:
@@ -407,8 +422,8 @@ def _upsert(user, note, data, note_id=None):
         base_c = data.get("base_content")
         if (not note.purged and isinstance(base_c, str) and "content" in data
                 and str(data.get("content") or "") != base_c and note.permission_for(user) in ("owner", "edit")):
-            _apply(note, {k: data[k] for k in ("title", "content", "base_title", "base_content") if k in data}, now,
-                   owner=note.user_id == user.id)
+            text = ("title", "content", "base_title", "base_content", "sent_hashes")
+            _apply(note, {k: data[k] for k in text if k in data}, now, owner=note.user_id == user.id)
             note.updated_at = max(note.updated_at, now)
             db.session.commit()
         if not note.purged and note.user_id != user.id:
@@ -534,6 +549,7 @@ def restore_version(user, note_id, version_id):
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
     v = _get_version(note, version_id)
+    write_lock(note)
     now = utcnow()
     snapshot(note, now, force=True)
     note.title, note.content = v.title, v.content
@@ -640,6 +656,7 @@ def delete_tag(user, name):
     """Remove a label from all notes (case-insensitive). ?recursive=true also removes "name/..." labels."""
     lo = name.strip().lower()
     recursive = request.args.get("recursive", "").lower() in ("1", "true")
+    write_lock()
     now, n_changed = utcnow(), 0
     for n in _all_user_notes(user):
         tags = [t for t in n.tags if t.lower() != lo and not (recursive and t.lower().startswith(lo + "/"))]
@@ -753,6 +770,7 @@ def bulk(user):
         value = clean_folder(value)
     if action == "color" and value is not None and not isinstance(value, str):
         raise APIError("value must be a colour string or null")
+    write_lock()
     now = utcnow()
     updated, errors = [], []
     for raw in ids:

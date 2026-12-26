@@ -9,7 +9,7 @@ from datetime import timedelta
 
 from flask import current_app
 
-from ..extensions import db
+from ..extensions import db, write_lock
 from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComment, NotePresence, NoteVersion, User,
                       iso, new_share_id, prefetch_notes, utcnow)
 from ..utils import APIError
@@ -162,8 +162,12 @@ def create(user, data, source=None, app_name=None):
 
 
 def edit(user, note, data, source=None):
-    """Apply field changes to a note the user can edit, saving a version first when the text changes."""
+    """Apply field changes to a note the user can edit, saving a version first when the text changes. A new text
+    was worked out from the note as the caller read it: if someone saved it since, both changes are kept."""
     from ..notes import _apply, owner_fields_changed, snapshot
+    if "content" in data and "base_content" not in data and not note.encrypted:
+        data = {**data, "base_title": note.title, "base_content": note.content}
+    write_lock(note)
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
     if note.user_id != user.id:
@@ -185,10 +189,12 @@ def organise(user, notes, data, add=(), remove=()):
     """Change how several notes are organised for this person (PERSONAL_FIELDS; labels as ones to add and ones to
     remove, whatever their case), in one save. Leaves shared notes as they are for everyone else."""
     from ..notes import _touch, apply_personal
+    targets = [(note, note.settings_for(user)) for note in notes]
+    # Labels are added to and taken from the ones there are, so read them again where nobody can change them any more.
+    write_lock(*(target for _, target in targets if target is not None))
     now = utcnow()
     gone = {t.strip().lower() for t in remove}
-    for note in notes:
-        target = note.settings_for(user)
+    for note, target in targets:
         if target is None:
             continue
         fields = dict(data)
@@ -231,6 +237,7 @@ def restore_version(user, note, version_id, source=None):
     v = db.session.get(NoteVersion, version_id)
     if v is None or v.note_id != note.id:
         raise APIError("Version not found", 404)
+    write_lock(note)
     now = utcnow()
     snapshot(note, now, force=True, source=source)
     note.title, note.content = v.title, v.content
@@ -250,6 +257,7 @@ def rename_label(user, old, new):
         raise APIError("Both 'from' and 'to' are required")
     new = new[0]
     lo = old.lower()
+    write_lock()
     now, changed = utcnow(), 0
     from ..notes import _my_collaborations
 

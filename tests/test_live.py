@@ -1,5 +1,6 @@
 import base64
 import threading
+import time
 import uuid
 
 import pytest
@@ -216,13 +217,14 @@ def test_two_people_typing_at_the_same_moment(client, user_h, monkeypatch, durin
 
     def meanwhile(*args, **kw):
         monkeypatch.setattr(live, during, original)
-        t = threading.Thread(target=a.poll)  # (b's request has read the note, or the note and its live document)
-        t.start()
-        t.join()
+        others.start()  # waits for b's request, which has read the note, or the note and its live document
+        time.sleep(0.2)
         return original(*args, **kw)
 
+    others = threading.Thread(target=a.poll)
     monkeypatch.setattr(live, during, meanwhile)
     b.poll()
+    others.join()
     assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["content"] == ">> hello world"
     a.poll()
     b.poll()
