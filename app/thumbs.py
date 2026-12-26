@@ -19,6 +19,7 @@ QUALITY = 80
 MAX_PIXELS = 50_000_000
 # The formats Pillow opens by reading only the start of the file. Some others decode the whole picture at once (ICO).
 FORMATS = ("JPEG", "PNG", "GIF", "WEBP", "AVIF", "BMP", "TIFF")
+MIME_TYPES = {f"image/{f.lower()}" for f in FORMATS}  # how uploads of them are stored
 _decoding = threading.BoundedSemaphore(2)  # pictures decoded at the same time in each process
 _locks = {}
 _locks_guard = threading.Lock()
@@ -78,7 +79,7 @@ def _render(img, widths):
     from PIL import Image as PILImage
     from PIL import ImageOps
 
-    if not (img.mime_type or "").startswith("image/"):
+    if img.mime_type not in MIME_TYPES:
         return
     todo = sorted((w for w in widths if not _done(img.id, w)), reverse=True)
     if not todo:
@@ -96,7 +97,8 @@ def _render(img, widths):
         original = img.size or os.path.getsize(src)
         try:
             with _decoding, open_picture(src) as im:
-                if getattr(im, "is_animated", False) and getattr(im, "n_frames", 1) > 1:
+                # (The other pictures in an MPO aren't frames: it shows its first one.)
+                if im.format != "MPO" and getattr(im, "is_animated", False) and getattr(im, "n_frames", 1) > 1:
                     for w in todo:
                         _skip(w, img)  # keep animations as they are
                     return
@@ -247,7 +249,7 @@ def backfill(limit=20):
     """Make missing thumbnails for older images, a few at a time (slow worker)."""
     from .models import Image
     done = 0
-    q = Image.query.filter(Image.mime_type.like("image/%")).order_by(Image.created_at.desc())
+    q = Image.query.filter(Image.mime_type.in_(MIME_TYPES)).order_by(Image.created_at.desc())
     for img in q.yield_per(200):
         if done >= limit:
             break

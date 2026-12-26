@@ -314,13 +314,16 @@ def _fail_interrupted():
     db.session.commit()
 
 
+def last_planned(now):
+    """When a nightly backup was last planned for (it may not have been made)."""
+    planned = now.replace(hour=current_app.config["BACKUP_HOUR_UTC"], minute=0, second=0, microsecond=0)
+    return planned if planned <= now else planned - timedelta(days=1)
+
+
 def _nightly_due(now):
     """True when there is no good nightly backup since its last planned time: it is that time, or the server was down
     then. A failed one is tried again after half an hour, up to MAX_TRIES times a night."""
-    planned = now.replace(hour=current_app.config["BACKUP_HOUR_UTC"], minute=0, second=0, microsecond=0)
-    if planned > now:
-        planned -= timedelta(days=1)
-    tries = (BackupRun.query.filter(BackupRun.trigger == "schedule", BackupRun.created_at >= planned)
+    tries = (BackupRun.query.filter(BackupRun.trigger == "schedule", BackupRun.created_at >= last_planned(now))
              .order_by(BackupRun.created_at.desc()).all())
     if not tries:
         return True

@@ -266,11 +266,13 @@ def swap():
 def _announce(path):
     """Mark every note in a restored database as changed now. Without it a signed-in device keeps its copy from after the
     backup, and the next edit there puts that copy in the place of the restored note. Live editing starts over too: an
-    open editor would go on with changes the restored sessions never had."""
+    open editor would go on with changes the restored sessions never had. So does the count of days that files have been
+    unused (file_uses.py): devices may have notes with them that are newer than the backup."""
     now = utcnow().isoformat(" ", "microseconds")
     with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as con:
-        for sql in (f"UPDATE notes SET synced_at = '{now}'", "DELETE FROM note_live_updates", "DELETE FROM note_live_docs"):
-            with contextlib.suppress(sqlite3.Error):  # an old backup may not have the live tables; never worth no start
+        for sql in (f"UPDATE notes SET synced_at = '{now}'", "DELETE FROM note_live_updates", "DELETE FROM note_live_docs",
+                    "UPDATE images SET orphaned_at = NULL"):
+            with contextlib.suppress(sqlite3.Error):  # an old backup may not have all of them; never worth no start
                 con.execute(sql)
 
 

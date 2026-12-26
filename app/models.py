@@ -283,6 +283,8 @@ class Image(db.Model):
     # Pixel size as displayed (after EXIF rotation). None: not measured yet; 0 x 0: not a readable image.
     width = db.Column(db.Integer, nullable=True)
     height = db.Column(db.Integer, nullable=True)
+    # When the nightly look at which files are used first found that nothing uses this one (app/file_uses.py).
+    orphaned_at = db.Column(db.DateTime, nullable=True)
 
 
 def new_share_id():
