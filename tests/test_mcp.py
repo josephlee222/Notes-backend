@@ -267,12 +267,12 @@ def test_tool_list_and_annotations(client, user_h, mcp_client):
 def test_read_tools_and_locked_notes(client, user_h, mcp_client):
     token = pat(client, user_h)
     n = new_note(client, user_h, title="Groceries", content="milk eggs", tags=["home"])
-    secret = new_note(client, user_h, title="", content="", encrypted='{"ct":"abc"}', locked=True, tags=["home"])
+    secret = new_note(client, user_h, title="", content="", encrypted='{"ct":"SEALED"}', locked=True, tags=["home"])
     pinlocked = new_note(client, user_h, title="Diary", content="private words", locked=True)
     text, _ = call(mcp_client, token, "search_notes", query="milk")
     assert "Groceries" in text and n["id"] in text
     text, _ = call(mcp_client, token, "list_notes", label="home")
-    assert "Locked note" in text and "abc" not in text
+    assert "Locked note" in text and "SEALED" not in text
     for nid in (secret["id"], pinlocked["id"]):
         text, err = call(mcp_client, token, "get_note", note_id=nid)
         assert err and "locked" in text and "private" not in text
