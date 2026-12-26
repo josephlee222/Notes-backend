@@ -5,7 +5,6 @@ out, so nobody gets it twice, and nothing in the database is locked while a push
 """
 import json
 import logging
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -16,6 +15,7 @@ from . import safe_http
 from .extensions import db
 from .models import Note, NoteCollaborator, PushSubscription, User, iso, utcnow
 from .modules import enabled as modules_enabled, requires_module
+from .services.plain import plain_lines
 from .utils import APIError, login_required
 
 bp = Blueprint("push", __name__, url_prefix="/api/push")
@@ -179,37 +179,11 @@ def send_to_user(user_id, payload, ttl=TEST_TTL, topic=None, only=None, skip=(),
 
 # ---- what a reminder says ----------------------------------------------------
 
-_FENCE = re.compile(r"^\s*(?:```|~~~)")
-_NO_TEXT = re.compile(r"^\s*(?:\||[-*_=:\s]+$)")  # table rows, dividers
-_LINE_MARKS = re.compile(r"^\s*(?:>\s?)*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s*)?)?")
-_INLINE_MARKS = [(re.compile(pattern), to) for pattern, to in (
-    (r"!\[[^\]]*\]\([^)]*(?:\)|$)", ""),                          # pictures, also one that was cut off
-    (r"\[\[(?:[^\[\]|]*\|)?([^\[\]]*)\]\]", r"\1"),                # links to notes
-    (r"\[([^\[\]]*)\]\([^)]*\)", r"\1"),                          # links
-    (r"<(https?://[^>\s]+)>", r"\1"),
-    (r"</?[A-Za-z][^>]*>|<!--.*?-->", ""),
-    (r"(?<!\\)(?:\*\*|__|~~|`)", ""),
-    (r"(?<![\w\\])([*_])(?=\S)([^*_]+)(?<=\S)\1(?!\w)", r"\2"),
-    (r"\\([!-/:-@\[-`{-~])", r"\1"),                             # \* written for a plain *
-)]
-
-
 def first_words(content, title="", limit=140):
     """The first line of a note that says something its title doesn't, without Markdown signs."""
-    fenced = False
-    for line in (content or "")[:20_000].splitlines():  # a note can be megabytes long
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced or _NO_TEXT.match(line):
-            continue
-        text = _LINE_MARKS.sub("", line[:2000], count=1)
-        for pattern, to in _INLINE_MARKS:
-            text = pattern.sub(to, text)
-        text = " ".join(text.split())
-        if text and text != (title or "").strip():
-            return text[:limit] + ("…" if len(text) > limit else "")
-    return ""
+    said = (line for line in plain_lines(content, tables=False, numbers=True) if line != (title or "").strip())
+    text = next(said, "")
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 def reminder_payload(note, at=None):
