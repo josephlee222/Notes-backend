@@ -636,7 +636,7 @@ note text).
 | `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name, views_enabled}`: limit an app or token to some labels (1 to 20; `null`: every note), or rename it |
 | `DELETE /api/mcp/grants/<id>` | Disconnect an app or revoke a token |
 | `GET/POST /api/mcp/tokens` | List / create personal access tokens (`{name, scopes, days: 30|90|365, label_limit?}`; the token is shown once). Apps and tokens include `label_limit`. |
-| `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page: what the app asks for and the `label_limit` it had before; the answer is `{request, approve, scopes, enable_ai, label_limit?}` (without `label_limit` the connection keeps the one it has) |
+| `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page: what the app asks for, with the switches (`default`) and `label_limit` as they were when it was last connected; the answer is `{request, approve, scopes, enable_ai, label_limit?}` (without `label_limit` the connection keeps the one it has) |
 | `GET/PUT /api/admin/mcp` | Usage overview and the global switch; also `errors_24h`, `limited_24h`, `denied_24h`, `tools_24h` (`[{tool, calls, errors, avg_ms, max_ms}]`) and `recent_errors` (last 20), `cards` (mode, bundle hash and size, 7-day shown/actions/errors); PUT accepts `cards_mode`: `off`, `admins` or `everyone` |
 | `DELETE /api/admin/users/<id>/mcp` | Disconnect all of a user's AI apps (`?disable=true` also turns their switch off) |
 
