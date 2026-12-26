@@ -276,7 +276,7 @@ def apply_personal(target, data, now):
         target.color = (c or "").strip()[:COLORS_MAX] or None
     if "tags" in data:
         target.tags = clean_tags(data.get("tags"))
-    if "reminder_at" in data:
+    if "reminder_at" in data and data["reminder_at"] != iso(target.reminder_at):
         new_rem = parse_dt(data.get("reminder_at"), "reminder_at")
         if new_rem != target.reminder_at:
             target.reminder_at = new_rem

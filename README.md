@@ -135,6 +135,11 @@ earlier, so no data moved. Switching a module on or off never changes the schema
 The container runs `flask db upgrade heads` (every branch) on every start; plain `flask db upgrade` stops with
 "multiple heads". To undo one branch: `flask db downgrade <id>@-1`.
 
+An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, make a
+backup, run the downgrade in the running **new** container (`flask db downgrade <the older image's newest core revision>`)
+and start the older image right after: a restart of the new one migrates up again. Going back from `e4a7c2f9d1b6` to
+`c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks; the notes stay.
+
 ## Deploy (Coolify)
 
 Dockerfile build pack, port 5000, persistent volume at `/data`. Set `SECRET_KEY`, `ADMIN_USERNAME`,
@@ -199,8 +204,9 @@ Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwo
 Changing the password via `PUT /api/auth/me` signs out all other devices and returns a new `token` for this
 device in the response: **store it**. An admin password reset also signs the user out everywhere. Revoked tokens
 get 401 `"Session expired, please sign in again"`. Too many failed logins return 429 with `Retry-After`.
-All three also forget the push subscriptions of the devices they sign out. Send this device's own subscription endpoint
-as `push_endpoint` to keep it; without it this device has to subscribe again to get reminders.
+All three also forget the push subscriptions of the devices they sign out. Always send `push_endpoint`: this device's own
+subscription endpoint, which is kept, or `null` when it has none. Without the key (earlier versions of the web app) no
+subscription is forgotten.
 
 ### Notes (offline sync)
 

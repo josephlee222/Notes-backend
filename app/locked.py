@@ -75,7 +75,8 @@ def check_edit(note, data):
         if named and text == was:
             # From a device that hasn't heard of the lock: its settings are fine, its text can't go in.
             return {k: v for k, v in data.items() if k not in (*TEXT, "locked", "encrypted")}, False
-    if named or "encrypted" not in data:
+    # Without a text it doesn't mean to unlock: live editing carries the text, and that device hasn't heard of the lock.
+    if named or "encrypted" not in data or "content" not in data:
         raise _conflict(note)
     return data, False  # an earlier version of the web app: an edit, or "Remove lock"
 

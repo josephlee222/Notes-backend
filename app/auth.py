@@ -94,7 +94,7 @@ def update_me(user):
         user.set_password(validate_password(data["new_password"]))
         # Sign out every other device; this device gets a fresh token in the response.
         user.token_version = (user.token_version or 0) + 1
-        drop_subscriptions(user.id, keep=data.get("push_endpoint"))
+        _drop_other_subscriptions(user, data)
         password_changed = True
     if "lock" in data:
         locked.set_lock(user, data)
@@ -105,6 +105,13 @@ def update_me(user):
     return jsonify(out)
 
 
+def _drop_other_subscriptions(user, data):
+    """The other devices are signed out, so they get no more reminders. push_endpoint: this device's own subscription
+    (null: it has none). An earlier version of the web app doesn't name one: then all of them stay."""
+    if "push_endpoint" in data:
+        drop_subscriptions(user.id, keep=data["push_endpoint"])
+
+
 @bp.post("/logout-all")
 @login_required
 def logout_all(user):
@@ -112,8 +119,10 @@ def logout_all(user):
     data = request.get_json(silent=True) or {}
     keep = data.get("keep_current", True)
     user.token_version = (user.token_version or 0) + 1
-    # push_endpoint: this device's own push subscription, so it keeps getting reminders.
-    drop_subscriptions(user.id, keep=data.get("push_endpoint") if keep else None)
+    if keep:
+        _drop_other_subscriptions(user, data)
+    else:
+        drop_subscriptions(user.id)
     db.session.commit()
     if keep:
         return jsonify({"ok": True, "token": new_token(user)})

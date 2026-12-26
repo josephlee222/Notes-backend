@@ -186,6 +186,15 @@ def test_history_of_a_locked_note_is_encrypted(app, client, user_h, diary):
     assert versions() == []
 
 
+@pytest.mark.parametrize("seconds", [5, -60])
+def test_a_save_without_a_text_never_unlocks(client, user_h, diary, held, seconds):
+    # From a device where the note is still open in live editing, which carries the text.
+    lock(client, user_h, diary)
+    r = client.put(f"/api/notes/{diary}", headers=user_h, json={
+        "id": diary, "pinned": True, "deleted": False, "locked": False, "encrypted": None, "updated_at": at(seconds)})
+    assert r.status_code == 409 and r.get_json()["note"]["encrypted"] == "E1" and held(diary) == ("", "", "E1", True)
+
+
 def test_an_earlier_app_version_that_names_no_base(client, user_h, diary, held):
     """It is taken as it comes, and what it replaces (or what comes too late) is in the history."""
     versions = lambda: [v["encrypted"] for v in client.get(f"/api/notes/{diary}/versions", headers=user_h).get_json()["versions"]]  # noqa: E731
@@ -230,6 +239,10 @@ def test_a_second_device_cant_replace_the_key(client, user_h):
     changed = {**LOCK, "salt": "new pin"}
     assert lock_me(client, user_h, changed, replaces=LOCK, same_key=True).get_json()["lock"] == changed
     assert client.get("/api/auth/me", headers=user_h).get_json()["old_locks"] == []
+
+
+def test_a_name_sent_along_with_a_lock_is_kept(client, user_h):
+    assert lock_me(client, user_h, LOCK, replaces=None, display_name="New").get_json()["display_name"] == "New"
 
 
 def test_a_change_of_the_lock_that_is_sent_twice(client, user_h):

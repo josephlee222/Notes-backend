@@ -36,6 +36,7 @@ def write_lock(*rows):
     by anyone else before this request commits. For every change worked out from what a note holds (merging a
     text, moving labels): two saves in the same moment would otherwise both start from the same text and the
     second would drop the first. Keep the time to the commit short, everybody's saves wait for it."""
+    db.session.flush()  # what this request changed already stays when the rows are read again
     conn = db.session.connection()
     if conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
         conn.exec_driver_sql("BEGIN IMMEDIATE")

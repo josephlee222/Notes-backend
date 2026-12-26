@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import http_ece
@@ -305,6 +305,17 @@ def test_a_device_that_joins_meanwhile_is_kept(app, client, user_h, service, dev
         assert [s.endpoint.rsplit("/", 1)[-1] for s in PushSubscription.query] == ["ok"]
 
 
+def test_an_odd_old_reminder_does_not_stop_the_text(app, client, user_h):
+    n = add_note(client, user_h, title="t", content="c")
+    with app.app_context():
+        db.session.get(Note, n["id"]).reminder_at = datetime(26, 1, 1)
+        db.session.commit()
+    n = client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()
+    r = client.put(f"/api/notes/{n['id']}", headers=user_h, json={**n, "content": "c edited", "base_title": "t", "base_content": "c"})
+    assert r.status_code == 200 and r.get_json()["content"] == "c edited"
+    assert client.put(f"/api/notes/{n['id']}", headers=user_h, json={"reminder_at": "0027-01-01T00:00:00Z"}).status_code == 400
+
+
 # ---- who gets it -------------------------------------------------------------
 
 def test_signing_out_other_devices_drops_their_subscriptions(app, client, admin_h, user_h, service, device):
@@ -329,7 +340,16 @@ def test_signing_out_other_devices_drops_their_subscriptions(app, client, admin_
     user_h = {"Authorization": f"Bearer {r.get_json()['token']}"}
     assert left() == [here]
 
-    # Nothing to keep: this device didn't say which one it is, or is signed out as well.
+    # An earlier version of the web app doesn't say which one it is, so none of them is dropped.
+    r = client.post("/api/auth/logout-all", headers=user_h, json={"keep_current": True})
+    user_h = {"Authorization": f"Bearer {r.get_json()['token']}"}
+    assert left() == [here]
+
+    # Nothing to keep: this device has none, or is signed out as well.
+    r = client.post("/api/auth/logout-all", headers=user_h, json={"push_endpoint": None})
+    user_h = {"Authorization": f"Bearer {r.get_json()['token']}"}
+    assert left() == []
+    device(user_h, "laptop/ok")
     client.post("/api/auth/logout-all", headers=user_h, json={"keep_current": False, "push_endpoint": here})
     assert left() == []
     user_h = login(client, "alice", "secret2")
