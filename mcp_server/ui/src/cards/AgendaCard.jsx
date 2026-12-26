@@ -9,8 +9,6 @@ import { itemLink, taskKey, tickTask } from './TasksCard';
 
 const WEEK = 7;
 const EDITS = 5;
-// A reminder isn't note text, so a locked note's own reminder can still move.
-const canRemind = (note) => !!note && (note.can_edit || (note.locked && !note.shared));
 const title = (note) => (note?.locked ? 'Locked note' : note?.title || 'Untitled');
 const localInput = (iso) => {
   const d = new Date(iso);
@@ -187,9 +185,10 @@ export function AgendaCard({ data: first }) {
         {empty && <p class="ag-empty">Nothing on this day.</p>}
         {here.reminders.length > 0 && (
           <ul class="ag-list" aria-label="Reminders">
+            {/* A reminder is the person's own, not note text: it also moves for a locked note and one they can only view. */}
             {here.reminders.sort((a, b) => a.at.localeCompare(b.at)).map((r) => (
               <ReminderRow key={r.note_id} r={r} note={notes[r.note_id]} focus={r.note_id === data.focus}
-                canEdit={data.can_write && canRemind(notes[r.note_id])} onMove={moveReminder} />
+                canEdit={data.can_write} onMove={moveReminder} />
             ))}
           </ul>
         )}

@@ -30,16 +30,36 @@ SCOPE_WORDS = {"notes:read": "read your notes", "notes:write": "create and edit 
 CONFIRM_SECONDS = 300
 
 
+class Refused(ToolError):
+    """An error whose message says a title, a text, a label or a name. The activity log keeps none of those, not even for
+    a note that is deleted later, so it gets log instead: the reason alone."""
+
+    def __init__(self, message, log):
+        super().__init__(message)
+        self.log = log
+
+
+def reason(error):
+    """What the activity log says about an error, and what the app is told, are the same thing except for Refused."""
+    return getattr(error, "log", None) or getattr(error, "message", None) or str(error)
+
+
+def not_allowed(scope):
+    return (f"This connection isn't allowed to {SCOPE_WORDS[scope]}. The user can reconnect the app and turn on "
+            f"\"{SCOPE_WORDS[scope].capitalize()}\".")
+
+
 class Call:
     """What a tool gets: the user, the grant, and places to record what it touched."""
 
     def __init__(self, user, grant, cfg, cards=False):
         self.user, self.grant, self.cfg = user, grant, cfg
-        self.note_ids, self.count, self.summary, self.outcome = [], 0, None, "ok"
-        # Labels this connection is limited to (None: every note the user can see).
+        self.note_ids, self.count, self.summary, self.outcome = {}, 0, None, "ok"
+        # Labels this connection is limited to (None: every note the user can see). Never empty: see make_runner.
         self.labels = grant.label_limit
-        # The confirm_token this call was made with, spent once the call has done its work (see check_confirm).
-        self.confirmed = None
+        # The confirm_token this call was made with, spent once the call has done its work (see check_confirm). outdated:
+        # it came with one for a preview that isn't true any more.
+        self.confirmed, self.outdated = None, False
         # cards: this call may return an interactive card (every switch is on and the app can show it).
         # view: the card it returned, recorded in the audit log.
         self.cards, self.view = cards, None
@@ -55,10 +75,12 @@ class Call:
             self._modules = modules.effective(self.user)
         return self._modules.get(module_id, {"enabled": True})["enabled"]
 
+    def allows(self, scope):
+        return scope in self.grant.scope_list
+
     def touched(self, *ids):
-        for i in ids:
-            if i and i not in self.note_ids:
-                self.note_ids.append(i)
+        """The notes this call is about: the activity log keeps the first 50, so people can see their titles there."""
+        self.note_ids.update(dict.fromkeys(ids))
 
 
 def _audit(user_id, grant, tool, kind, outcome, call=None, summary=None, ip=None, started=None):
@@ -68,7 +90,7 @@ def _audit(user_id, grant, tool, kind, outcome, call=None, summary=None, ip=None
     db.session.add(McpAudit(
         user_id=user_id, grant_id=grant.id if grant else None, client_name=grant.name if grant else None,
         tool=tool, kind=kind, outcome=outcome,
-        note_ids=json.dumps(call.note_ids[:50]) if call and call.note_ids else None,
+        note_ids=json.dumps(list(call.note_ids)[:50]) if call and call.note_ids else None,
         count=(call.count or len(call.note_ids)) if call else 0,
         summary=summary, ip=ip, duration_ms=ms, view=call.view if call else None, created_at=utcnow()))
     db.session.commit()
@@ -175,19 +197,24 @@ def make_runner(flask_app):
                     raise ToolError("AI app access is turned off on this Notes server.")
                 if not user.mcp_enabled:
                     raise ToolError("AI app access is turned off in this user's Notes settings "
-                                    "(Settings > Use with AI > Allow AI apps).")
+                                    "(Settings > AI apps > Allow AI apps).")
                 started = time.monotonic()
                 scope = SCOPE_FOR[kind]
                 if scope not in grant.scope_list:
                     _audit(user.id, grant, tool, kind, "denied", summary=f"missing {scope}", ip=ip, started=started)
-                    raise ToolError(f"This connection isn't allowed to {SCOPE_WORDS[scope]}. The user can "
-                                    f"reconnect the app and turn on \"{SCOPE_WORDS[scope].capitalize()}\".")
+                    raise ToolError(not_allowed(scope))
                 module_id = modules.TOOL_MODULE.get(tool)
                 if module_id and not modules.enabled(user, module_id):
                     _audit(user.id, grant, tool, kind, "denied", summary=f"module {module_id} is off", ip=ip,
                            started=started)
                     raise ToolError(f"{modules.MODULES[module_id].name} is turned off in this user's Notes "
                                     f"settings (Settings > Features), so this tool isn't available.")
+                if grant.label_limit == []:
+                    _audit(user.id, grant, tool, kind, "denied", summary="label limit unreadable", ip=ip,
+                           started=started)
+                    raise ToolError("This connection is limited to some of the user's labels, but which ones can't be "
+                                    "read any more, so it sees nothing. The user can choose them again in Notes "
+                                    "(Settings > AI apps).")
                 # Changes for one grant run one at a time, so their limit checks can't race.
                 lock = grant_lock(grant.id) if kind != "read" else None
                 if lock is not None:
@@ -215,7 +242,7 @@ def make_runner(flask_app):
                         result = fn(call)
                     except ToolError as e:
                         db.session.rollback()
-                        _audit(user.id, grant, tool, kind, "error", call, summary=str(e), ip=ip, started=started)
+                        _audit(user.id, grant, tool, kind, "error", call, summary=reason(e), ip=ip, started=started)
                         raise
                     except (APIError, OverflowError) as e:
                         # (OverflowError: an id, a cursor or a date further out than the database can count)
@@ -287,14 +314,15 @@ def check_confirm(flask_app, call, tool, args, token, shown=None):
         raise ToolError("That confirm_token was used already and its change was made. To do it again, call without it "
                         "to get a new preview, and confirm with the user.")
     if data.get("s") != _digest(tool, shown):
+        call.outdated = True
         return False
     call.confirmed = data["n"]
     return True
 
 
 def needs_confirmation(call, preview, token):
-    call.outcome = "confirm"
-    call.summary = preview[:255]
-    return (f"Nothing has changed yet. {preview}\n\nShow this to the user and ask them to confirm. "
+    call.outcome, call.summary = "confirm", "asked to confirm"
+    outdated = "This is no longer what the last preview said. " if call.outdated else ""
+    return (f"Nothing has changed yet. {outdated}{preview}\n\nShow this to the user and ask them to confirm. "
             f"If they agree, call this tool again with the same arguments and confirm_token=\"{token}\" "
             f"(valid for 5 minutes).")

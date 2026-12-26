@@ -140,7 +140,7 @@ def test_tick_from_a_card(app, client, admin_h, cards):
     assert res["isError"] and "changed" in res["content"][0]["text"]
     r = client.get(f"/api/mcp/grants/{wait_capable(app).id}/activity", headers=admin_h).get_json()
     tick = next(a for a in r["activity"] if a["tool"] == "ui_toggle_task" and a["outcome"] == "ok")
-    assert tick["from_card"] and tick["summary"] == "ticked Milk"
+    assert tick["from_card"] and tick["summary"] == "ticked a task"
 
     # Read-only connections can't tick.
     ro = pat(client, admin_h, scopes=("notes:read",))
