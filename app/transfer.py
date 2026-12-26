@@ -43,6 +43,7 @@ def export_notes(user):
             meta = {
                 "id": n.id, "title": n.title, "tags": n.tags, "folder": n.folder, "pinned": n.pinned,
                 "created_at": iso(n.created_at), "updated_at": iso(n.updated_at),
+                "edited_at": iso(n.edited_at or n.updated_at),
             }
             if n.reminder_at:
                 meta["reminder_at"] = iso(n.reminder_at)
@@ -120,6 +121,7 @@ def _import_one(user, meta, title, content, now):
         id=note_id or str(uuid.uuid4()), user_id=user.id, title=title, content=content,
         pinned=bool(meta.get("pinned", False)),
         created_at=min(_dt("created_at") or now, now), updated_at=now, synced_at=now,
+        edited_at=min(_dt("edited_at") or _dt("updated_at") or now, now),  # exports from before Dec 2026 have no edited_at
     )
     try:
         note.tags = fold_folder(clean_tags(meta.get("tags") if isinstance(meta.get("tags"), list) else []),

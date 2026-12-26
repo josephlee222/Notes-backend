@@ -181,17 +181,6 @@ def write_upload(stream, path):
         raise
 
 
-def delete_user_files(user):
-    """Remove a user's uploaded files and their resized copies from disk (the rows go with the user)."""
-    from .thumbs import remove_all
-    folder = current_app.config["UPLOAD_FOLDER"]
-    for img in user.images:
-        path = os.path.join(folder, img.filename)
-        if os.path.exists(path):
-            os.remove(path)
-        remove_all(img)
-
-
 def client_ip():
     """Real visitor IP, for counting. Behind Cloudflare the TCP peer is a Cloudflare edge, so prefer CF-Connecting-IP.
     One IPv6 line has billions of addresses, so those count by their /64."""

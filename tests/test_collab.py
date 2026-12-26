@@ -1,6 +1,8 @@
 import io
 import uuid
 
+import pytest
+
 from .conftest import login
 
 
@@ -60,7 +62,7 @@ def test_collaboration(client, user_h):
     assert client.delete(f"/api/notes/{n['id']}", headers=bob_h).status_code == 403
     assert client.post(f"/api/notes/{n['id']}/share", headers=bob_h).status_code == 403
     assert client.get(f"/api/notes/{n['id']}", headers=carol_h).get_json()["permission"] == "view"
-    assert client.get(f"/api/notes/{n['id']}/versions", headers=carol_h).status_code == 200
+    assert client.get(f"/api/notes/{n['id']}/versions", headers=carol_h).status_code == 403  # may only view
 
     # presence
     client.post(f"/api/notes/{n['id']}/presence", headers=bob_h)
@@ -207,3 +209,97 @@ def test_retired_android_app_cannot_write(client, user_h):
     sign_in = {"username": "alice", "password": TEST_PASSWORD}
     assert client.post("/api/auth/login", headers=ua, json=sign_in).status_code == 200
     assert client.put(f"/api/notes/{nid}", headers=user_h, json={"title": "x"}).status_code == 201
+
+
+def test_old_versions_of_a_shared_note(app, client, user_h):
+    """Someone who may edit sees and restores the versions since they were added. What was taken out before that is
+    not theirs to see, and people who may only view get none."""
+    app.config["VERSION_INTERVAL_SECONDS"] = 0
+    n = _note(client, user_h, title="Offer", content="salary 90k, private")
+    url = f"/api/notes/{n['id']}"
+    client.patch(url, headers=user_h, json={"content": "the offer"})
+    people = {}
+    for name, permission in (("bob", "edit"), ("carol", "view")):
+        people[name] = _reg(client, name)[0]
+        client.post(f"{url}/collaborators", headers=user_h, json={"username": name, "permission": permission})
+    client.patch(url, headers=user_h, json={"content": "the offer, sent"})
+    client.patch(url, headers=people["bob"], json={"content": "the offer, accepted"})
+
+    def versions(h):
+        return {v["content"]: v["id"] for v in client.get(f"{url}/versions", headers=h).get_json()["versions"]}
+
+    everything = versions(user_h)
+    assert list(everything) == ["the offer, sent", "the offer", "salary 90k, private"]
+    assert versions(people["bob"]) == {k: everything[k] for k in ("the offer, sent", "the offer")}
+    private = f"{url}/versions/{everything['salary 90k, private']}"
+    assert client.get(private, headers=people["bob"]).status_code == 404
+    assert client.post(f"{private}/restore", headers=people["bob"]).status_code == 404
+    sent = f"{url}/versions/{everything['the offer, sent']}"
+    assert client.post(f"{sent}/restore", headers=people["bob"]).get_json()["content"] == "the offer, sent"
+    for path in (f"{url}/versions", f"{url}/versions?brief=1", sent):
+        assert client.get(path, headers=people["carol"]).status_code == 403
+    assert client.post(f"{sent}/restore", headers=people["carol"]).status_code == 403
+    assert client.get(private, headers=user_h).get_json()["content"] == "salary 90k, private"
+    assert client.post(f"{private}/restore", headers=user_h).get_json()["content"] == "salary 90k, private"
+    # Taken away and added again: from then on.
+    bob_id = next(c["user_id"] for c in client.get(f"{url}/collaborators", headers=user_h).get_json()["collaborators"]
+                  if c["username"] == "bob")
+    client.delete(f"{url}/collaborators/{bob_id}", headers=user_h)
+    client.patch(url, headers=user_h, json={"content": "the offer again"})
+    client.post(f"{url}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    assert versions(people["bob"]) == {}
+
+
+@pytest.mark.parametrize("by_admin", [False, True])
+def test_notes_of_a_deleted_account_go_from_other_peoples_devices(app, client, user_h, admin_h, by_admin, monkeypatch):
+    import os
+
+    from app.models import AccessRevocation
+
+    bob_h, bob = _reg(client, "bob")
+    carol_h, _ = _reg(client, "carol")
+    a, b, own = (_note(client, user_h, title=t, content="x") for t in ("Plan", "List", "Alone"))
+    for n in (a, b):
+        client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob"})
+    client.post(f"/api/notes/{a['id']}/collaborators", headers=user_h, json={"username": "carol", "permission": "view"})
+    kept = _note(client, bob_h, title="Bob's", content="y")
+    client.post(f"/api/notes/{kept['id']}/collaborators", headers=bob_h, json={"username": "alice"})
+    webm = b"\x1a\x45\xdf\xa3" + b"\x00" * 100
+    up = client.post("/api/uploads", headers=user_h, data={"file": (io.BytesIO(webm), "v.webm")},
+                     content_type="multipart/form-data").get_json()
+    path = os.path.join(app.config["UPLOAD_FOLDER"], up["filename"])
+    alice = client.get("/api/auth/me", headers=user_h).get_json()["id"]
+    since = client.get("/api/notes", headers=bob_h).get_json()["server_time"]
+
+    def delete():
+        if by_admin:
+            return client.delete(f"/api/admin/users/{alice}", headers=admin_h).status_code
+        return client.delete("/api/auth/me", headers=user_h, json={"password": "secret1"}).status_code
+
+    # The files are still there when the account can't be deleted after all.
+    from app.extensions import db
+    with monkeypatch.context() as m:
+        m.setattr(app, "testing", False)
+        m.setitem(app.config, "PROPAGATE_EXCEPTIONS", False)
+        commit = db.session.commit
+
+        def full():
+            if db.session.deleted:
+                raise OSError("disk full")
+            commit()
+        m.setattr(db.session, "commit", full)
+        assert delete() == 500
+    assert os.path.exists(path) and client.get(f"/api/notes/{a['id']}", headers=bob_h).status_code == 200
+
+    assert delete() == 200
+    assert not os.path.exists(path)
+    for h, ids in ((bob_h, {a["id"], b["id"]}), (carol_h, {a["id"]})):
+        got = client.get(f"/api/notes?since={since}", headers=h).get_json()["notes"]
+        assert {n["id"] for n in got if n.get("revoked") and n["purged"]} == ids
+    with app.app_context():
+        assert AccessRevocation.query.filter_by(note_id=own["id"]).count() == 0
+        assert AccessRevocation.query.filter_by(note_id=kept["id"]).count() == 0
+    # An edit from a device that hasn't heard yet doesn't quietly make the note its own.
+    late = {"title": "Plan", "content": "x, says bob", "base_title": "Plan", "base_content": "x"}
+    assert client.put(f"/api/notes/{a['id']}", headers=bob_h, json=late).status_code == 404
+    assert [n["title"] for n in client.get("/api/notes", headers=bob_h).get_json()["notes"]] == ["Bob's"]
