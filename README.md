@@ -225,6 +225,8 @@ Sync model:
 - Clients generate note ids (UUIDv4) so notes can be created offline; `PUT` is an upsert.
 - Last write wins on `updated_at`: if the client sends an `updated_at` older than the stored one, the server keeps
   its copy and returns it with 200. **Always replace the local copy with the response body.**
+  What the owner set in the last minute (trash, labels, a pin...) still counts while others type in the note in live
+  editing: every letter makes the note newer, but not its settings.
   Client timestamps in the future are clamped to server time.
 - `since` is compared against a server-side change time, not the client's `updated_at`, so edits made offline with
   older timestamps are still picked up by other devices. Store the `server_time` from each `GET /api/notes`

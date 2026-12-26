@@ -2,13 +2,14 @@ import base64
 import threading
 import time
 import uuid
+from datetime import timedelta
 
 import pytest
 from pycrdt import Doc, Text
 
 from app.extensions import db
 from app.live import COMPACT_AFTER, MAX_UPDATE_BYTES
-from app.models import NoteLiveUpdate
+from app.models import NoteLiveUpdate, iso, utcnow
 
 
 def _reg(client, name):
@@ -196,6 +197,48 @@ def test_offline_edit_with_base_is_merged_not_lost(client, user_h):
     # A client without a base still gets last-write-wins, as before.
     r = client.put(f"/api/notes/{nid}", headers=bob_h, json={"content": "replaced"})
     assert r.get_json()["content"] == "replaced"
+
+
+def test_owner_settings_count_while_people_type(client, user_h):
+    """Every letter makes the note newer. What the owner set a moment before (the app sends it a second or two later)
+    isn't older than that."""
+    def put(h, seconds, status=200, **fields):
+        body = {"tags": [], "pinned": False, "deleted": False, "locked": False, "encrypted": None,
+                "updated_at": iso(utcnow() - timedelta(seconds=seconds)), **fields}
+        r = client.put(f"/api/notes/{nid}", headers=h, json=body)
+        assert r.status_code == status, r.get_json()
+        return r.get_json()
+
+    bob_h = _reg(client, "bob")
+    nid = _note(client, user_h)
+    client.post(f"/api/notes/{nid}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    b = Ed(client, bob_h, nid)
+    b.poll()
+    b.type(5, " from bob")
+    b.poll()
+    n = put(user_h, 2, tags=["trip"], pinned=True)
+    assert (n["tags"], n["pinned"], n["content"]) == (["trip"], True, "hello from bob")
+    b.type(0, "x")
+    b.poll()
+    assert put(user_h, 3600, tags=["old"])["tags"] == ["trip"]  # set long ago on a device that was offline
+    assert not put(bob_h, 2, locked=True)["locked"]  # not the owner
+    assert put(user_h, 2, deleted=True)["deleted"]
+    assert b.poll(409)["error"]
+    client.post(f"/api/notes/{nid}/restore", headers=user_h)
+
+    b = Ed(client, bob_h, nid)
+    b.poll()
+    b.type(0, "y")
+    b.poll()
+    lock = {"title": "", "content": "", "locked": True, "encrypted": "secret", "base_title": "T"}
+    n = put(user_h, 2, 409, **lock, base_content="xhello from bob")["note"]  # without bob's last letter
+    n = put(user_h, 2, **lock, base_content=n["content"])
+    assert (n["locked"], n["encrypted"], n["title"], n["content"]) == (True, "secret", "", "")
+    b.type(0, "z")
+    assert b.poll(404)["error"]
+    # Without anyone typing, the newest edit still wins.
+    nid = _note(client, user_h)
+    assert put(user_h, 2, tags=["trip"])["tags"] == []
 
 
 def test_one_version_per_live_session(client, user_h):

@@ -7,8 +7,8 @@ from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db, write_lock
 from .locked import check_edit, ciphertext, text_hash
-from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
-                     utcnow)
+from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NoteLiveDoc, NotePresence, NoteVersion,
+                     User, iso, utcnow)
 from .note_rows import note_dicts
 from .modules import requires_module
 from .utils import APIError, login_required, parse_dt
@@ -480,6 +480,15 @@ def patch_mine(user, note_id):
     return jsonify(note.to_dict())
 
 
+JUST_SET = timedelta(minutes=1)
+
+
+def _typed_in(note):
+    """Whether the newest change of the note came from live editing."""
+    live = db.session.get(NoteLiveDoc, note.id)
+    return live is not None and live.updated_at == note.updated_at
+
+
 def _upsert(user, note, data, note_id=None):
     now = utcnow()
     if note is None:
@@ -502,17 +511,23 @@ def _upsert(user, note, data, note_id=None):
             # Its text counts whatever the clocks say; the note's settings were changed since.
             data, older = {k: data[k] for k in LOCKED_TEXT if k in data}, False
     if note.purged or older:
-        # Server copy is newer (or permanently deleted): keep it and return it. If the client changed the
-        # text from a base it names, merge that text in anyway, so an older offline edit isn't dropped.
+        # Server copy is newer (or permanently deleted): keep it and return it, except for
+        # - text the client changed from a base it names: merged in, so an older offline edit isn't dropped;
+        # - what the owner has just set (the trash, a label...) while people type in the note: every letter makes the
+        #   note newer, and says nothing about its settings. (A lock names its base: see check_edit.)
         base_c = data.get("base_content")
+        fields = ()
         if not note.purged and note.encrypted and data.get("encrypted"):
             # (An earlier version of the web app: the text it replaces with ours is still in History.)
             _add_version(note, now, "", "", ciphertext(data["encrypted"]))
             db.session.commit()
         if (not note.purged and not note.encrypted and isinstance(base_c, str) and "content" in data
                 and str(data.get("content") or "") != base_c and note.permission_for(user) in ("owner", "edit")):
-            text = ("title", "content", "base_title", "base_content", "sent_hashes")
-            _apply(note, {k: data[k] for k in text if k in data}, now, owner=owner)
+            fields += ("title", "content", "base_title", "base_content", "sent_hashes")
+        if not note.purged and owner and client_updated > now - JUST_SET and _typed_in(note):
+            fields += (*PERSONAL_FIELDS, "is_template", "deleted")
+        if fields:
+            _apply(note, {k: data[k] for k in fields if k in data}, now, owner=owner)
             note.updated_at = max(note.updated_at, now)
             db.session.commit()
         if not note.purged and not owner:
