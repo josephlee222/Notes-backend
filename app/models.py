@@ -148,7 +148,7 @@ class Note(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
     # When its title or text was last written in: what lists sort by and show.
     edited_at = db.Column(db.DateTime, nullable=True, default=utcnow)
-    # When a pin, label, colour, reminder or the like was last changed (the owner's; see NoteCollaborator.settings_at).
+    # When the colour or the reminder was last changed (the owner's; see NoteCollaborator.settings_at).
     settings_at = db.Column(db.DateTime, nullable=True)
     deleted_at = db.Column(db.DateTime, nullable=True)
     # Server-side time of the last write; used for ?since= sync queries.

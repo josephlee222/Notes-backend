@@ -338,11 +338,15 @@ def test_properties_change_on_all_notes_or_none(app, ask, client, user_h):
         if n["title"] in "ab":
             assert (n["tags"], n["is_template"], n["color"], n["pinned"]) == (["keep", "X"], True, "teal", True)
             assert n["updated_at"] > a["updated_at"] and n["edited_at"] in (a["edited_at"], b["edited_at"])
-    # Only the template flag: other devices must hear of that as well.
+    # Only the template flag: other devices must hear of that as well, and the colour is no newer for it.
     before = client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["updated_at"]
+    with app.app_context():
+        coloured = db.session.get(Note, a["id"]).settings_at
     ask("set_note_properties", note_ids=[a["id"]], is_template=False)
     after = client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()
     assert after["is_template"] is False and after["updated_at"] > before
+    with app.app_context():
+        assert db.session.get(Note, a["id"]).settings_at == coloured
 
 
 def test_someone_elses_note_is_not_made_a_template(ask, client, user_h):

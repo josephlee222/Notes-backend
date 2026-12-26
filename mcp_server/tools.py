@@ -922,7 +922,7 @@ def register(mcp, run, flask_app, cards=None):
             now = utcnow()
             for n in notes:
                 if is_template is not None and n.is_template != is_template:
-                    n.is_template, n.updated_at, n.synced_at, n.settings_at = is_template, now, now, now
+                    n.is_template, n.updated_at, n.synced_at = is_template, now, now
             svc.organise(call.user, notes, data, add_labels or (), remove_labels or ())  # one save, with the above
             call.touched(*[n.id for n in notes])
             return f"Updated {len(notes)} note(s): {_names(notes)}.{about_colour}"

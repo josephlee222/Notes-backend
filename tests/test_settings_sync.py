@@ -210,6 +210,27 @@ def test_an_earlier_change_of_something_else_does_not_make_the_settings_older(tw
     assert third.pull()["color"] == "red" and third.now["pinned"]
 
 
+def test_a_later_change_of_something_else_does_not_make_a_colour_or_reminder_later(two, way):
+    for field, first, second in (("reminder_at", "2030-01-01T09:00:00Z", "2030-01-02T09:00:00Z"), ("color", "red", None)):
+        for other in ({"pinned": True}, {"tags": ["Health"]}, {"archived": True}, {"is_template": True}):
+            phone, laptop = two(color="amber")
+            phone.now.update({field: second, "settings_at": at(-60)})  # offline, after what the laptop sets first
+            for seconds, change in ((-90, {field: first}), (-30, other)):
+                laptop.now.update(change, settings_at=at(seconds))
+                way(laptop)
+            n = way(phone)
+            assert n[field] == second and {k: n[k] for k in other} == other, (field, other)
+
+
+def test_a_colour_set_and_taken_off_and_set_again_before_the_server_heard_of_it(two, way):
+    """The base is red then, as that may have arrived without its answer. Nobody else changed the colour."""
+    phone, laptop = two()
+    way(laptop.set(pinned=True))
+    phone.base["color"] = "red"
+    phone.now.update(color="green", settings_at=at(-30))
+    assert way(phone)["color"] == "green"
+
+
 def test_the_same_change_sent_twice(two, way):
     """The first answer never arrived."""
     phone, laptop = two(tags=["a"])
@@ -246,6 +267,33 @@ def test_a_note_trashed_on_one_device_and_edited_on_another(two, way):
     laptop.set(deleted=False)
     n = way(laptop)
     assert not n["deleted"] and n["deleted_at"] is None
+
+
+def test_a_note_written_in_while_in_trash_stays_there_for_its_full_time(app, client, user_h, two, way):
+    phone, laptop = two()
+    phone.set(deleted=True).put()
+    long_ago = utcnow() - timedelta(days=29)
+    with app.app_context():
+        db.session.get(Note, phone.note_id).deleted_at = long_ago
+        db.session.commit()
+    phone.pull()
+    assert way(phone.set(pinned=True))["deleted_at"] == iso(long_ago)
+    before = at()
+    assert laptop.write(content="two new pages").put(keep=False)["deleted_at"] >= before
+    n = laptop.put(keep=False)  # again, as the answer got lost
+    assert n["deleted_at"] == phone.pull()["deleted_at"] and n["content"] == "two new pages"
+
+
+def test_a_new_pin_does_not_keep_a_locked_note_in_trash(app, client, user_h, two):
+    """All locked notes are encrypted anew then. Nobody wrote in them."""
+    phone, _ = two()
+    phone.now.update(title="", content="", locked=True, encrypted="E1")
+    phone.put()
+    when = phone.set(deleted=True).put()["deleted_at"]
+    phone.now.update(encrypted="E2", updated_at=at())
+    assert phone.put()["deleted_at"] == when
+    phone.write(encrypted="E3")
+    assert phone.put()["deleted_at"] > when
 
 
 def test_the_time_a_note_went_to_trash_stays(two, way):

@@ -311,7 +311,7 @@ def _write_settings(target, values, now, at=None):
             target.reminder_sent_at = None
     if values and isinstance(target, NoteCollaborator):
         target.settings_at = now  # the server's time: their ?since sync goes by it
-    elif values:
+    elif "color" in values or "reminder_at" in values:  # (only these are ever compared by it, see changed_settings)
         target.settings_at = max(at or now, target.settings_at or datetime.min)
 
 
@@ -398,7 +398,10 @@ def _edited(note, data, now, relocked):
             return
         at = parse_dt(data.get("updated_at"), "updated_at") or now
     at = min(at, now)
-    note.edited_at = max(at, note.edited_at or note.updated_at or at)
+    was = note.edited_at or note.updated_at or at
+    note.edited_at = max(at, was)
+    if note.deleted_at and at > was:
+        note.deleted_at = now  # written in where it wasn't known to be in Trash: the new words get their full time there
 
 
 def _apply_text(note, data, now, is_new=False, owner=True):

@@ -236,8 +236,8 @@ Sync model:
   device that hasn't heard of a new pin or label never takes it away:
   - pinned, archived, template and trash take the value that was sent;
   - labels are added, removed and respelled one by one, on the ones the note has now;
-  - a colour or reminder that was changed on two devices is the later one's, by `settings_at` (when a setting was last
-    changed on the device).
+  - a colour or reminder that was changed on two devices is the later one's, by `settings_at` (when one of
+    these two was last changed on the device; the other settings don't move it).
 
   If anything of the note changed, `updated_at` becomes the server's time; if nothing did, the note stays as it is and
   nobody hears of it. `POST /api/notes/settings` does the same for many notes at once, without their text: locked notes
@@ -472,6 +472,9 @@ after they were added: what the owner took out before sharing it is not theirs t
 | POST | `/api/notes/<id>/restore` | note (410 if purged). `PUT` with `deleted: false` also restores. |
 | DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note. A note that isn't in Trash and has text, history or collaborators goes to Trash instead (`deleted`, not `purged`), unless `?trashed=1` says the person deleted it from Trash |
 | DELETE | `/api/trash` | `{purged: n}` |
+
+A note that is written in while it is in Trash, on a device that hadn't heard of that, stays there with the new words. Its
+`deleted_at` becomes now, so they are kept for the full `TRASH_RETENTION_DAYS`.
 
 A purged note stays as a tombstone (`deleted: true, purged: true`) so other devices sync the removal: its id and dates.
 Everything else is wiped: title and text, labels and settings, the encrypted text, versions, live editing's copy, comments,
