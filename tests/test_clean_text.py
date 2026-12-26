@@ -1,16 +1,19 @@
 """The clean-up of what the web app's old editor wrote into notes (app/services/clean_text.py, clean_notes.py)."""
+import base64
 import json
 import time
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from pycrdt import Text
 
 from app.extensions import db
 from app.models import Note, NoteLiveClient, NoteVersion, User, utcnow
 from app.search_index import ensure_search_index
 from app.services import clean_notes
 from app.services.clean_text import clean, codes_in
+from tests.test_live import Ed
 
 CASES = json.loads(Path(__file__).with_name("clean_cases.json").read_text("utf-8"))
 OLD, NEW = "**Agenda:&#x20;**&#x62;udget for the trip", "**Agenda:** budget for the trip"
@@ -198,6 +201,24 @@ def test_an_unsent_edit_of_the_same_paragraph(client, user_h, admin_h, a_while_a
         "title": "Plan", "content": f"{typed}\n\nBye&#x20;", "updated_at": note["updated_at"], "base_title": "Plan",
         "base_content": note["content"]})
     assert r.status_code == 200 and r.get_json()["content"] == f"{typed}\n\nBye"
+
+
+def test_a_live_editor_that_was_away(client, user_h, admin_h, a_while_ago):
+    """Its typing took the same codes out of the live document: it joins a new one, or those words would be there twice."""
+    note = _note(client, user_h, OLD)
+    away, back = Ed(client, user_h, note["id"]), Ed(client, user_h, note["id"])
+    away.poll()
+    back.poll()
+    at, end = len("**Agenda:"), OLD.index("udget")
+    before = away.doc.get_state()
+    away.type(at, "** b")
+    del away.doc.get("content", type=Text)[at + 4:end + 4]
+    away.pending = [base64.b64encode(away.doc.get_update(before)).decode()]
+    assert away.text == NEW
+    assert _clean(client, admin_h, True)["changed"] == 1
+    back.poll()
+    assert away.poll()["reset"]
+    assert away.text == back.text == _get(client, user_h, note)["content"] == NEW
 
 
 def test_no_webhook_or_push(app, client, user_h, admin_h, a_while_ago, monkeypatch):

@@ -83,6 +83,7 @@ def _in_use(ids):
 def _write(model, texts):
     """Puts the new texts in place: {id: (the old one, the new one)}. Returns how many; one that was changed since it was
     read is left for the next run."""
+    from ..live import forget
     from ..notes import snapshot
 
     write_lock()
@@ -97,6 +98,9 @@ def _write(model, texts):
         if model is Note:
             snapshot(row, now, force=True, source=SOURCE)
             values |= {"updated_at": max(now, row.updated_at), "synced_at": now}
+            # Someone's open editor that is offline has rewritten the same words in the live document. Both changes there
+            # would double them; when that editor finds a new document, it merges the texts, which knows the codes.
+            forget(row.id)
         # (Not through the model: what listens there tells people and other apps about an edit.)
         db.session.execute(db.update(model).where(model.id == row.id).values(**values).execution_options(synchronize_session=False))
         db.session.expire(row)
