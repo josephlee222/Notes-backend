@@ -4,6 +4,7 @@ import io
 import json
 import re
 import time
+import zoneinfo
 from datetime import datetime, timedelta
 
 import pytest
@@ -229,6 +230,23 @@ def test_days_across_the_change_to_summer_time(ask, client, user_h):
             assert "After" not in text and "UTC offset" not in text, dates
     text = ask("list_reminders", start="2027-03-30", end="2027-04-03", **berlin)
     assert "reminder: 2027-03-30T00:30:00+02:00" in text and "Last" in text and "After" not in text
+
+
+@pytest.fixture
+def slim_image():
+    """The server's image has the system's zones without their old names. Those come from the tzdata package."""
+    zoneinfo.reset_tzpath(to=())
+    zoneinfo.ZoneInfo.clear_cache()
+    yield
+    zoneinfo.reset_tzpath()
+    zoneinfo.ZoneInfo.clear_cache()
+
+
+@pytest.mark.parametrize("name, offset", [("Asia/Calcutta", "+05:30"), ("Asia/Saigon", "+07:00"), ("Europe/Kiev", "+02:00")])
+def test_the_old_names_browsers_still_give(ask, client, user_h, slim_image, name, offset):
+    new_note(client, user_h, title="Tea", content="", reminder_at="2026-12-29T03:00:00Z")
+    text = ask("agenda", start="2026-12-29", end="2026-12-29", time_zone=name)
+    assert f"{offset} · **Tea**" in text and f"Times are in {name}." in text
 
 
 def test_reminders_of_one_day(ask, client, user_h):
