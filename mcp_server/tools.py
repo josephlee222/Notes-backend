@@ -1121,7 +1121,7 @@ def register(mcp, run, flask_app, cards=None):
 
     @tool(annotations=SHARE, title="Publish a notebook")
     async def publish_notebook(
-        label: Annotated[str, Field(min_length=1, max_length=64, description="The label to publish")],
+        label: Annotated[str, Field(min_length=1, max_length=255, description="The label to publish")],
         title: Annotated[str | None, Field(max_length=255)] = None,
         description: Annotated[str | None, Field(max_length=2000)] = None,
         slug: Annotated[str | None, Field(description="Web address part, a-z 0-9 and '-'; default from the label")]
@@ -1232,7 +1232,7 @@ def register(mcp, run, flask_app, cards=None):
     async def install_template(template_id: Annotated[str, Field(description="From browse_marketplace")]) -> str:
         """Copy a shared template into the user's own templates, ready for create_note's template_id."""
         def fn(call):
-            from app.marketplace import get_listing_for
+            from app.marketplace import count_install, get_listing_for
             item = get_listing_for(call.user, template_id)
             tags = list(item.tags)
             if call.labels is not None and not any(svc.has_label(tags, lab) for lab in call.labels):
@@ -1241,7 +1241,7 @@ def register(mcp, run, flask_app, cards=None):
             if item.color:
                 data["color"] = item.color
             n = svc.create(call.user, data, source=call.source, app_name=call.grant.name)
-            item.installs += 1
+            count_install(item)
             db.session.commit()
             call.touched(n.id)
             return f"Installed \"{_title(n)}\" as template `{n.id}`. Use it with create_note(template_id=\"{n.id}\")."

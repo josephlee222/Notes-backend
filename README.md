@@ -327,7 +327,7 @@ The server copies the merged text into the note (so `?since` sync, search and hi
 leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
 the Android app, an AI app) are merged into the live document with a three-way merge against the text they
 started from; where they overlap live edits, both are kept (the outside edit's lines are added, nothing is
-dropped). History keeps one version per live session, named `Live: alice, bob` after who took part. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
+dropped). History keeps the text from before a live session, then one version every 10 minutes and before a lot is deleted, named `Live: alice, bob` after who typed. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
 `/presence` still works for clients without live editing.
 
@@ -392,8 +392,10 @@ The old `/api/folders/...` routes are aliases of the tag routes.
 
 ### Version history
 
-The server saves the previous title/content when a note's text changes, at most once per 5 minutes per note,
-keeping the latest 50.
+The server saves the previous title/content when a note's text changes, at most once per 5 minutes per note, and
+always when a lot of text goes (everything, or more than 200 characters and 30%). It keeps 50 versions per note:
+beyond that the one closest to its neighbours for its age goes, so versions stay close together near now and get
+further apart the older they are.
 
 | Method | Path | Response |
 |---|---|---|
@@ -407,7 +409,7 @@ keeping the latest 50.
 |---|---|---|
 | GET | `/api/trash` | `{notes: [... with purge_at], retention_days}` |
 | POST | `/api/notes/<id>/restore` | note (410 if purged). `PUT` with `deleted: false` also restores. |
-| DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note |
+| DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note. A note that isn't in Trash and has text, history or collaborators goes to Trash instead (`deleted`, not `purged`), unless `?trashed=1` says the person deleted it from Trash |
 | DELETE | `/api/trash` | `{purged: n}` |
 
 A purged note stays as a tombstone (`deleted: true, purged: true`, content wiped) so other devices sync the

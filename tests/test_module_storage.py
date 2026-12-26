@@ -74,7 +74,8 @@ def test_bad_requests(client, user_h, store):
     for params in ({}, {"key": ""}, {"key": 5}, {"key": "x" * 129}, {"key": "a\nb"}):
         assert call(client, user_h, "storage.get", **params).status_code == 400, params
     assert call(client, user_h, "storage.set", key="a").status_code == 400  # no value
-    assert call(client, user_h, "storage.set", key="a", value="\ud800").status_code == 400  # not text
+    ok(client, user_h, "storage.set", key="a", value="half \ud800")  # half a character can't be stored
+    assert ok(client, user_h, "storage.get", key="a")["value"] == "half \ufffd"
 
 
 def test_full(client, user_h, store, app, monkeypatch):

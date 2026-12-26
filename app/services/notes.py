@@ -51,7 +51,7 @@ def filter_notes(q, label=None, folder=None, text=None, archived=None, is_templa
         q = q.filter(Note.is_template.is_(bool(is_template)))
     if text:
         from .. import search_index
-        terms = text.split()[:10]
+        terms = text.replace("\0", " ").split()[:10]
         q = q.filter(Note.encrypted.is_(None))
         # Terms of 3+ characters go through the full-text index when there is one; shorter ones (and every
         # term without the index) scan with LIKE. Both match substrings, case-insensitively.
@@ -250,9 +250,9 @@ def restore_version(user, note, version_id, source=None):
 
 def rename_label(user, old, new):
     """Rename a label (case-insensitive) on all the user's notes; nested "old/child" labels follow."""
-    from ..notes import clean_tags
-    old = (old or "").strip()
-    new = clean_tags([new or ""])
+    from ..notes import MAX_TAG, clean_tags
+    old = old.strip() if isinstance(old, str) else ""
+    new = clean_tags([new]) if isinstance(new, str) else []
     if not old or not new:
         raise APIError("Both 'from' and 'to' are required")
     new = new[0]
@@ -267,7 +267,10 @@ def rename_label(user, old, new):
             if t.lower() == lo:
                 t = new
             elif t.lower().startswith(lo + "/"):
-                t = (new + t[len(old):])[:64]
+                t = new + t[len(old):]
+                if len(t) > MAX_TAG:
+                    raise APIError(f"That name is too long for the labels nested under it (at most {MAX_TAG} "
+                                   "characters with everything above them)")
             out.append(t)
         return clean_tags(out)
 
@@ -361,7 +364,8 @@ def add_collaborator(user, note, username, permission="edit"):
         raise APIError("Encrypted notes cannot have collaborators", 409)
     if permission not in ("edit", "view"):
         raise APIError("permission must be 'edit' or 'view'")
-    username = (username or "").strip()
+    username = str(username or "").strip()
+    write_lock(note)  # the same person added twice at once is added once
     other = User.query.filter(db.func.lower(User.username) == username.lower()).first()
     if other is None or not other.is_active:
         raise APIError("User not found", 404)

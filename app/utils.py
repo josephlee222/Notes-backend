@@ -35,9 +35,28 @@ def parse_dt(value, field="timestamp"):
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if dt.tzinfo is not None:
             dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
-    except (ValueError, OverflowError):  # also a first or last year that the offset takes out of range
+    except (ValueError, OverflowError):
+        raise APIError(f"Invalid {field}")
+    # Far enough from the ends of the calendar that adding or taking off a few months can't fail.
+    if not 1900 <= dt.year <= 9000:
         raise APIError(f"Invalid {field}")
     return dt
+
+
+def text_field(data, key, limit=None):
+    """A text from a request's body, trimmed ("" when it isn't there)."""
+    value = data.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise APIError(f"{key} must be text")
+    value = value.strip()
+    if limit and len(value) > limit:
+        raise APIError(f"{key.replace('_', ' ').capitalize()} can be at most {limit} characters")
+    return value
+
+
+NAME_MAX = 60  # a display name: it is sent along with every shared note
 
 
 def current_user():

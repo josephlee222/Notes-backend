@@ -259,15 +259,19 @@ def peers_for(note_ids, now):
 
 
 LIVE_PREFIX = "Live: "
+LIVE_VERSION_SECONDS = 600
 
 
-def _live_snapshot(note, ld, user, now, snapshot):
-    """One history version per live session: the text from before the session, named after everyone who
-    typed in it ("Live: Alice, Joseph")."""
-    from .models import NoteVersion
+def _live_snapshot(note, ld, user, now, snapshot, new_content):
+    """The history of a live session: the text from before it, then what it held every LIVE_VERSION_SECONDS and
+    before a lot is deleted. Each version is named after everyone who typed since the one before it ("Live: Alice,
+    Joseph")."""
+    from .notes import loses_text
     name = (user.display_name or user.username)[:40]
     latest = note.versions.first()
-    if latest is not None and latest.created_at >= ld.created_at and (latest.source or "").startswith(LIVE_PREFIX):
+    if (latest is not None and latest.created_at >= ld.created_at and (latest.source or "").startswith(LIVE_PREFIX)
+            and now - latest.created_at < timedelta(seconds=LIVE_VERSION_SECONDS)
+            and not loses_text(note.content, new_content)):
         names = [n for n in latest.source[len(LIVE_PREFIX):].split(", ") if n]
         if name not in names and len(LIVE_PREFIX) + len(", ".join(names + [name])) <= 120:
             latest.source = LIVE_PREFIX + ", ".join(names + [name])
@@ -382,7 +386,7 @@ def exchange(user, note_id, data, with_peers=True):
                 _touch(note, now)
     elif doc_hash != ld.synced_hash and doc_hash != note_hash:
         if _claim(ld, ld.synced_hash, doc_hash, title, content):
-            _live_snapshot(note, ld, user, now, snapshot)
+            _live_snapshot(note, ld, user, now, snapshot, content)
             note.title, note.content = title, content
             refresh_ocr_text(note)
             note.updated_at = now

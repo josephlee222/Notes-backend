@@ -11,6 +11,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .config import Config
 from .extensions import cors, db, jwt, migrate
+from .http_body import JsonRequest
 from .models import iso, utcnow
 from .utils import APIError
 
@@ -36,6 +37,7 @@ def create_app(config_overrides=None):
     app = Flask(__name__)
     from .json_provider import FastJSONProvider
     app.json = FastJSONProvider(app)
+    app.request_class = JsonRequest
     app.config.from_object(Config)
     if config_overrides:
         app.config.update(config_overrides)
@@ -172,6 +174,11 @@ def create_app(config_overrides=None):
     @app.errorhandler(HTTPException)
     def handle_http(e):
         return jsonify({"error": e.description or e.name}), e.code
+
+    @app.errorhandler(OverflowError)
+    def handle_overflow(e):
+        # An id, page or time past what the database can hold: nothing can be there.
+        return jsonify({"error": "That number or date is out of range"}), 400
 
     def _auth_error(msg):
         return jsonify({"error": msg}), 401

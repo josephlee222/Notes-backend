@@ -10,7 +10,7 @@ bp = Blueprint("marketplace", __name__, url_prefix="/api")
 
 
 def _category(value):
-    value = (value or "other").strip().lower()
+    value = str(value or "other").strip().lower()
     if value not in TEMPLATE_CATEGORIES:
         raise APIError("category must be one of: " + ", ".join(TEMPLATE_CATEGORIES))
     return value
@@ -20,6 +20,11 @@ def _color(value):
     if value is not None and not isinstance(value, str):
         raise APIError("color must be a string or null")
     return (value or "").strip()[:COLORS_MAX] or None
+
+
+def count_install(item):
+    # Added up by the database: two installs at the same moment would otherwise count as one.
+    TemplateListing.query.filter_by(id=item.id).update({"installs": TemplateListing.installs + 1})
 
 
 def get_listing_for(user, listing_id):
@@ -35,7 +40,7 @@ def _get_listing(listing_id, user=None, allow_hidden=False):
 
 def _page_args():
     try:
-        page = max(1, int(request.args.get("page", 1)))
+        page = min(100_000, max(1, int(request.args.get("page", 1))))
         per_page = min(100, max(1, int(request.args.get("per_page", 30))))
     except ValueError:
         raise APIError("page and per_page must be integers")
@@ -47,7 +52,7 @@ def _search(q, include_hidden=False):
     if not include_hidden:
         query = query.filter(TemplateListing.hidden.is_(False))
     if q:
-        for term in q.split()[:10]:
+        for term in q.replace("\0", " ").split()[:10]:
             like = "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
             query = query.filter(db.or_(
                 TemplateListing.title.ilike(like, escape="\\"), TemplateListing.description.ilike(like, escape="\\"),
@@ -107,7 +112,7 @@ def publish_listing(user, data):
         note = _get_note(user, data["note_id"], "owner")
         if note.encrypted:
             raise APIError("Encrypted notes cannot be published", 409)
-    title = (data.get("title") or (note.title if note else "") or "").strip()[:255]
+    title = str(data.get("title") or (note.title if note else "") or "").strip()[:255]
     content = data.get("content") if "content" in data else (note.content if note else "")
     if not title:
         raise APIError("title is required")
@@ -182,7 +187,7 @@ def unpublish(user, listing_id):
 @requires_module("marketplace")
 def install(user, listing_id):
     item = _get_listing(listing_id, user)
-    item.installs += 1
+    count_install(item)
     db.session.commit()
     return jsonify(item.to_dict())
 

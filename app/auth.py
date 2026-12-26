@@ -5,8 +5,8 @@ from . import modules
 from .extensions import db
 from .models import User, check_missing_user
 from .push import drop_subscriptions
-from .utils import (KNOWN, APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files, login_required,
-                    record_attempt, record_sign_in, validate_password, validate_username)
+from .utils import (KNOWN, NAME_MAX, APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files,
+                    login_required, record_attempt, record_sign_in, text_field, validate_password, validate_username)
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
@@ -30,7 +30,7 @@ def register():
     password = validate_password(data.get("password"))
     if User.query.filter(db.func.lower(User.username) == username.lower()).first():
         raise APIError("Username already taken", 409)
-    user = User(username=username, display_name=(data.get("display_name") or None),
+    user = User(username=username, display_name=text_field(data, "display_name", NAME_MAX) or None,
                 storage_quota=default_quota())
     user.set_password(password)
     db.session.add(user)
@@ -43,8 +43,10 @@ def register():
 @bp.post("/login")
 def login():
     data = request.get_json(silent=True) or {}
-    username = (data.get("username") or "").strip()
-    password = data.get("password") or ""
+    username = text_field(data, "username")
+    password = data.get("password")
+    if not isinstance(password, str):
+        password = ""
     check_rate_limit("login", username)
     user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
     # A name nobody has takes as long to refuse as a wrong password, so the time doesn't tell which names exist.
@@ -60,7 +62,7 @@ def login():
 def _check_current_password(user, password, message):
     """The password asked again before something that can't be undone, with a limit on wrong tries."""
     check_rate_limit("password", user.username)
-    if not user.check_password(password or ""):
+    if not user.check_password(str(password or "")):
         record_attempt("password", user.username)
         raise APIError(message, 403)
     clear_attempts("password", user.username)
@@ -91,7 +93,7 @@ def update_me(user):
     if data.get("new_password"):  # before anything changes: a wrong try is saved at once
         _check_current_password(user, data.get("current_password"), "Current password is incorrect")
     if "display_name" in data:
-        user.display_name = (data.get("display_name") or "").strip() or None
+        user.display_name = text_field(data, "display_name", NAME_MAX) or None
     if data.get("new_password"):
         user.set_password(validate_password(data["new_password"]))
         # Sign out every other device; this device gets a fresh token in the response.

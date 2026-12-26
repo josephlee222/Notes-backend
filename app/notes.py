@@ -16,6 +16,7 @@ from .utils import APIError, login_required, parse_dt
 bp = Blueprint("notes", __name__, url_prefix="/api")
 
 MAX_TAGS = 50
+MAX_TAG = 255  # a label with everything it is nested under ("work/clients/acme")
 
 
 def _valid_id(note_id):
@@ -92,7 +93,7 @@ def clean_tags(value):
     for t in value:
         if not isinstance(t, str):
             raise APIError("tags must be an array of strings")
-        t = t.strip()[:64]
+        t = t.strip()[:MAX_TAG]
         if t and len(out) < MAX_TAGS:
             out.setdefault(t.lower(), t)
     return list(out.values())
@@ -116,8 +117,31 @@ def _touch(note, now):
     note.synced_at = now
 
 
-def snapshot(note, now, force=False, source=None):
-    """Save the note's current title/content as a version before it changes.
+def loses_text(old, new):
+    """Whether going from old to new takes a lot away (or everything): History keeps what was there."""
+    gone = len(old) - len(new)
+    return bool(old.strip()) and (not new.strip() or (gone > 200 and gone > 0.3 * len(old)))
+
+
+def _thin_versions(note, limit):
+    """Bring the note back to limit versions. Dropping the oldest would let one busy evening push out last
+    week's text, so the one that goes is the one whose neighbours are closest together for its age: versions
+    stay close together near now and get further apart the older they are. The newest and oldest stay."""
+    rows = db.session.query(NoteVersion.id, NoteVersion.created_at).filter(
+        NoteVersion.note_id == note.id).order_by(NoteVersion.created_at.desc(), NoteVersion.id.desc()).all()
+    drop = []
+    while len(rows) > max(limit, 2):
+        now = rows[0].created_at
+        i = min(range(1, len(rows) - 1), key=lambda i: (rows[i - 1].created_at - rows[i + 1].created_at).total_seconds()
+                / ((now - rows[i].created_at).total_seconds() + 600))
+        drop.append(rows.pop(i).id)
+    if drop:
+        NoteVersion.query.filter(NoteVersion.id.in_(drop)).delete()
+
+
+def snapshot(note, now, force=False, source=None, new_content=None):
+    """Save the note's current title/content as a version before it changes. Edits soon after the last version
+    share it, unless new_content (the text it changes to) takes a lot away.
 
     source: name of the AI app about to edit the note (MCP), shown in History.
     """
@@ -129,15 +153,13 @@ def snapshot(note, now, force=False, source=None):
             latest.source = source
         return
     interval = timedelta(seconds=current_app.config["VERSION_INTERVAL_SECONDS"])
-    if not force and latest and now - latest.created_at < interval:
+    if (not force and latest and now - latest.created_at < interval
+            and not (new_content is not None and loses_text(note.content, new_content))):
         return
     db.session.add(NoteVersion(note_id=note.id, title=note.title, content=note.content, created_at=now,
                                source=source))
     db.session.flush()
-    limit = current_app.config["MAX_VERSIONS_PER_NOTE"]
-    old = note.versions.offset(limit).all()
-    for v in old:
-        db.session.delete(v)
+    _thin_versions(note, current_app.config["MAX_VERSIONS_PER_NOTE"])
 
 
 def purge(note, now):
@@ -159,6 +181,27 @@ def purge(note, now):
     revoke_all_collaborators(note, now)
     note.updated_at = now
     _touch(note, now)
+
+
+LIST_START = re.compile(r"\s*([-*+]\s*(\[[ xX]?\])?)?\s*")
+
+
+def is_blank(note):
+    """Nothing in the note but the start of a list, as a new checklist has (src/pages/note/blank.js in the web app)."""
+    return not (note.title or note.encrypted) and all(LIST_START.fullmatch(line) for line in note.content.split("\n"))
+
+
+def delete_for_good(note, now):
+    """Erase a note, unless that would take something away that nobody chose to delete: a note that isn't in
+    Trash and holds text, has history or is shared goes to Trash instead. (Older versions of the web app erase a
+    note when it is left empty.) ?trashed=1 says the person deleted it from Trash themselves, which the server
+    may not have heard yet."""
+    if (not note.purged and note.deleted_at is None and request.args.get("trashed", "").lower() not in ("1", "true")
+            and not (is_blank(note) and not note.versions.first() and not note.collaborators.first())):
+        note.deleted_at = note.updated_at = now
+        _touch(note, now)
+    else:
+        purge(note, now)
 
 
 def text_hash(text):
@@ -278,7 +321,7 @@ def _apply(note, data, now, is_new=False, owner=True, mine=None):
     new_title, new_content = _merge_base(note, data, new_title, new_content, is_new)
     content_changed = new_content != note.content
     if not is_new and (new_title != note.title or content_changed):
-        snapshot(note, now)
+        snapshot(note, now, new_content=new_content)
     note.title = new_title
     note.content = new_content
     if content_changed or is_new or "encrypted" in data:
@@ -447,9 +490,10 @@ def _upsert(user, note, data, note_id=None):
 @login_required
 def delete_note(user, note_id):
     note = _get_owned(user, note_id)
+    write_lock(note)
     now = utcnow()
     if request.args.get("permanent", "").lower() in ("1", "true"):
-        purge(note, now)
+        delete_for_good(note, now)
     else:
         if note.deleted_at is None:
             note.deleted_at = now
@@ -463,7 +507,8 @@ def delete_note(user, note_id):
 @login_required
 def delete_permanent(user, note_id):
     note = _get_owned(user, note_id)
-    purge(note, utcnow())
+    write_lock(note)
+    delete_for_good(note, utcnow())
     db.session.commit()
     return jsonify(note.to_dict())
 
@@ -719,6 +764,7 @@ PRESENCE_WINDOW = 10
 @bp.post("/notes/<note_id>/presence")
 @login_required
 def presence(user, note_id):
+    write_lock()
     note = _get_note(user, note_id)
     now = utcnow()
     p = db.session.get(NotePresence, (note.id, user.id))
