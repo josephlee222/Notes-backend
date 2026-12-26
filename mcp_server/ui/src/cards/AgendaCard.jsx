@@ -1,5 +1,6 @@
 // Agenda (agenda, list_reminders, set_reminder): a week strip with what's on each day, then the chosen day's
-// reminders, tasks due and notes created or edited. Move a reminder or clear it, tick a task, step through weeks.
+// reminders, tasks due and notes created or edited, with what is overdue above today. Move a reminder or clear it,
+// tick a task, step through weeks.
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { callTool, openLink, tellModel } from '../bridge';
 import { addDays, dayLabel, dayName, dayOf, parseYmd, plainText, rangeLabel, timeOf, today, weekWith, ymd } from '../format';
@@ -9,7 +10,9 @@ import { itemLink, taskKey, tickTask } from './TasksCard';
 
 const WEEK = 7;
 const EDITS = 5;
+const LATE = 5;
 const title = (note) => (note?.locked ? 'Locked note' : note?.title || 'Untitled');
+const shortDay = (s) => dayName(s, { day: 'numeric', month: 'short' });
 const localInput = (iso) => {
   const d = new Date(iso);
   return `${ymd(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -46,13 +49,14 @@ function ReminderEditor({ r, onMove, onClose }) {
   );
 }
 
-function ReminderRow({ r, note, focus, canEdit, onMove }) {
+/** overdue: among what is overdue, where the day says more than the time. */
+function ReminderRow({ r, note, focus, overdue, canEdit, onMove }) {
   const [editing, setEditing] = useState(false);
   const late = new Date(r.at) < new Date();
   return (
     <li class={`ag-row${focus ? ' flash' : ''}`}>
       <div class="ag-line">
-        <span class={`ag-time${late ? ' late' : ''}`}>{timeOf(r.at)}</span>
+        <span class={`ag-time${late ? ' late' : ''}`}>{overdue ? shortDay(dayOf(r.at)) : timeOf(r.at)}</span>
         <button type="button" class="ag-title" onClick={() => openLink(note?.link)}>
           <Icon name="reminder" size={16} />
           <span>{title(note)}</span>
@@ -68,11 +72,31 @@ function ReminderRow({ r, note, focus, canEdit, onMove }) {
   );
 }
 
+function DueRow({ x, note, overdue, onTick }) {
+  return (
+    <li class={`ag-row task-row${x.done ? ' done' : ''}`}>
+      <div class="ag-line">
+        <Tick checked={x.done} pending={x.pending} disabled={!note?.can_edit} label={plainText(x.text)} onToggle={() => onTick(x)} />
+        <span class="task-main">
+          <span class="task-text">{plainText(x.text)}</span>
+          <span class="task-meta">
+            {overdue && <span class="late">{shortDay(x.due)}</span>}
+            <button type="button" class="note-link" onClick={() => openLink(itemLink(note, x))}>
+              <Icon name="note" size={14} />{title(note)}
+            </button>
+          </span>
+        </span>
+      </div>
+    </li>
+  );
+}
+
 export function AgendaCard({ data: first }) {
   const [data, setData] = useState(first);
   const [notes, setNotes] = useState(first.notes);
   const [loading, setLoading] = useState(false);
   const [allEdits, setAllEdits] = useState(false);
+  const [allLate, setAllLate] = useState(false);
   const [snack, showSnack] = useSnackbar();
   useEffect(() => { setData(first); setNotes(first.notes); }, [first]);
 
@@ -117,7 +141,8 @@ export function AgendaCard({ data: first }) {
     }
   };
 
-  const moveReminder = async (r, at) => {
+  // back: set by Undo, the week and day the person was on.
+  const moveReminder = async (r, at, back) => {
     const was = r.at;
     try {
       await callTool('ui_set_reminder', { note_id: r.note_id, reminder_at: at });
@@ -125,8 +150,9 @@ export function AgendaCard({ data: first }) {
       const name = title(notes[r.note_id]);
       tellModel(`In the Notes agenda card the user ${at ? `moved the reminder on "${name}" to ${at}` : `cleared the reminder on "${name}"`}. It is saved.`);
       showSnack(at ? `Reminder moved to ${dayLabel(dayOf(at))}, ${timeOf(at)}` : 'Reminder cleared',
-        { label: 'Undo', run: () => moveReminder({ note_id: r.note_id, at: at || was }, was) });
-      if (at) go(weekWith(dayOf(at), weekStart), dayOf(at)); // the card follows the reminder to its week
+        { label: 'Undo', run: () => moveReminder({ note_id: r.note_id, at: at || was }, was, back ? undefined : [weekStart, day]) });
+      if (back) go(...back);
+      else if (at) go(weekWith(dayOf(at), weekStart), dayOf(at)); // the card follows the reminder to its week
     } catch (e) {
       showSnack(e.message);
     }
@@ -150,6 +176,16 @@ export function AgendaCard({ data: first }) {
   const here = days.get(day) || { reminders: [], tasks: [], edits: [] };
   const empty = !here.reminders.length && !here.tasks.length && !here.edits.length;
   const t = today();
+  // A reminder is the person's own, not note text: it also moves for a locked note and one they can only view.
+  const reminder = (r, overdue) => (
+    <ReminderRow key={r.note_id} r={r} note={notes[r.note_id]} focus={r.note_id === data.focus} overdue={overdue}
+      canEdit={data.can_write} onMove={moveReminder} />
+  );
+  const due = (x, overdue) => <DueRow key={taskKey(x)} x={x} note={notes[x.note_id]} overdue={overdue} onTick={tick} />;
+  const late = day !== t ? [] : [
+    ...data.reminders.filter((r) => dayOf(r.at) < t).sort((a, b) => a.at.localeCompare(b.at)).map((r) => reminder(r, true)),
+    ...data.tasks.filter((x) => x.due < t).map((x) => due(x, true)),
+  ];
   return (
     <section class="card agenda-card" aria-busy={loading}>
       <header class="list-head ag-head">
@@ -181,33 +217,29 @@ export function AgendaCard({ data: first }) {
       </div>
 
       <div class="ag-day" key={day}>
+        {late.length > 0 && (
+          <section class="g-overdue">
+            <h2 class="group-head">Overdue<span class="n">{late.length + (data.more_late || 0)}</span></h2>
+            <ul class="ag-list">
+              {late.slice(0, allLate ? undefined : LATE)}
+              {!allLate && late.length > LATE && (
+                <li><button type="button" class="add-row ag-more" onClick={() => setAllLate(true)}>Show {late.length - LATE} more</button></li>
+              )}
+            </ul>
+            {data.more_late > 0 && (allLate || late.length <= LATE) && <p class="ag-empty">{data.more_late} more in Notes.</p>}
+          </section>
+        )}
         <h2 class="group-head">{dayLabel(day)}</h2>
         {empty && <p class="ag-empty">Nothing on this day.</p>}
         {here.reminders.length > 0 && (
           <ul class="ag-list" aria-label="Reminders">
-            {/* A reminder is the person's own, not note text: it also moves for a locked note and one they can only view. */}
-            {here.reminders.sort((a, b) => a.at.localeCompare(b.at)).map((r) => (
-              <ReminderRow key={r.note_id} r={r} note={notes[r.note_id]} focus={r.note_id === data.focus}
-                canEdit={data.can_write} onMove={moveReminder} />
-            ))}
+            {here.reminders.sort((a, b) => a.at.localeCompare(b.at)).map((r) => reminder(r))}
           </ul>
         )}
         {here.tasks.length > 0 && (
           <ul class="ag-list" aria-label="Tasks due">
             <li class="ag-sub" aria-hidden="true">Due</li>
-            {here.tasks.map((x) => (
-              <li key={taskKey(x)} class={`ag-row task-row${x.done ? ' done' : ''}`}>
-                <div class="ag-line">
-                  <Tick checked={x.done} pending={x.pending} disabled={!notes[x.note_id]?.can_edit} label={plainText(x.text)} onToggle={() => tick(x)} />
-                  <span class="task-main">
-                    <span class="task-text">{plainText(x.text)}</span>
-                    <button type="button" class="note-link" onClick={() => openLink(itemLink(notes[x.note_id], x))}>
-                      <Icon name="note" size={14} />{title(notes[x.note_id])}
-                    </button>
-                  </span>
-                </div>
-              </li>
-            ))}
+            {here.tasks.map((x) => due(x))}
           </ul>
         )}
         {here.edits.length > 0 && (

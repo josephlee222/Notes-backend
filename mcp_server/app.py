@@ -241,7 +241,8 @@ def build(flask_app=None):
 def _strict_arguments(mcp):
     """A tool refuses an argument it doesn't have and names the ones it has. The SDK drops it instead: an AI app that
     called create_note with body, not content, saved an empty note and was told "Created". Names that start with "_" are
-    an app's own notes to itself and are left out without a word."""
+    an app's own notes to itself and are left out without a word, and so is everything sent to a tool that takes no
+    arguments: nothing can get lost there, and some apps (Cursor) make up an argument for such tools."""
     tools = {t.name: t.parameters for t in mcp._tool_manager.list_tools()}
     for schema in tools.values():
         schema["additionalProperties"] = False
@@ -253,9 +254,8 @@ def _strict_arguments(mcp):
         if name in tools:
             known, required = tools[name]["properties"], tools[name].get("required", ())
             wrong = [k for k in arguments if k not in known and not k.startswith("_")]
-            if wrong:
-                has = "Its arguments: " + ", ".join(k + " (required)" * (k in required) for k in known) if known \
-                    else "It takes no arguments"
+            if wrong and known:
+                has = "Its arguments: " + ", ".join(k + " (required)" * (k in required) for k in known)
                 raise ToolError(f"Nothing was done: {name} has no argument "
                                 + ", ".join(f'"{k[:60]}"' for k in wrong[:10]) + f". {has}.")
             arguments = {k: v for k, v in arguments.items() if k in known}

@@ -3,6 +3,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -29,6 +30,7 @@ MAX_WRITE = 200_000
 MAX_BATCH = 20
 MAX_IMAGE = 10 * 1024 * 1024
 MAX_ROWS = 30  # of each list in an answer that holds several
+OVERDUE_FOR = timedelta(days=30)  # how long a reminder that went off is still called overdue
 STALE = "That item was changed somewhere else since the card was shown, so nothing was saved."
 # A line that opens or closes a code block. (tasks.FENCE takes any such line as a switch, like the web app's task list;
 # a block in ```` that shows a ``` block needs the marks counted.)
@@ -46,6 +48,9 @@ SHARE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint
 NoteId = Annotated[str, Field(description="The note's id (a UUID), as returned by search_notes or list_notes")]
 Reminder = Annotated[str | None, Field(
     description="ISO 8601 with the user's UTC offset, for example 2026-12-24T09:00:00+08:00")]
+TimeZone = Annotated[str | None, Field(
+    description="The user's time zone by name, for example Europe/Berlin, so that days and times are theirs, also after "
+                "the clocks change")]
 ConfirmToken = Annotated[str | None, Field(
     description="Leave empty on the first call. The tool then returns a preview and a confirm_token; after the "
                 "user agrees, call again with the same arguments and that token.")]
@@ -89,7 +94,7 @@ def mine(call, n):
     return n.settings_for(call.user) or n
 
 
-def _flags(call, n):
+def _flags(call, n, zone=None):
     bits = []
     m = mine(call, n)
     if m.tags:
@@ -103,7 +108,7 @@ def _flags(call, n):
     if m.color:
         bits.append(f"colour: {m.color}")
     if m.reminder_at:
-        bits.append(f"reminder: {iso(m.reminder_at)}")
+        bits.append(f"reminder: {_local(m.reminder_at, zone)}")
     w = _where(call, n)
     if w:
         bits.append(w)
@@ -144,14 +149,14 @@ def _snippet(n, query="", size=200):
     return where + "…" * (start > 0) + text[start:start + size] + "…" * (start + size < len(text))
 
 
-def note_line(call, n, query="", snippet=True):
-    """One note in a list, with the start of its text (or the place where query was found)."""
+def note_line(call, n, query="", snippet=True, zone=None):
+    """One note in a list, with the start of its text (or the place where query was found). zone: for its reminder."""
     if svc.is_locked(n):
         tags = mine(call, n).tags
         bits = [f"id `{n.id}`", f"edited {_edited(n)}"] + (["labels: " + ", ".join(tags)] if tags else [])
         return "- 🔒 Locked note · " + " · ".join(bits)
     head = f"- **{_title(n)}** · id `{n.id}` · edited {_edited(n)}"
-    extra = _flags(call, n)
+    extra = _flags(call, n, zone)
     out = head + ("".join(" · " + b for b in extra))
     snip = _snippet(n, query) if snippet else ""
     return out + (f"\n  {snip}" if snip else "")
@@ -408,20 +413,47 @@ def _when(value, field):
         raise ToolError(e.message + " (use ISO 8601, e.g. 2026-12-24T09:00:00Z)")
 
 
-def _until(value, field):
-    """_when for the end of a range: a plain day counts to its end."""
-    at = _when(value, field)
-    return at + timedelta(days=1) if at and tk.valid_day(value) else at
-
-
 def _zone(value):
     """The offset from UTC an ISO 8601 time says it has, None when it says none."""
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset() if value else None
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo if value else None
+
+
+def _named_zone(name):
+    try:
+        return ZoneInfo(name) if name else None
+    except (KeyError, ValueError, OSError):  # (OSError: "Europe" alone is a folder)
+        raise ToolError(f"There is no time zone \"{name[:60]}\". Use a name like Europe/Berlin, or "
+                        "leave it out and give start with the user's UTC offset.")
+
+
+def _in_zone(at, zone):
+    """A time as it is stored (UTC) on the clocks of that zone."""
+    return at.replace(tzinfo=timezone.utc).astimezone(zone)
+
+
+def _clock(at, zone, days=0):
+    """The moment when the clocks of that zone show at, or that time some days later, as it is stored (UTC)."""
+    return (at + timedelta(days=days)).replace(tzinfo=zone).astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _local(at, zone):
     """at as ISO 8601 in that zone (UTC without one)."""
-    return at.replace(tzinfo=timezone.utc).astimezone(timezone(zone)).isoformat() if zone else iso(at)
+    return iso(at) if zone in (None, timezone.utc) else _in_zone(at, zone).isoformat()
+
+
+def _span(start, end, time_zone):
+    """(start, end, the zone they are in) of a range of days, each None when it isn't given. Of start and end, one that
+    has no offset (end="2026-12-27") means the same clocks as the other; a plain day as end counts to its end."""
+    s, e = _when(start, "start"), _when(end, "end")  # (first: they say so when it's no date at all)
+    zone = _named_zone(time_zone) or _zone(start) or _zone(end)
+    if s and not _zone(start):
+        s = _clock(s, zone or timezone.utc)
+    if e and not _zone(end):
+        e = _clock(e, zone or timezone.utc, days=tk.valid_day(end))
+    return s, e, zone
+
+
+NO_ZONE = "\n\nGive time_zone, or start with the user's UTC offset, to get their own days and times."
 
 
 def _reminder(value):
@@ -568,6 +600,12 @@ def _task_text(n, t):
             f"(note `{n.id}`, line {t['line']})")
 
 
+def _item_lines(items):
+    """The lines of items that read the same, with what tells them apart."""
+    return ", ".join(f"line {t['line']} ({'ticked' if t['done'] else 'open'}" + (f", due {t['due']})" if t["due"] else ")")
+                     for t in items[:20]) + (f" and {len(items) - 20} more" if len(items) > 20 else "")
+
+
 def _tasks_text(rows, today, total):
     if not rows:
         return "No tasks match."
@@ -606,26 +644,31 @@ def _due_tasks(call):
     return sorted(((n, t) for n, t in _task_rows(call) if t["due"]), key=lambda r: r[1]["due"])
 
 
-def _due_between(tasks, s, e):
-    """The tasks a card for s to e needs: a day more on either side, since their dates are the person's local days and
-    the card sorts them into its own time zone."""
-    lo, hi = (s - timedelta(days=1)).date().isoformat(), (e + timedelta(days=1)).date().isoformat()
-    return [r for r in tasks if lo <= r[1]["due"] <= hi]
-
-
-def _agenda_card(call, s, e, focus=None, change=None):
-    return agenda_payload(call, s, e, _reminders(call, s, e), _changed(call, s, e),
-                          _due_between(_due_tasks(call), s, e), focus=focus, change=change)
+def _agenda_card(call, s, e, focus=None, change=None, due=None, notes=None):
+    """The agenda card for s to e, with the tasks of a day more on either side: their dates are the person's local days
+    and the card sorts them into its own time zone. When today can be one of its days, what is overdue comes along, as
+    many rows as the text has. (due, notes: _due_tasks and _changed, when the caller has them already.)"""
+    day, now = timedelta(days=1), utcnow()
+    with_today = s - day < now < e + day
+    reminders = _reminders(call, min(s, now - OVERDUE_FOR) if with_today else s, e)
+    late = [n for n in reminders if mine(call, n).reminder_at < s]
+    due = _due_tasks(call) if due is None else due
+    lo, hi = (s - day).date().isoformat(), (e + day).date().isoformat()
+    late_tasks = [r for r in due if r[1]["due"] < lo] if with_today else []
+    return agenda_payload(
+        call, s, e, late[:MAX_ROWS] + reminders[len(late):], _changed(call, s, e) if notes is None else notes,
+        late_tasks[:MAX_ROWS] + [r for r in due if lo <= r[1]["due"] <= hi], focus=focus, change=change,
+        more_late=sum(max(0, len(rows) - MAX_ROWS) for rows in (late, late_tasks)))
 
 
 def _agenda_text(call, s, e, day, zone, due, notes):
     """The agenda in words, in the zone the dates came in. day: today for the user; when it is one of the days asked for,
     what is overdue comes first."""
     now = utcnow()
-    first, last = ((at + zone).date().isoformat() for at in (s, max(s, e - timedelta(seconds=1))))
+    first, last = (_in_zone(at, zone).date().isoformat() for at in (s, max(s, e - timedelta(seconds=1))))
     current = first <= day <= last
     # Up to this minute, whatever start says: today at 00:00 UTC can be hours after the user's midnight, and now.
-    since = min(s, now - timedelta(days=30)) if current else s
+    since = min(s, now - OVERDUE_FOR) if current else s
     reminders = _reminders(call, since, e)
     late = [n for n in reminders if current and mine(call, n).reminder_at < now]
     soon = reminders[len(late):]
@@ -644,7 +687,7 @@ def _agenda_text(call, s, e, day, zone, due, notes):
     def note(n):
         return note_line(call, n, snippet=False)
     yesterday = (parse_dt(day) - timedelta(days=1)).date().isoformat()
-    blocks = [f"Agenda {first} to {last}. Today is {day}. Times are in {timezone(zone)}."]
+    blocks = [f"Agenda {first} to {last}. Today is {day}. Times are in {zone}."]
     for title, rows, line, how in (
         ("Overdue reminders", late, reminder, f"use list_reminders with start={iso(since)} and end={iso(now)}"),
         ("Overdue tasks", late_tasks, task, f"use list_tasks with due_before={yesterday}"),
@@ -803,8 +846,10 @@ def register(mcp, run, flask_app, cards=None):
 
     @tool(card=True, annotations=READ, title="List reminders")
     async def list_reminders(
-        start: Annotated[str | None, Field(description="ISO 8601; default 7 days ago")] = None,
+        start: Annotated[str | None, Field(
+            description="ISO 8601 with the user's UTC offset; default 7 days ago")] = None,
         end: Annotated[str | None, Field(description="ISO 8601; default 31 days ahead")] = None,
+        time_zone: TimeZone = None,
         limit: Limit = 20,
         cursor: Cursor = 0,
         ctx: Context = None,
@@ -812,15 +857,15 @@ def register(mcp, run, flask_app, cards=None):
         """Notes with reminders between two dates, soonest first."""
         def fn(call):
             now = utcnow()
-            s = _when(start, "start") or now - timedelta(days=7)
-            e = _until(end, "end") or now + timedelta(days=31)
+            s, e, zone = _span(start, end, time_zone)
+            s, e = s or now - timedelta(days=7), e or now + timedelta(days=31)
             if e < s or e - s > timedelta(days=400):
                 raise ToolError("end must be after start, at most 400 days apart")
             notes = _reminders(call, s, e)
             page = notes[cursor:cursor + limit]
             call.count = len(page)
-            text = _page(page, len(notes), cursor, "No reminders in that range.", lambda n: note_line(call, n))
-            return card_result(call, text, _agenda_card(call, s, e) if call.cards else None)
+            text = _page(page, len(notes), cursor, "No reminders in that range.", lambda n: note_line(call, n, zone=zone))
+            return card_result(call, text + NO_ZONE * (zone is None), _agenda_card(call, s, e) if call.cards else None)
         return await run("list_reminders", "read", fn, client=client_of(ctx))
 
     @tool(annotations=READ, title="List templates")
@@ -1420,29 +1465,25 @@ def register(mcp, run, flask_app, cards=None):
                         "theirs; default the start of today")] = None,
         end: Annotated[str | None, Field(description="ISO 8601; default 7 days after start")] = None,
         today: Annotated[str | None, Field(
-            description="The user's local date, YYYY-MM-DD; default today at start's offset")] = None,
+            description="The user's local date, YYYY-MM-DD; default today in their time zone")] = None,
+        time_zone: TimeZone = None,
         ctx: Context = None,
     ) -> str:
         """What's on between two dates, like the Notes calendar: reminders, open checklist items due on those days, and
         notes created or edited in that time. When today is among them, what is overdue comes first (tasks due before
         today, reminders of the last 30 days). Long lists are cut and say how to get the rest."""
         def fn(call):
-            s, e = _when(start, "start"), _until(end, "end")
-            given = _zone(start) if _zone(start) is not None else _zone(end)
-            zone = given or timedelta()
-            # One of the two without an offset (end="2026-12-27") means the same clock as the other.
-            s, e = (at - zone if at and _zone(value) is None else at for at, value in ((s, start), (e, end)))
-            day = _day(today, "today") or (utcnow() + zone).date().isoformat()
-            s = s or parse_dt(day) - zone
-            e = e or s + timedelta(days=7)
+            s, e, given = _span(start, end, time_zone)
+            zone = given or timezone.utc
+            day = _day(today, "today") or _in_zone(utcnow(), zone).date().isoformat()
+            s = s or _clock(parse_dt(day), zone)
+            e = e or _clock(_in_zone(s, zone), zone, days=7)
             if e < s or e - s > timedelta(days=400):
                 raise ToolError("end must be after start, at most 400 days apart")
             due, notes = _due_tasks(call), _changed(call, s, e)
             text = _agenda_text(call, s, e, day, zone, due, notes)
-            if given is None:
-                text += "\n\nGive start with the user's UTC offset to get their own days and times."
-            return card_result(call, text, agenda_payload(
-                call, s, e, _reminders(call, s, e), notes, _due_between(due, s, e)) if call.cards else None)
+            return card_result(call, text + NO_ZONE * (given is None),
+                               _agenda_card(call, s, e, due=due, notes=notes) if call.cards else None)
         return await run("agenda", "read", fn, client=client_of(ctx))
 
     @tool(card=True, annotations=READ, title="List tasks")
@@ -1493,17 +1534,21 @@ def register(mcp, run, flask_app, cards=None):
             if not found:
                 raise Refused(f"No checklist item in \"{_title(n)}\" reads \"{text.strip()[:200]}\". It may have "
                               "changed: call list_tasks or get_note again.", log="No such checklist item")
-            if line is None and len(found) > 1:
-                raise ToolError(f"{len(found)} items read like that, on lines "
-                                + ", ".join(str(t["line"]) for t in found[:20]) + ". Say which one with line.")
+            if len(found) > 1:
+                raise ToolError(f"{len(found)} items read like that: {_item_lines(found)}. "
+                                "Say which one with line.")
             new, at, raw = n.content, found[0]["line"], found[0]["raw"]
+            twins = [t for t in tk.tasks_in(n.content) if t["text"] == found[0]["text"] and t["line"] != at]
             if done is not None:
                 new, at, raw, _ = tk.toggle(new, at, raw, done)
             if due is not None:
                 new, at, raw, _ = tk.set_due(new, at, raw, day)
+            told = f"Nothing changed: line {at} of \"{_title(n)}\" already reads"
             if new != n.content:
                 svc.edit(call.user, n, {"content": new}, source=call.source)
-            return f"Line {at} of \"{_title(n)}\" now reads: {raw.strip()}"
+                told = f"Line {at} of \"{_title(n)}\" now reads"
+            return f"{told}: {raw.strip()}" \
+                + (f"\nThe same text is also on {_item_lines(twins)}." if twins else "")
         return await run("update_task", "write", fn)
 
     # ---- notebooks -------------------------------------------------------------

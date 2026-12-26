@@ -378,7 +378,6 @@ button.tick:disabled { opacity: 0.55; }
   border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-size: 12.5px; cursor: pointer;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
 }
-.task-main > .note-link { align-self: flex-start; }
 .due-btn {
   display: inline-flex; align-items: center; gap: 4px; flex: none; height: 32px; margin-top: 4px; padding: 0 10px;
   border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink-2);
@@ -452,6 +451,7 @@ button.tick:disabled { opacity: 0.55; }
 .sk-wd .sk { width: 28px; height: 40px; border-radius: 12px; }
 .ag-day { animation: item-in var(--dur-medium2) var(--ease-emphasized-decelerate) both; padding-bottom: 4px; }
 .ag-day .group-head { color: var(--ink); font-size: 14px; }
+.ag-day .g-overdue .group-head, .ag-row .task-meta .late { color: var(--danger); }
 .ag-empty { margin: 4px 8px 12px; color: var(--ink-2); }
 .ag-list + .ag-list { border-top: 1px solid var(--line-soft); margin-top: 4px; padding-top: 4px; }
 .ag-row { border-radius: 12px; }

@@ -20,6 +20,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 from datetime import timedelta
 from urllib.parse import urlencode, urlparse
 
@@ -45,6 +46,7 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*$")
 NAME_MAX = 120
 TURNS_TEXT = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")  # marks that set the writing direction
+BLANK_LETTERS = "\u115f\u1160\u2800\u3164\uffa0"  # letters and signs to Unicode, but there is nothing to see
 
 
 def _issuer():
@@ -130,8 +132,11 @@ def _valid_redirect(uri):
 
 
 def _app_name(value, fallback):
-    """What an app calls itself, as one line of text that can't turn around or hide the words next to it."""
-    return " ".join(TURNS_TEXT.sub("", whole_text(str(value or ""))).split())[:NAME_MAX] or fallback
+    """What an app calls itself, as one line of text that can't turn around or hide the words next to it. The fallback
+    when there is nothing to see in it: invisible characters stay only beside others (they join emoji and letters)."""
+    name = " ".join(TURNS_TEXT.sub("", whole_text(str(value or ""))).split())[:NAME_MAX]
+    seen = any(unicodedata.category(c)[0] not in "CMZ" and c not in BLANK_LETTERS for c in name)
+    return name if seen else fallback
 
 
 def redirect_allowed(client, uri):
@@ -324,15 +329,16 @@ def _redirect_info(uri):
     return {"redirect_host": p.hostname, "redirect_kind": "web"}
 
 
-def _limit_before(user, client, redirect_uri):
-    """The labels this app was limited to when it was last connected (also if it was disconnected since), or None. An
-    app that registers anew each time it connects, as many do, is the one that had this name and address before."""
+def _grant_before(user, client, redirect_uri):
+    """This app's last connection (also if it was disconnected since), or None: the page is filled in with what it was
+    allowed. An app that registers anew each time it connects, as many do, is the one that had this name and address
+    before."""
     before = db.session.query(McpGrant, OAuthClient) \
         .join(OAuthClient, OAuthClient.client_id == McpGrant.client_id) \
         .filter(McpGrant.user_id == user.id, McpGrant.kind == "oauth").order_by(McpGrant.id.desc()).all()
     same = [g for g, c in before if c is client] \
         or [g for g, c in before if c.name == client.name and redirect_allowed(c, redirect_uri)]
-    return same[0].label_limit if same else None
+    return same[0] if same else None
 
 
 @bp.get("/api/oauth/request")
@@ -340,7 +346,8 @@ def _limit_before(user, client, redirect_uri):
 def consent_info(user):
     data, client = _load_request(request.args.get("request"))
     requested = data["s"]
-    defaults = set(DEFAULT_SCOPES)
+    before = _grant_before(user, client, data["r"])
+    defaults = before.scope_list if before else DEFAULT_SCOPES
     return jsonify({
         "client_name": client.name,
         "client_id": client.client_id,
@@ -350,7 +357,7 @@ def consent_info(user):
         "scopes": [{"scope": s, "label": label, "requested": s in requested, "required": s == "notes:read",
                     "default": s in defaults and s in requested} for s, label in SCOPES.items()],
         "offline": OFFLINE in requested,
-        "label_limit": _limit_before(user, client, data["r"]),
+        "label_limit": before.label_limit if before else None,
         "ai_enabled": bool(user.mcp_enabled),
         "ai_globally_enabled": mcp_globally_enabled(),
         "username": user.username,

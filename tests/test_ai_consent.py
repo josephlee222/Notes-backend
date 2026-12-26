@@ -16,20 +16,20 @@ CLAUDE = "https://claude.ai/api/mcp/auth_callback"
 NOTHING = object()
 
 
-def ask(client, h, client_id, redirect=CLAUDE):
+def ask(client, h, client_id, redirect=CLAUDE, scope="notes:read notes:write offline_access"):
     """An app sends the person to the consent page: (what the page shows, the request, the app's PKCE secret)."""
     verifier, challenge = pkce()
     r = client.get("/oauth/authorize", query_string={
         "response_type": "code", "client_id": client_id, "redirect_uri": redirect, "code_challenge": challenge,
-        "code_challenge_method": "S256", "scope": "notes:read notes:write offline_access"})
+        "code_challenge_method": "S256", "scope": scope})
     request = parse_qs(urlparse(r.headers["Location"]).query)["request"][0]
     info = client.get("/api/oauth/request", headers=h, query_string={"request": request})
     assert info.status_code == 200, info.get_json()
     return info.get_json(), request, verifier
 
 
-def allow(client, h, request, label_limit=NOTHING):
-    body = {"request": request, "approve": True, "enable_ai": True, "scopes": ["notes:read", "notes:write"]}
+def allow(client, h, request, label_limit=NOTHING, scopes=("notes:read", "notes:write")):
+    body = {"request": request, "approve": True, "enable_ai": True, "scopes": list(scopes)}
     if label_limit is not NOTHING:
         body["label_limit"] = label_limit
     return client.post("/api/oauth/consent", headers=h, json=body)
@@ -88,6 +88,20 @@ def test_an_app_that_was_here_before(client, admin_h, user_h):
     assert ask(client, admin_h, cid)[0]["label_limit"] is None
 
 
+def test_the_switches_are_as_they_were(client, user_h):
+    every = "notes:read notes:write notes:trash notes:share offline_access"
+
+    def on(cid, scope=every):
+        return [s["scope"] for s in ask(client, user_h, cid, scope=scope)[0]["scopes"] if s["default"]]
+    cid = register_client(client)
+    assert on(cid) == ["notes:read", "notes:write"]  # new: the usual ones
+    for allowed in (["notes:read"], ["notes:read", "notes:write", "notes:trash"]):
+        assert allow(client, user_h, ask(client, user_h, cid, scope=every)[1], scopes=allowed).status_code == 200
+        assert on(cid) == on(register_client(client)) == allowed  # also when it registers anew
+    assert on(cid, "notes:read notes:write") == ["notes:read", "notes:write"]  # never more than it asks for
+    assert on(register_client(client, name="Other")) == ["notes:read", "notes:write"]
+
+
 @pytest.mark.parametrize("limit", [[], [" ", ""], "Work", [1], [f"l{i}" for i in range(21)]])
 def test_a_limit_that_says_nothing_is_refused(client, user_h, limit):
     """Never "no limit" instead: the app would see everything."""
@@ -104,7 +118,10 @@ def test_a_limit_that_says_nothing_is_refused(client, user_h, limit):
 
 def test_app_names_are_one_plain_line(app, client, user_h, monkeypatch):
     for sent, shown in (("\u202eedualC\u202c", "edualC"), (" Notes \n helper\t", "Notes helper"), ("\u2067", "Unnamed app"),
-                        ("مساعد 👨‍👩‍👧", "مساعد 👨‍👩‍👧"), ("a" * 200, "a" * 120), ("half \ud83d", "half \ufffd")):
+                        ("مساعد 👨‍👩‍👧", "مساعد 👨‍👩‍👧"), ("a" * 200, "a" * 120), ("half \ud83d", "half \ufffd"),
+                        # Nothing to see: blank letters, joiners, a lone accent or control character.
+                        ("\u3164", "Unnamed app"), ("\u200b\u2060 \u2800", "Unnamed app"), ("\x07\u034f", "Unnamed app"),
+                        ("می‌خواهم", "می‌خواهم"), ("メモ", "メモ"), ("❤️", "❤️")):
         assert ask(client, user_h, register_client(client, name=sent))[0]["client_name"] == shown
     url = "https://claude.ai/oauth/mcp-client-metadata"
     monkeypatch.setattr(oauth, "fetch_cimd", lambda u: {"client_id": url, "client_name": "\u202e \ud83d",

@@ -55,8 +55,9 @@ def block(text, title):
 def test_unknown_arguments_are_refused(app, ask, client, user_h, mcp_client, token):  # noqa: F811
     text = ask.wrong("create_note", title="tagged", body="BODY", tags=["a"])
     assert '"body", "tags"' in text and "title (required), content, labels" in text
-    assert "takes no arguments" in ask.wrong("list_labels", label="x")
     assert 'no argument "q"' in ask.wrong("search_notes", q="x")
+    # Nothing can get lost where there are none, and some apps make one up for such a tool.
+    assert ask("list_labels", random_string="dummy") == "No labels yet."
     with app.app_context():
         assert Note.query.count() == 0
     # What apps add for themselves gets through: _meta beside the arguments, and names with a "_" among them.
@@ -80,7 +81,7 @@ BAD = {  # tool: arguments a client might get wrong, each answered with words an
     "get_backlinks": [{"note_id": "x"}],
     "note_links": [{"note_id": NO_NOTE}],
     "graph_overview": [{"include_archived": "maybe"}],
-    "agenda": [{"start": "tomorrow"}, {"today": "27/12/2026"}, {"start": "2026-12-28", "end": "2026-12-01"},
+    "agenda": [{"start": "tomorrow"}, {"today": "27/12/2026"}, {"time_zone": "Berlin"}, {"time_zone": "Europe"}, {"start": "2026-12-28", "end": "2026-12-01"},
                {"start": "2020-01-01", "end": "2026-01-01"}, {"end": "9999-12-31T00:00:00Z"}],
     "list_tasks": [{"status": "overdue"}, {"due_before": "next week"}, {"today": "2026-02-30"}, {"limit": 0}],
     "update_task": [{"note_id": NO_NOTE, "text": "a"}, {"note_id": NO_NOTE, "text": "a", "done": True},
@@ -92,8 +93,8 @@ BAD = {  # tool: arguments a client might get wrong, each answered with words an
     "list_comments": [{"note_id": NO_NOTE}],
     "list_templates": [{"limit": 1000}],
     "list_trash": [{"cursor": "first"}],
-    "list_labels": [{"label": "x"}],
-    "list_notebooks": [{"label": "x"}],
+    "list_labels": [],  # (these two take no arguments)
+    "list_notebooks": [],
     "browse_marketplace": [{"category": "fun"}, {"sort": "best"}],
     "get_marketplace_template": [{"template_id": "nope"}, {"template_id": NO_NOTE}],
     "create_note": [{"content": "no title"}, {"title": "x" * 256}, {"title": "x", "color": "hotpink"},
@@ -135,7 +136,7 @@ def test_every_tool_answers_a_wrong_call(app, ask, client, user_h, mcp_client, t
     names = {t["name"] for t in rpc(mcp_client, token, "tools/list").json()["result"]["tools"]}
     assert names == set(BAD)  # a new tool belongs in the list above
     for tool, cases in BAD.items():
-        for args in [{"nonsense": 1}, *cases]:
+        for args in [{"nonsense": 1}, *cases] if cases else []:
             args = json.loads(re.sub(r"\$\w+", lambda m: named[m.group()], json.dumps(args)))
             text = ask.wrong(tool, **args)
             assert re.fullmatch(rf"(Error executing tool {tool}: |Nothing was done: ).+", text, re.S), (tool, args, text)
@@ -211,6 +212,42 @@ def test_agenda_days(ask, december):
     text = ask("agenda")
     assert "Today is 2026-12-26." in text and "shop" in block(text, "Tasks due")
     assert "Nothing there." in ask("agenda", start="2030-01-01T00:00:00Z")
+
+
+def test_days_across_the_change_to_summer_time(ask, client, user_h):
+    """Berlin is at +01:00 until 28 March 2027 and at +02:00 from then on."""
+    new_note(client, user_h, title="Night", content="", reminder_at="2027-03-30T00:30:00+02:00")
+    new_note(client, user_h, title="Last", content="", reminder_at="2027-04-03T23:30:00+02:00")
+    new_note(client, user_h, title="After", content="", reminder_at="2027-04-04T00:30:00+02:00")
+    berlin = dict(time_zone="Europe/Berlin")
+    # Seven days from midnight are seven days there, though this week has an hour less.
+    for dates in (dict(start="2027-03-28", end="2027-04-03"), dict(start="2027-03-28T00:00:00+01:00"), dict(today="2027-03-28")):
+        text = ask("agenda", **dates, **berlin)
+        assert text.startswith("Agenda 2027-03-28 to 2027-04-03. ") and "Times are in Europe/Berlin." in text, dates
+        if "today" not in dates:
+            assert "2027-03-30T00:30:00+02:00 · **Night**" in text and "2027-04-03T23:30:00+02:00 · **Last**" in text, dates
+            assert "After" not in text and "UTC offset" not in text, dates
+    text = ask("list_reminders", start="2027-03-30", end="2027-04-03", **berlin)
+    assert "reminder: 2027-03-30T00:30:00+02:00" in text and "Last" in text and "After" not in text
+
+
+def test_reminders_of_one_day(ask, client, user_h):
+    for day, hour in ((28, 23), (29, 7), (29, 22), (30, 7)):
+        new_note(client, user_h, title=f"{day} {hour}:00", content="", reminder_at=f"2026-12-{day}T{hour:02}:00:00+08:00")
+
+    def listed(**dates):
+        text = ask("list_reminders", **dates)
+        return re.findall(r"\*\*(.*?)\*\*", text), text
+    for dates in (dict(start="2026-12-29T00:00:00+08:00", end="2026-12-29"),
+                  dict(start="2026-12-29", end="2026-12-29T23:59:00+08:00"),
+                  dict(start="2026-12-29", end="2026-12-29", time_zone="Asia/Singapore")):
+        names, text = listed(**dates)
+        assert names == ["29 7:00", "29 22:00"], dates
+        assert "reminder: 2026-12-29T07:00:00+08:00" in text and "UTC offset" not in text, dates
+    # Days in UTC, for want of anything better, and it says so. Also when there is nothing.
+    names, text = listed(start="2026-12-29", end="2026-12-29")
+    assert names == ["29 22:00", "30 7:00"] and "UTC offset" in text
+    assert "UTC offset" in listed(start="2030-01-01", end="2030-01-01")[1]
 
 
 def test_long_answers_are_cut_and_say_so(app, ask, client, user_h, monkeypatch):
@@ -396,9 +433,10 @@ def test_update_task(app, ask, client, user_h):
     n = new_note(client, user_h, title="Shop", content="- [ ] Milk\n- [ ] Eggs 📅 2026-12-20\n\nParty\n- [ ] Milk\n"
                                                        "```\n- [ ] Milk\n```")
     # Two items read the same: it asks which, and line settles it.
-    assert "2 items read like that, on lines 0, 4" in ask.wrong("update_task", note_id=n["id"], text="Milk", done=True)
-    assert ask("update_task", note_id=n["id"], text="Milk", line=4, done=True) == 'Line 4 of "Shop" now reads: - [x] Milk'
-    assert ask("update_task", note_id=n["id"], text="Milk", line=0, due="2026-12-28").endswith("- [ ] Milk 📅 2026-12-28")
+    assert "2 items read like that: line 0 (open), line 4 (open)" in ask.wrong("update_task", note_id=n["id"], text="Milk", done=True)
+    assert ask("update_task", note_id=n["id"], text="Milk", line=4, done=True) \
+        == 'Line 4 of "Shop" now reads: - [x] Milk\nThe same text is also on line 0 (open).'
+    assert "- [ ] Milk 📅 2026-12-28\n" in ask("update_task", note_id=n["id"], text="Milk", line=0, due="2026-12-28")
     # As list_tasks shows it, or the whole line; with a date or without.
     ask("update_task", note_id=n["id"], text="- [ ] Eggs 📅 2026-12-20", done=True, due="none")
     assert content(client, user_h, n).startswith("- [ ] Milk 📅 2026-12-28\n- [x] Eggs\n\nParty\n- [x] Milk\n```\n- [ ] Milk")
@@ -410,6 +448,31 @@ def test_update_task(app, ask, client, user_h):
     with app.app_context():
         assert all(v.source == "test (access token)" for v in NoteVersion.query.all() if v.source)
         assert NoteVersion.query.filter(NoteVersion.source.isnot(None)).count() >= 4  # the user can take each one back
+
+
+def test_two_tasks_that_read_the_same(ask, client, user_h):
+    """Last week's Milk is ticked, this week's isn't, and five new lines at the top moved both of them."""
+    text = "\n" * 5 + "Last week\n- [x] Milk 📅 2026-12-20\n\nThis week\n- [ ] Eggs\n\n- [ ] Milk\n"  # lines 6 and 11
+    n = new_note(client, user_h, title="Shop", content=text)
+
+    def tick(expected=text, how=ask, **args):
+        said = how("update_task", note_id=n["id"], **{"done": True, "text": "Milk", **args})
+        assert content(client, user_h, n) == expected, said
+        return said
+    # Line 6 was this week's when the app read the list. It isn't told that it ticked something.
+    said = tick(line=6)
+    assert said.startswith('Nothing changed: line 6 of "Shop" already reads: - [x] Milk') and "line 11 (open)" in said
+    # The whole line fits the other one, and a line that isn't there any more fits neither: it asks, with what differs.
+    both = "2 items read like that: line 6 (ticked, due 2026-12-20), line 11 (open). Say which one with line."
+    assert both in tick(how=ask.wrong, line=6, text="- [ ] Milk")
+    assert both in tick(how=ask.wrong, line=6, text="- [ ] Milk", done=None, due="2026-12-28")
+    assert both in tick(how=ask.wrong, line=99)
+    # Only one can be meant.
+    done = text.replace("[ ] Milk", "[x] Milk")
+    assert 'Line 11 of "Shop" now reads: - [x] Milk\n' in tick(done, line=8, text="- [ ] Milk")
+    # Asked again, because the answer got lost: the same item, and no other one.
+    assert "Nothing changed: line 11" in tick(done, line=11, text="- [ ] Milk")
+    assert "Line 6" in tick(done.replace(" 📅 2026-12-20", ""), line=99, text="Milk 📅 2026-12-20", done=None, due="none")
 
 
 def test_archived_notes_have_no_tasks(ask, client, user_h):
