@@ -532,14 +532,20 @@ the text and sizes of its pictures. Writes to a purged note are ignored.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/export` | | zip: `notes/[folder/]<title>.md` with YAML front matter (title, tags, pinned, reminder, `created_at`, `edited_at`, `updated_at`), plus `images/` |
+| GET | `/api/export` | | zip: `notes/<title>.md` with YAML front matter (id, title, tags, pinned, archived, `is_template`, color, `reminder_at`, `created_at`, `edited_at`, `updated_at`), plus `images/`, `modules/` and `notes.json`, which says what wrote it. Locked notes are named in `left-out.txt`: the server can't read them |
 | POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names]}` |
 
-Imports always create new notes, dated as they were last edited (`edited_at`, or `updated_at` in older exports). Images
-in an export zip are re-uploaded, by the same rules as `/api/uploads?kind=file`, and links rewritten. Notes are saved 50
-at a time, so others can save in between. A zip may hold 20,000 files and unpack to 300 MB and 200 times its own size
-(413); a note may have 2,000,000 characters and a file `MAX_UPLOAD_MB`. Files that are too large, damaged or don't fit in
-the person's storage are left out and named in `skipped`.
+The web app makes and reads its own exports (Settings, Export notes and Import notes): those can hold locked notes that
+are unlocked, and pictures and files with links that work in other apps. Both read each other's, except that this import
+leaves out the files of a web app export (`files/`) and names them in `skipped`.
+
+Imports always create new notes, dated as they were last edited (`edited_at`, or `updated_at` in older exports). An
+export comes back as it was: colour, archive, templates, untitled notes and every space. Reminders that have passed
+don't, and other settings in the front matter of a file stay in the note's text. Images in an export zip are
+re-uploaded, by the same rules as `/api/uploads?kind=file`, and links rewritten. Notes are saved 50 at a time, so others
+can save in between. A zip may hold 20,000 files and unpack to 300 MB and 200 times its own size (413); a note may have
+2,000,000 characters, and each file as well as the zip itself `MAX_UPLOAD_MB`. Files that are too large, damaged or
+don't fit in the person's storage are left out and named in `skipped`.
 
 ### Reminders (Web Push)
 
