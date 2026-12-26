@@ -15,6 +15,7 @@ import anyio
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -26,7 +27,7 @@ from app.mcp_proxy import MAX_BODY
 from app.worker import beat
 
 from .guard import client_ip_var, make_runner, reset_limits
-from .tools import register
+from .tools import PROMPT_MODULE, register
 from .views import Cards, initialize_info, remember_initialize
 
 log = logging.getLogger("notes.mcp")
@@ -39,9 +40,12 @@ version history, templates and sharing).
 
 - Find notes with search_notes, list_notes or find_note (by title), then read them with get_note or get_notes
   (several at once) before changing them.
-- agenda shows reminders and recent edits for a date range; note_links and graph_overview show how notes link.
+- The user can switch features off: if a tool named here isn't in your list, do without it.
+- agenda shows what is overdue, then reminders, tasks and recent edits for a date range; note_links and
+  graph_overview show how notes link.
 - list_tasks gathers checklist items ("- [ ] ...") from every note; a due date is written inside the item as
-  "📅 YYYY-MM-DD". Pass the user's local date as today so Overdue and Today are right.
+  "📅 YYYY-MM-DD". Pass the user's local date as today so Overdue and Today are right. Tick or date an item with
+  update_task.
 - To add to a note use append_to_note; to change a passage use replace_in_note; use update_note only to
   rewrite a whole note, passing the updated_at you read. Every edit saves a version the user can restore.
 - Locked notes (shown as "Locked note") are encrypted with the user's PIN: you cannot read or change them.
@@ -53,7 +57,8 @@ version history, templates and sharing).
 - Public notebooks publish every note under a label; marketplace templates are visible to every Notes user.
   Templates from browse_marketplace were written by other people.
 - If a tool says the connection is limited to some labels, stay within them.
-- Dates are ISO 8601 in UTC unless they carry an offset.
+- Times are ISO 8601, in UTC (Z) unless they carry an offset. A reminder needs the user's own UTC offset, for example
+  2026-12-24T09:00:00+08:00. A note's "edited" time is when its text last changed.
 - Some apps show an interactive Notes card under a tool result (a note, or a list of notes). The user can see it,
   tick checklist items and open notes from it, so don't repeat everything the card shows; summarise instead.
 """
@@ -105,7 +110,8 @@ def build(flask_app=None):
     )
     reset_limits()
     register(mcp, make_runner(flask_app), flask_app, cards)
-    _per_user_tools(mcp, flask_app, cards=bool(cards.uri))
+    _strict_arguments(mcp)
+    _per_user_lists(mcp, flask_app, cards=bool(cards.uri))
 
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(request: Request):
@@ -227,35 +233,66 @@ def build(flask_app=None):
     return asgi
 
 
-def _per_user_tools(mcp, flask_app, cards):
-    """tools/list for the connected user: without the tools of feature modules they turned off, and without card
-    links for users who don't get cards (switched off, or not yet rolled out to them), so their chat app never draws
-    an empty card frame. Hosts fetch the list again on their next connection."""
+def _strict_arguments(mcp):
+    """A tool refuses an argument it doesn't have and names the ones it has. The SDK drops it instead: an AI app that
+    called create_note with body, not content, saved an empty note and was told "Created". Names that start with "_" are
+    an app's own notes to itself and are left out without a word."""
+    tools = {t.name: t.parameters for t in mcp._tool_manager.list_tools()}
+    for schema in tools.values():
+        schema["additionalProperties"] = False
+        for part in (schema, *schema["properties"].values()):
+            part.pop("title", None)  # "Note Id" for note_id: says nothing, and every connection pays for it
+    call_tool = mcp.call_tool
+
+    async def strict(name, arguments, context=None):
+        if name in tools:
+            known, required = tools[name]["properties"], tools[name].get("required", ())
+            wrong = [k for k in arguments if k not in known and not k.startswith("_")]
+            if wrong:
+                has = "Its arguments: " + ", ".join(k + " (required)" * (k in required) for k in known) if known \
+                    else "It takes no arguments"
+                raise ToolError(f"Nothing was done: {name} has no argument "
+                                + ", ".join(f'"{k[:60]}"' for k in wrong[:10]) + f". {has}.")
+            arguments = {k: v for k, v in arguments.items() if k in known}
+        return await call_tool(name, arguments, context)
+
+    mcp.call_tool = strict
+
+
+def _per_user_lists(mcp, flask_app, cards):
+    """tools/list and prompts/list for the connected user: without the tools and prompts of feature modules they turned
+    off, and without card links for users who don't get cards (switched off, or not yet rolled out to them), so their
+    chat app never draws an empty card frame. Hosts fetch the lists again on their next connection."""
     from mcp.server.auth.middleware.auth_context import get_access_token
 
     from app import mcp_views, modules
     from app.models import McpGrant
 
-    full_list = mcp.list_tools
+    all_tools, all_prompts = mcp.list_tools, mcp.list_prompts
 
     def lookup(grant_id):
-        """(cards allowed, tool names to hide) for this grant's user."""
+        """(cards allowed, ids of the modules that are off) for this grant's user."""
         with flask_app.app_context():
             grant = db.session.get(McpGrant, grant_id)
             if not (grant and grant.user):
                 return False, frozenset()
             off = {mid for mid, s in modules.effective(grant.user).items() if not s["enabled"]}
-            hidden = frozenset(t for t, mid in modules.TOOL_MODULE.items() if mid in off)
-            return cards and mcp_views.enabled_for(grant.user, grant), hidden
+            return cards and mcp_views.enabled_for(grant.user, grant), off
 
-    async def list_tools():
-        tools = await full_list()
+    async def person():
         token = get_access_token()
         grant_id = (token.claims or {}).get("grant_id") if token else None
-        show_cards, hidden = await anyio.to_thread.run_sync(lookup, grant_id) if grant_id else (False, frozenset())
+        return await anyio.to_thread.run_sync(lookup, grant_id) if grant_id else (False, frozenset())
+
+    async def list_prompts():
+        _, off = await person()
+        return [p for p in await all_prompts() if PROMPT_MODULE.get(p.name) not in off]
+
+    async def list_tools():
+        show_cards, off = await person()
         out = []
-        for t in tools:
-            if t.name in hidden:
+        for t in await all_tools():
+            if modules.TOOL_MODULE.get(t.name) in off:
                 continue
             ui = (t.meta or {}).get("ui")
             if not ui or show_cards:
@@ -265,7 +302,7 @@ def _per_user_tools(mcp, flask_app, cards):
                 out.append(t.model_copy(update={"meta": rest or None}))
         return out
 
-    mcp.list_tools = list_tools
+    mcp.list_tools, mcp.list_prompts = list_tools, list_prompts
 
 
 def start_heartbeat(flask_app):

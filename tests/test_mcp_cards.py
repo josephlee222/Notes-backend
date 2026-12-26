@@ -83,7 +83,7 @@ def test_card_links_only_for_people_who_get_cards(app, client, admin_h, user_h, 
     alice = pat(client, user_h)
     plain = tools(cards, alice)
     assert "ui" not in (plain["get_note"].get("_meta") or {}) and "ui_toggle_task" not in plain
-    assert len(plain) == 42  # model tools only (list_tasks joined in phase 2)
+    assert len(plain) == 43  # model tools only
 
     page = rpc(cards, admin, "resources/read", {"uri": uri}).json()["result"]["contents"][0]
     assert page["mimeType"] == "text/html;profile=mcp-app" and page["text"] == HTML

@@ -106,7 +106,8 @@ def publish(user):
     return jsonify(publish_listing(user, request.get_json(silent=True) or {}).to_dict()), 201
 
 
-def publish_listing(user, data):
+def new_listing(user, data):
+    """The template publish_listing would save, with every check made (AI apps show a preview first)."""
     note = None
     if data.get("note_id"):
         note = _get_note(user, data["note_id"], "owner")
@@ -129,6 +130,11 @@ def publish_listing(user, data):
         category=_category(data.get("category")),
     )
     item.tags = clean_tags(data["tags"]) if "tags" in data else (note.tags if note else [])
+    return item
+
+
+def publish_listing(user, data):
+    item = new_listing(user, data)
     db.session.add(item)
     db.session.commit()
     return item

@@ -91,7 +91,7 @@ def test_batch_title_links_graph_agenda(client, user_h, mcp_client):
     text, _ = call(mcp_client, token, "graph_overview")
     assert "Most connected" in text and "Lonely" in text and "[[Missing page]]" in text
     text, _ = call(mcp_client, token, "agenda", start="2019-12-31T00:00:00Z", end="2020-01-02T00:00:00Z")
-    assert "OVERDUE" in text and "Alpha notes extra" in text
+    assert "Reminders:\n- 2020-01-01T00:00:00Z · **Alpha notes extra**" in text
 
 
 def test_notebook_tools(app, client, user_h, mcp_client):

@@ -496,10 +496,14 @@ def save_base64_image(user, data_b64, filename):
         raise APIError("data is not valid base64")
     if not raw:
         raise APIError("data is empty")
-    img = save_upload(user, io.BytesIO(raw), filename or "image")
-    if not (img.mime_type or "").startswith("image/"):
-        raise APIError("Only images can be uploaded here", 415)
-    return img
+    from ..uploads import sniff_audio
+    only_images = APIError("Only PNG, JPEG, GIF and WebP pictures can be uploaded here", 415)
+    if sniff_audio(raw[:16]):  # (a HEIC photo looks like one too)
+        raise only_images  # before it is stored: save_upload takes sound files
+    try:
+        return save_upload(user, io.BytesIO(raw), filename or "image")
+    except APIError as e:
+        raise only_images if e.status == 415 else e
 
 
 # ---- reminders ---------------------------------------------------------------

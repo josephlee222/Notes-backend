@@ -116,7 +116,8 @@ def list_notebooks(user):
     return jsonify({"notebooks": [_nb_dict(nb) for nb in user.notebooks.order_by(Notebook.published_at.desc())]})
 
 
-def create_notebook(user, data):
+def new_notebook(user, data):
+    """The notebook create_notebook would save, with every check made (AI apps show a preview first)."""
     label = str(data.get("label") or "").strip()[:MAX_TAG]
     if not label:
         raise APIError("label is required")
@@ -125,9 +126,13 @@ def create_notebook(user, data):
         raise APIError("You already have a notebook at that address", 409)
     if user.notebooks.count() >= 50:
         raise APIError("You can publish at most 50 notebooks", 400)
-    nb = Notebook(user_id=user.id, label=label, slug=slug,
-                  title=(str(data.get("title") or "").strip()[:255] or label.split("/")[-1]),
-                  description=str(data.get("description") or "")[:2000])
+    return Notebook(user_id=user.id, label=label, slug=slug,
+                    title=(str(data.get("title") or "").strip()[:255] or label.split("/")[-1]),
+                    description=str(data.get("description") or "")[:2000])
+
+
+def create_notebook(user, data):
+    nb = new_notebook(user, data)
     db.session.add(nb)
     db.session.commit()
     return nb

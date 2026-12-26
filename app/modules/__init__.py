@@ -60,7 +60,7 @@ def _m(id, name, *tools, **kw):
 
 # Every built-in module, a module before the ones that require it. Tools that belong to none are core (CORE_TOOLS).
 ALL_MODULES = {m.id: m for m in (
-    _m("tasks", "Tasks", "list_tasks", "ui_set_task_due", "ui_add_task"),
+    _m("tasks", "Tasks", "list_tasks", "update_task", "ui_set_task_due", "ui_add_task"),
     _m("calendar", "Calendar", "agenda", "ui_agenda"),
     _m("reminders", "Reminders", "list_reminders", "set_reminder", "ui_set_reminder"),
     _m("graph", "Graph", "graph_overview", "note_links"),
