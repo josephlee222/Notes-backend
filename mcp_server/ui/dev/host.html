@@ -1,8 +1,8 @@
 <!doctype html>
 <!--
-  A tiny MCP Apps host for trying cards locally (driven by preview.mjs): it frames dist/app.html the way chat apps
-  do (sandboxed, no network), answers the handshake, forwards the card's tools/call to window.hostCallTool, and
-  logs ui/message, ui/update-model-context and ui/open-link so tests can check them.
+  A tiny MCP Apps host for trying cards locally (driven by preview.mjs and check.mjs): it frames dist/app.html the way
+  chat apps do (sandboxed: scripts, but no forms and no network), answers the handshake, forwards the card's tools/call
+  to window.hostCallTool, and logs ui/message, ui/update-model-context and ui/open-link so tests can check them.
 -->
 <html lang="en">
 <head>
@@ -69,12 +69,12 @@ window.addEventListener('message', async (e) => {
 });
 
 /** Show a card: load the page, hand it the arguments, run the tool, hand it the result. */
-window.runCard = async ({ html, tool, args, ask, theme = 'light', fullscreen = true, holdResult = false }) => {
+window.runCard = async ({ html, tool, args, ask, theme = 'light', fullscreen = true, holdResult = false, timeZone = 'Europe/London' }) => {
   document.documentElement.dataset.theme = theme;
   document.getElementById('ask').textContent = ask || '';
   document.getElementById('tool').textContent = `Used Notes: ${tool}`;
   ctx = { theme, displayMode: 'inline', availableDisplayModes: fullscreen ? ['inline', 'fullscreen'] : ['inline'],
-    toolInfo: { tool: { name: tool } }, locale: 'en-GB', timeZone: 'Europe/London', platform: 'web',
+    toolInfo: { tool: { name: tool } }, locale: 'en-GB', timeZone, platform: 'web',
     styles: { variables: theme === 'dark'
       ? { '--color-background-primary': '#30302e', '--color-text-primary': '#f5f4ef', '--font-sans': 'system-ui, sans-serif' }
       : { '--color-background-primary': '#ffffff', '--color-text-primary': '#1f1e1d', '--font-sans': 'system-ui, sans-serif' } } };

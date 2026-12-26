@@ -6,6 +6,7 @@
   "description": "Interactive cards the Notes MCP server shows in AI apps (MCP Apps). Built into one file, dist/app.html.",
   "scripts": {
     "build": "vite build && node scripts/check-size.mjs",
+    "check": "node dev/check.mjs",
     "check-tokens": "node scripts/check-tokens.mjs"
   },
   "dependencies": {

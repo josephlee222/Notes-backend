@@ -1,8 +1,9 @@
 // Agenda (agenda, list_reminders, set_reminder): a week strip with what's on each day, then the chosen day's
 // reminders, tasks due and notes created or edited. Move a reminder or clear it, tick a task, step through weeks.
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { callTool, openLink, tellModel } from '../bridge';
-import { addDays, dayLabel, dayName, dayOf, parseYmd, plainText, rangeLabel, timeOf, today, ymd } from '../format';
+import { addDays, dayLabel, dayName, dayOf, parseYmd, plainText, rangeLabel, timeOf, today, weekWith, ymd } from '../format';
+import { isEnter } from '../keys';
 import { Button, Icon, IconButton, Reveal, Tick, useSnackbar } from '../kit';
 import { itemLink, taskKey, tickTask } from './TasksCard';
 
@@ -26,9 +27,29 @@ function byDay(data) {
   return days;
 }
 
+/** The time field under a reminder. No <form>: AI apps show cards in a frame that may not allow forms. */
+function ReminderEditor({ r, onMove, onClose }) {
+  const [value, setValue] = useState(() => localInput(r.at));
+  const at = new Date(value);
+  const valid = at > 0; // an empty or impossible time is NaN
+  const done = (to) => { onClose(); onMove(r, to); };
+  const save = () => { if (valid) done(at.toISOString()); };
+  return (
+    <div class="due-picker">
+      <label class="pick date wide">
+        <Icon name="event" size={16} />
+        <input type="datetime-local" value={value} aria-label="New reminder time" onInput={(e) => setValue(e.currentTarget.value)}
+          onKeyDown={(e) => { if (isEnter(e)) { e.preventDefault(); save(); } }} />
+      </label>
+      <button type="button" class="pick" onClick={() => done(null)}>Clear</button>
+      <button type="button" class="pick ghost" onClick={onClose}>Cancel</button>
+      <Button variant="filled" disabled={!valid} onClick={save}>Save</Button>
+    </div>
+  );
+}
+
 function ReminderRow({ r, note, focus, canEdit, onMove }) {
   const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(() => localInput(r.at));
   const late = new Date(r.at) < new Date();
   return (
     <li class={`ag-row${focus ? ' flash' : ''}`}>
@@ -42,18 +63,7 @@ function ReminderRow({ r, note, focus, canEdit, onMove }) {
       </div>
       {canEdit && (
         <Reveal open={editing}>
-          {editing && (
-            <form class="due-picker" onSubmit={(e) => { e.preventDefault(); setEditing(false); onMove(r, new Date(value).toISOString()); }}>
-              <label class="pick date wide">
-                <Icon name="event" size={16} />
-                <input type="datetime-local" value={value} required aria-label="New reminder time" onInput={(e) => setValue(e.currentTarget.value)} />
-              </label>
-              <button type="button" class="pick" onClick={() => { setEditing(false); onMove(r, null); }}>Clear</button>
-              <span class="grow" />
-              <button type="button" class="pick ghost" onClick={() => setEditing(false)}>Cancel</button>
-              <Button variant="filled" type="submit">Save</Button>
-            </form>
-          )}
+          {editing && <ReminderEditor r={r} onMove={onMove} onClose={() => setEditing(false)} />}
         </Reveal>
       )}
     </li>
@@ -70,7 +80,7 @@ export function AgendaCard({ data: first }) {
 
   // The days this payload covers, in the person's own time.
   const from = dayOf(data.start);
-  const to = addDays(dayOf(data.end), data.end.endsWith('T00:00:00Z') ? -1 : 0);
+  const to = dayOf(new Date(data.end) - 1); // an end at midnight belongs to the day before
   const days = useMemo(() => byDay(data), [data]);
   const pickFirst = () => {
     const focus = first.focus && first.reminders.find((r) => r.note_id === first.focus);
@@ -85,20 +95,27 @@ export function AgendaCard({ data: first }) {
   });
   const week = Array.from({ length: WEEK }, (_, i) => addDays(weekStart, i));
 
-  const go = async (start) => {
+  const covered = useRef(); // read after an answer came in, when the card may show other days than before
+  covered.current = { from, to };
+  const asked = useRef(0);
+  // Shows the week from start on, with `pick` chosen, else the day that was, today or the first one.
+  const go = async (start, pick) => {
     const end = addDays(start, WEEK - 1);
+    const mine = ++asked.current;
     setWeekStart(start);
-    setDay((d) => (d >= start && d <= end ? d : today() >= start && today() <= end ? today() : start));
-    if (start >= from && end <= to) return; // already here
-    setLoading(true);
+    setDay((d) => [pick, d, today()].find((x) => x >= start && x <= end) || start);
+    const known = start >= covered.current.from && end <= covered.current.to;
+    setLoading(!known);
+    if (known) return;
     try {
       const r = await callTool('ui_agenda', { start: parseYmd(start).toISOString(), end: parseYmd(addDays(start, WEEK)).toISOString() });
-      setData(r.structuredContent);
+      if (mine !== asked.current) return; // the person went on to another week
+      setData((d) => ({ ...r.structuredContent, focus: d.focus }));
       setNotes((n) => ({ ...n, ...r.structuredContent.notes }));
     } catch (e) {
-      showSnack(e.message);
+      if (mine === asked.current) showSnack(e.message);
     } finally {
-      setLoading(false);
+      if (mine === asked.current) setLoading(false);
     }
   };
 
@@ -106,18 +123,19 @@ export function AgendaCard({ data: first }) {
     const was = r.at;
     try {
       await callTool('ui_set_reminder', { note_id: r.note_id, reminder_at: at });
-      setData((d) => ({ ...d, reminders: [...d.reminders.filter((x) => x.note_id !== r.note_id), ...(at ? [{ note_id: r.note_id, at }] : [])] }));
+      setData((d) => ({ ...d, focus: r.note_id, reminders: [...d.reminders.filter((x) => x.note_id !== r.note_id), ...(at ? [{ note_id: r.note_id, at }] : [])] }));
       const name = title(notes[r.note_id]);
       tellModel(`In the Notes agenda card the user ${at ? `moved the reminder on "${name}" to ${at}` : `cleared the reminder on "${name}"`}. It is saved.`);
       showSnack(at ? `Reminder moved to ${dayLabel(dayOf(at))}, ${timeOf(at)}` : 'Reminder cleared',
         { label: 'Undo', run: () => moveReminder({ note_id: r.note_id, at: at || was }, was) });
-      if (at) setDay(dayOf(at));
+      if (at) go(weekWith(dayOf(at), weekStart), dayOf(at)); // the card follows the reminder to its week
     } catch (e) {
       showSnack(e.message);
     }
   };
 
   const tick = async (t) => {
+    if (t.pending) return; // its answer is still on the way
     const swap = (next) => setData((d) => ({ ...d, tasks: d.tasks.map((x) => (taskKey(x) === taskKey(t) ? next : x)) }));
     swap({ ...t, done: !t.done, pending: true });
     try {

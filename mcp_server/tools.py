@@ -23,7 +23,7 @@ from .views import (agenda_payload, card_result, changed_lines, client_of, list_
 MAX_READ = 20_000
 MAX_WRITE = 200_000
 MAX_BATCH = 20
-STALE = "That item has changed since the card was shown. Refresh the card and try again."
+STALE = "That item was changed somewhere else since the card was shown, so nothing was saved."
 LOCKED = ("This note is locked with the user's PIN and can only be opened in the Notes app. "
           "Its text is never available to AI apps.")
 
