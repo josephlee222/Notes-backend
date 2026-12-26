@@ -17,11 +17,12 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from app import create_app
 from app.extensions import db
 from app.mcp_auth import SCOPES, verify_access_token
+from app.mcp_proxy import MAX_BODY
 from app.worker import beat
 
 from .guard import client_ip_var, make_runner, reset_limits
@@ -98,6 +99,9 @@ def build(flask_app=None):
         auth=AuthSettings(issuer_url=cfg["OAUTH_ISSUER"], resource_server_url=cfg["MCP_RESOURCE_URL"],
                           validate_token_resource=False),
         extensions=[cards.apps] if cards.uri else None,
+        # Nothing here ever changes while an app is connected, so there is no subscriptions/listen (it answers "method
+        # not found"): each one would be a stream that keeps a thread of the web server busy for as long as it's open.
+        subscriptions=False,
     )
     reset_limits()
     register(mcp, make_runner(flask_app), flask_app, cards)
@@ -114,7 +118,7 @@ def build(flask_app=None):
 
     inner = mcp.streamable_http_app(
         streamable_http_path=urlparse(cfg["MCP_RESOURCE_URL"]).path or "/mcp",
-        stateless_http=True, json_response=True,
+        stateless_http=True, json_response=True, max_request_body_size=MAX_BODY,
         transport_security=TransportSecuritySettings(allowed_hosts=_hosts(cfg), allowed_origins=_origins()),
     )
     trust_cf = cfg.get("TRUST_CF_CONNECTING_IP", True)
@@ -142,37 +146,38 @@ def build(flask_app=None):
             if scope["path"] in prm_paths and scope["method"] in ("GET", "HEAD"):
                 await prm(scope, receive, send)
                 return
+            if scope["path"] == path and scope["method"] not in ("POST", "OPTIONS"):
+                # GET asks for a stream of messages from the server. This one never sends any.
+                await Response(status_code=405, headers={"Allow": "POST"})(scope, receive, send)
+                return
             if scope["method"] == "POST" and scope["path"] == path:
-                receive = await _watch_initialize(scope, receive)
+                receive = _watch_initialize(scope, receive)
             if access_log and scope["path"] != "/healthz":
                 await _logged(scope, receive, send, ip)
                 return
         await inner(scope, receive, send)
 
-    async def _watch_initialize(scope, receive):
-        """Read the request body once; if it is an initialize, remember whether the app can show cards (older
-        clients say so only there). Returns a receive that replays the body to the MCP app."""
-        chunks, more = [], True
-        while more:
+    def _watch_initialize(scope, receive):
+        """A receive() that looks at the request body while the MCP app reads it, which it does after checking the
+        token and the size; if it is an initialize, remember whether the app can show cards (older clients say so
+        only there)."""
+        body = b""
+
+        async def watched():
+            nonlocal body
             message = await receive()
-            if message["type"] != "http.request":
-                return _replay([message], receive)
-            chunks.append(message)
-            more = message.get("more_body", False)
-        body = b"".join(m.get("body") or b"" for m in chunks)
-        client = initialize_info(body) if len(body) < 65536 else None
-        if client is not None:
-            auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode(errors="replace")
-            if auth[:7].lower() == "bearer ":
-                remember_initialize(flask_app, auth[7:].strip(), client)
-        return _replay([{"type": "http.request", "body": body, "more_body": False}], receive)
-
-    def _replay(messages, receive):
-        queue = list(messages)
-
-        async def replayed():
-            return queue.pop(0) if queue else await receive()
-        return replayed
+            if message["type"] == "http.request" and body is not None:
+                body += message.get("body") or b""
+                if len(body) >= 65536:
+                    body = None  # too long to be one
+                elif not message.get("more_body", False):
+                    client = initialize_info(body)
+                    body = None
+                    auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode(errors="replace")
+                    if client is not None and auth[:7].lower() == "bearer ":
+                        remember_initialize(flask_app, auth[7:].strip(), client)
+            return message
+        return watched
 
     async def _logged(scope, receive, send, ip):
         """One access-log line per request, in the same shape as the API's gunicorn log, naming the JSON-RPC

@@ -21,10 +21,9 @@ from datetime import timedelta
 from flask import Blueprint, jsonify, request
 from pycrdt import Doc, Text
 from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
 
 from . import live_wake
-from .extensions import db
+from .extensions import db, write_lock
 from .merge import line_ops, merge3
 from .modules import enabled_by_id
 from .models import Note, NoteLiveClient, NoteLiveDoc, NoteLiveUpdate, User, iso, utcnow
@@ -35,7 +34,7 @@ bp = Blueprint("live", __name__, url_prefix="/api")
 ACTIVE_SECONDS = 10          # an editor that hasn't polled for this long is gone
 IDLE_RESET = timedelta(hours=1)  # a session nobody touched for this long starts over from the note
 COMPACT_AFTER = 200          # fold the update log into the snapshot past this many rows
-MAX_UPDATE_BYTES = 256 * 1024
+MAX_UPDATE_BYTES = 2 * 1024 * 1024  # a long text pasted at once is one update
 MAX_UPDATES = 100
 MAX_CONTENT = 2_000_000
 TITLE_MAX = 255
@@ -160,7 +159,7 @@ def _decode(items):
         except (binascii.Error, ValueError):
             raw = None
         if not raw or len(raw) > MAX_UPDATE_BYTES:
-            raise APIError("Each update must be non-empty base64 under 256 KB")
+            raise APIError("Each update must be non-empty base64 under 2 MB")
         out.append(raw)
     return out
 
@@ -181,7 +180,7 @@ def _clean_cursor(c):
 
 def _session_doc(note, now, fresh_ok):
     """Load the note's live document, starting one from the note's text when there is none (or when the
-    old one sat idle with nobody in it and this caller is joining)."""
+    old one sat idle with nobody in it and this caller is joining). The caller holds the write lock."""
     ld = db.session.get(NoteLiveDoc, note.id)
     if ld is not None and fresh_ok and ld.updated_at < now - IDLE_RESET:
         active = NoteLiveClient.query.filter(NoteLiveClient.note_id == note.id,
@@ -189,7 +188,7 @@ def _session_doc(note, now, fresh_ok):
         if not active:
             NoteLiveUpdate.query.filter_by(note_id=note.id).delete()
             db.session.delete(ld)
-            db.session.commit()
+            db.session.flush()
             ld = None
     if ld is None:
         title = (note.title or "")[:TITLE_MAX]
@@ -198,11 +197,7 @@ def _session_doc(note, now, fresh_ok):
                          synced_hash=_hash(title, content), session=secrets.token_urlsafe(9),
                          synced_title=title, synced_content=content, created_at=now, updated_at=now)
         db.session.add(ld)
-        try:
-            db.session.commit()
-        except IntegrityError:  # another editor started it at the same moment
-            db.session.rollback()
-            ld = db.session.get(NoteLiveDoc, note.id)
+        db.session.flush()
     return ld
 
 
@@ -264,15 +259,19 @@ def peers_for(note_ids, now):
 
 
 LIVE_PREFIX = "Live: "
+LIVE_VERSION_SECONDS = 600
 
 
-def _live_snapshot(note, ld, user, now, snapshot):
-    """One history version per live session: the text from before the session, named after everyone who
-    typed in it ("Live: Alice, Joseph")."""
-    from .models import NoteVersion
+def _live_snapshot(note, ld, user, now, snapshot, new_content):
+    """The history of a live session: the text from before it, then what it held every LIVE_VERSION_SECONDS and
+    before a lot is deleted. Each version is named after everyone who typed after it, up to the next one ("Live:
+    Alice, Joseph")."""
+    from .notes import loses_text
     name = (user.display_name or user.username)[:40]
     latest = note.versions.first()
-    if latest is not None and latest.created_at >= ld.created_at and (latest.source or "").startswith(LIVE_PREFIX):
+    if (latest is not None and latest.created_at >= ld.created_at and (latest.source or "").startswith(LIVE_PREFIX)
+            and now - latest.created_at < timedelta(seconds=LIVE_VERSION_SECONDS)
+            and not loses_text(note.content, new_content)):
         names = [n for n in latest.source[len(LIVE_PREFIX):].split(", ") if n]
         if name not in names and len(LIVE_PREFIX) + len(", ".join(names + [name])) <= 120:
             latest.source = LIVE_PREFIX + ", ".join(names + [name])
@@ -300,6 +299,8 @@ def exchange(user, note_id, data, with_peers=True):
     """
     from .notes import _get_note, _touch, refresh_ocr_text, snapshot, RANK
 
+    updates = _decode(data.get("updates") or [])
+    write_lock()  # the note is read, merged and written below; a save in between would be dropped
     note = _get_note(user, note_id)
     if note.encrypted or note.locked or note.deleted_at is not None or note.purged:
         raise APIError("Live editing is off for locked or deleted notes", 409)
@@ -313,12 +314,14 @@ def exchange(user, note_id, data, with_peers=True):
     since = data.get("since")
     if since is not None and (not isinstance(since, int) or isinstance(since, bool) or since < 0):
         raise APIError("since must be a number or null")
-    updates = _decode(data.get("updates") or [])
     if updates and RANK[perm] < RANK["edit"]:
         raise APIError("You only have view access", 403)
     now = utcnow()
 
     ld = _session_doc(note, now, fresh_ok=since is None and not updates)
+    session_ok = data.get("session") == ld.session
+    reset = data.get("session") is not None and not session_ok
+
     c = db.session.get(NoteLiveClient, (note.id, client))
     changed = c is None  # someone joined
     if c is None:
@@ -333,15 +336,6 @@ def exchange(user, note_id, data, with_peers=True):
     c.seen_at = now
     if secrets.randbelow(50) == 0:
         NoteLiveClient.query.filter(NoteLiveClient.seen_at < now - timedelta(minutes=10)).delete()
-
-    # The first write takes SQLite's lock: from here to the commit, no other request changes anything. So read again what
-    # was read before it. With what another editor's request just saved missing from one of the two, that would look like
-    # a change from outside live editing and be taken out again, or the note wouldn't get what was typed here.
-    db.session.flush()
-    db.session.refresh(ld)
-    db.session.refresh(note, ["title", "content"])
-    session_ok = data.get("session") == ld.session
-    reset = data.get("session") is not None and not session_ok
 
     doc, rows = _build(ld)
     if updates and session_ok:
@@ -392,7 +386,7 @@ def exchange(user, note_id, data, with_peers=True):
                 _touch(note, now)
     elif doc_hash != ld.synced_hash and doc_hash != note_hash:
         if _claim(ld, ld.synced_hash, doc_hash, title, content):
-            _live_snapshot(note, ld, user, now, snapshot)
+            _live_snapshot(note, ld, user, now, snapshot, content)
             note.title, note.content = title, content
             refresh_ocr_text(note)
             note.updated_at = now
@@ -445,6 +439,14 @@ def leave(user, note_id):
     if n:
         live_wake.notify(note_id)
     return jsonify({"ok": True})
+
+
+def forget(note_id):
+    """End a note's live session and drop its copies of the text (it was locked or deleted for good). The caller
+    commits."""
+    for model in (NoteLiveUpdate, NoteLiveDoc, NoteLiveClient):
+        model.query.filter_by(note_id=note_id).delete()
+    doc_cache.drop(note_id)
 
 
 def prune(now=None):

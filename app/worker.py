@@ -60,7 +60,8 @@ def _main_iteration(state):
     from .push import send_due_reminders
     from .utils import prune_attempts
 
-    n = send_due_reminders()
+    # Beats between devices too: a few slow push services in a row must not make the worker look stuck.
+    n = send_due_reminders(beat=lambda: beat("main"))
     if n:
         log.info("Sent %d reminder(s)", n)
     if time.time() - state["last_hourly"] > 3600:
@@ -93,11 +94,11 @@ def _slow_iteration(state):
 
     from .thumbs import backfill, backfill_sizes
 
+    maybe_run_backups()  # first, so trouble with a picture never keeps backups from running
     if current_app.config["OCR_ENABLED"]:
         process_pending_ocr(limit=3)
     backfill_sizes(limit=200)
     backfill(limit=20)
-    maybe_run_backups()
 
 
 def run_worker(kind):

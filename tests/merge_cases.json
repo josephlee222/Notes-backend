@@ -1,0 +1,184 @@
+[
+ {
+  "name": "different lines",
+  "base": "one\ntwo\nthree",
+  "mine": "ONE\ntwo\nthree",
+  "theirs": "one\ntwo\nTHREE",
+  "merged": "ONE\ntwo\nTHREE"
+ },
+ {
+  "name": "an empty note keeps the blank line",
+  "base": "",
+  "mine": "Budget",
+  "theirs": "Budget\n\n| table",
+  "merged": "Budget\n\n| table"
+ },
+ {
+  "name": "a blank line between paragraphs stays",
+  "base": "a",
+  "mine": "a\n\nb",
+  "theirs": "a\n\nb\n\nc",
+  "merged": "a\n\nb\n\nc"
+ },
+ {
+  "name": "own typing, saved half-way",
+  "base": "Dear diary",
+  "mine": "Dear diary today",
+  "theirs": "Dear diary today we went out",
+  "merged": "Dear diary today we went out"
+ },
+ {
+  "name": "own typing, saved in the middle of a word",
+  "base": "Dear diary",
+  "mine": "Dear diary tod",
+  "theirs": "Dear diary today we went out",
+  "merged": "Dear diary today we went out"
+ },
+ {
+  "name": "own new paragraph, saved half-way",
+  "base": "Dear",
+  "mine": "Dear\n\nToday w",
+  "theirs": "Dear\n\nToday we went out\n\nBye",
+  "merged": "Dear\n\nToday we went out\n\nBye"
+ },
+ {
+  "name": "neighbouring items ticked",
+  "base": "- [ ] milk\n- [ ] bread\n- [ ] eggs\n- [ ] rice",
+  "mine": "- [x] milk\n- [ ] bread\n- [x] eggs\n- [ ] rice",
+  "theirs": "- [ ] milk\n- [x] bread\n- [ ] eggs\n- [ ] rice",
+  "merged": "- [x] milk\n- [x] bread\n- [x] eggs\n- [ ] rice"
+ },
+ {
+  "name": "ticked and added on both sides",
+  "base": "- [ ] a\n- [ ] b",
+  "mine": "- [x] a\n- [ ] b\n- [ ] c",
+  "theirs": "- [ ] a\n- [x] b\n- [ ] d",
+  "merged": "- [x] a\n- [x] b\n- [ ] c\n- [ ] d"
+ },
+ {
+  "name": "one ticks an item, the other renames it",
+  "base": "- [ ] milk\n- [ ] eggs",
+  "mine": "- [x] milk\n- [ ] eggs",
+  "theirs": "- [ ] oat milk\n- [ ] eggs",
+  "merged": "- [x] oat milk\n- [ ] eggs"
+ },
+ {
+  "name": "the same item added twice",
+  "base": "- [ ] a",
+  "mine": "- [ ] a\n- [ ] b",
+  "theirs": "- [ ] a\n- [ ] b\n- [ ] c",
+  "merged": "- [ ] a\n- [ ] b\n- [ ] c"
+ },
+ {
+  "name": "different words of one line",
+  "base": "The cat sat on the mat today",
+  "mine": "The dog sat on the mat today, right",
+  "theirs": "The cat sat on the big mat today",
+  "merged": "The dog sat on the big mat today, right"
+ },
+ {
+  "name": "the same words: both lines stay",
+  "base": "Buy milk",
+  "mine": "Buy milk and eggs",
+  "theirs": "Buy milk and bread",
+  "merged": "Buy milk and eggs\nBuy milk and bread"
+ },
+ {
+  "name": "a line rewritten by one, touched by the other",
+  "base": "The cat sat on the mat",
+  "mine": "Nobody knew where the dog had gone",
+  "theirs": "The cat sat on the big mat",
+  "merged": "Nobody knew where the dog had gone\nThe cat sat on the big mat"
+ },
+ {
+  "name": "two paragraphs in one place",
+  "base": "H\n\nend",
+  "mine": "H\n\nx\n\nend",
+  "theirs": "H\n\ny\n\nend",
+  "merged": "H\n\nx\n\ny\n\nend"
+ },
+ {
+  "name": "an edit wins over a deletion",
+  "base": "a\nb\nc\nd",
+  "mine": "",
+  "theirs": "a\nb\nc!\nd",
+  "merged": "c!"
+ },
+ {
+  "name": "an edit wins over a deletion, the other way",
+  "base": "a\nb\nc\nd",
+  "mine": "a\nb\nc!\nd",
+  "theirs": "a\nd",
+  "merged": "a\nc!\nd"
+ },
+ {
+  "name": "a deletion alone goes through",
+  "base": "a\nb\nc\nd",
+  "mine": "a\nc\nd",
+  "theirs": "a\nb\nc\nd\ne\nf",
+  "merged": "a\nc\nd\ne\nf"
+ },
+ {
+  "name": "japanese, character by character",
+  "base": "猫が座った",
+  "mine": "犬が座った",
+  "theirs": "猫が大きく座った",
+  "merged": "犬が大きく座った"
+ },
+ {
+  "name": "emoji next to each other",
+  "base": "😀 a 😀",
+  "mine": "😁 a 😀",
+  "theirs": "😀 a 😁",
+  "merged": "😁 a 😁"
+ },
+ {
+  "name": "a table row each",
+  "base": "| a | b |\n| --- | --- |\n| 1 | 2 |",
+  "mine": "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |",
+  "theirs": "| a | b |\n| --- | --- |\n| 1 | 5 |",
+  "merged": "| a | b |\n| --- | --- |\n| 1 | 5 |\n| 3 | 4 |"
+ },
+ {
+  "name": "ends with a new line",
+  "base": "one\ntwo\n",
+  "mine": "one!\ntwo\n",
+  "theirs": "one\ntwo\nthree\n",
+  "merged": "one!\ntwo\nthree\n"
+ },
+ {
+  "name": "both changed the start and the end",
+  "base": "a b c\nm\nx y z",
+  "mine": "a B c\nm\nx y Z",
+  "theirs": "a b c d\nm\nw x y z",
+  "merged": "a B c d\nm\nw x y Z"
+ },
+ {
+  "name": "all gone on both sides",
+  "base": "a\nb",
+  "mine": "",
+  "theirs": "",
+  "merged": ""
+ },
+ {
+  "name": "a new last line that ends like the one above it",
+  "base": "Todo\n- milk\n- eggs",
+  "mine": "Todo today\n- milk\n- eggs\n- dates",
+  "theirs": "Todo\n- milk\n- eggs (12)",
+  "merged": "Todo today\n- milk\n- eggs (12)\n- dates"
+ },
+ {
+  "name": "the same new last line on both sides, one also changed a line above",
+  "base": "- milk\n- eggs",
+  "mine": "- milk (2)\n- eggs\n- dates",
+  "theirs": "- milk\n- eggs\n- dates",
+  "merged": "- milk (2)\n- eggs\n- dates"
+ },
+ {
+  "name": "two edits in a short line",
+  "base": "eggs",
+  "mine": "Eggs",
+  "theirs": "eggs (2)",
+  "merged": "Eggs (2)"
+ }
+]

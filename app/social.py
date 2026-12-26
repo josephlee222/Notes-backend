@@ -9,7 +9,7 @@ from flask import Blueprint, current_app, jsonify, request
 from .extensions import db
 from .label_prefs import colors_under
 from .models import Note, NoteComment, Notebook, User, iso, utcnow
-from .notes import WIKI_LINK, _accessible_query, _get_note, _touch
+from .notes import MAX_TAG, WIKI_LINK, _accessible_query, _get_note, _touch
 from .modules import enabled as modules_enabled, requires_module
 from .utils import APIError, client_ip, login_required, parse_dt
 
@@ -103,7 +103,7 @@ def _nb_dict(nb, count=None):
 
 
 def _clean_slug(value):
-    slug = (value or "").strip().lower()
+    slug = str(value or "").strip().lower()
     if not SLUG_RE.match(slug):
         raise APIError("slug may only use a-z, 0-9 and '-' (max 80 characters)")
     return slug
@@ -117,7 +117,7 @@ def list_notebooks(user):
 
 
 def create_notebook(user, data):
-    label = (data.get("label") or "").strip()[:64]
+    label = str(data.get("label") or "").strip()[:MAX_TAG]
     if not label:
         raise APIError("label is required")
     slug = _clean_slug(data["slug"]) if data.get("slug") else slugify(label)

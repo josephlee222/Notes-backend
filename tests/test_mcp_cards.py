@@ -68,6 +68,8 @@ def test_helpers():
     assert changed_lines("same", "same") is None
     assert plain_snippet("## Day 1\n- [ ] Buy [card](http://x)\n![i](http://u)\n```\ncode\n```") == "Day 1 · Buy card"
     assert plain_snippet("- [ ] Pay rent 📅 2026-07-02, then call Tom") == "Pay rent, then call Tom"
+    # A table as the web app writes it: a dash per column, and <br> between the lines of a cell.
+    assert plain_snippet("| Day | Plan |\n| - | :-: |\n| Mon | Run<br>Swim |\n- item") == "Day Plan · Mon Run Swim · item"
 
 
 def test_card_links_only_for_people_who_get_cards(app, client, admin_h, user_h, cards):

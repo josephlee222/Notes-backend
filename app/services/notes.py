@@ -9,10 +9,10 @@ from datetime import timedelta
 
 from flask import current_app
 
-from ..extensions import db
+from ..extensions import db, write_lock
 from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComment, NotePresence, NoteVersion, User,
                       iso, new_share_id, prefetch_notes, utcnow)
-from ..utils import APIError
+from ..utils import APIError, write_upload
 
 
 def _json_like(value):
@@ -51,7 +51,7 @@ def filter_notes(q, label=None, folder=None, text=None, archived=None, is_templa
         q = q.filter(Note.is_template.is_(bool(is_template)))
     if text:
         from .. import search_index
-        terms = text.split()[:10]
+        terms = text.replace("\0", " ").split()[:10]
         q = q.filter(Note.encrypted.is_(None))
         # Terms of 3+ characters go through the full-text index when there is one; shorter ones (and every
         # term without the index) scan with LIKE. Both match substrings, case-insensitively.
@@ -162,8 +162,12 @@ def create(user, data, source=None, app_name=None):
 
 
 def edit(user, note, data, source=None):
-    """Apply field changes to a note the user can edit, saving a version first when the text changes."""
+    """Apply field changes to a note the user can edit, saving a version first when the text changes. A new text
+    was worked out from the note as the caller read it: if someone saved it since, both changes are kept."""
     from ..notes import _apply, owner_fields_changed, snapshot
+    if "content" in data and "base_content" not in data and not note.encrypted:
+        data = {**data, "base_title": note.title, "base_content": note.content}
+    write_lock(note)
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
     if note.user_id != user.id:
@@ -185,10 +189,12 @@ def organise(user, notes, data, add=(), remove=()):
     """Change how several notes are organised for this person (PERSONAL_FIELDS; labels as ones to add and ones to
     remove, whatever their case), in one save. Leaves shared notes as they are for everyone else."""
     from ..notes import _touch, apply_personal
+    targets = [(note, note.settings_for(user)) for note in notes]
+    # Labels are added to and taken from the ones there are, so read them again where nobody can change them any more.
+    write_lock(*(target for _, target in targets if target is not None))
     now = utcnow()
     gone = {t.strip().lower() for t in remove}
-    for note in notes:
-        target = note.settings_for(user)
+    for note, target in targets:
         if target is None:
             continue
         fields = dict(data)
@@ -231,9 +237,12 @@ def restore_version(user, note, version_id, source=None):
     v = db.session.get(NoteVersion, version_id)
     if v is None or v.note_id != note.id:
         raise APIError("Version not found", 404)
+    write_lock(note)
+    if bool(v.encrypted) != bool(note.encrypted):
+        raise APIError("This version can't be restored: the note was locked or unlocked since", 409)
     now = utcnow()
     snapshot(note, now, force=True, source=source)
-    note.title, note.content = v.title, v.content
+    note.title, note.content, note.encrypted = v.title, v.content, v.encrypted
     refresh_ocr_text(note)
     note.updated_at = now
     note.synced_at = now
@@ -243,13 +252,14 @@ def restore_version(user, note, version_id, source=None):
 
 def rename_label(user, old, new):
     """Rename a label (case-insensitive) on all the user's notes; nested "old/child" labels follow."""
-    from ..notes import clean_tags
-    old = (old or "").strip()
-    new = clean_tags([new or ""])
+    from ..notes import MAX_TAG, clean_tags
+    old = old.strip() if isinstance(old, str) else ""
+    new = clean_tags([new]) if isinstance(new, str) else []
     if not old or not new:
         raise APIError("Both 'from' and 'to' are required")
     new = new[0]
     lo = old.lower()
+    write_lock()
     now, changed = utcnow(), 0
     from ..notes import _my_collaborations
 
@@ -259,7 +269,10 @@ def rename_label(user, old, new):
             if t.lower() == lo:
                 t = new
             elif t.lower().startswith(lo + "/"):
-                t = (new + t[len(old):])[:64]
+                t = new + t[len(old):]
+                if len(t) > MAX_TAG:
+                    raise APIError(f"That name is too long for the labels nested under it (at most {MAX_TAG} "
+                                   "characters with everything above them)")
             out.append(t)
         return clean_tags(out)
 
@@ -353,7 +366,8 @@ def add_collaborator(user, note, username, permission="edit"):
         raise APIError("Encrypted notes cannot have collaborators", 409)
     if permission not in ("edit", "view"):
         raise APIError("permission must be 'edit' or 'view'")
-    username = (username or "").strip()
+    username = str(username or "").strip()
+    write_lock(note)  # the same person added twice at once is added once
     other = User.query.filter(db.func.lower(User.username) == username.lower()).first()
     if other is None or not other.is_active:
         raise APIError("User not found", 404)
@@ -416,8 +430,7 @@ def save_upload(user, stream, original_name, allow_files=False):
 
     allow_files: also accept any other file (a PDF, document, archive...) as an attachment.
     """
-    from PIL import Image as PILImage
-
+    from ..thumbs import measure, open_picture
     from ..uploads import ALLOWED_FORMATS, AUDIO_TYPES, file_type, sniff_audio
     head = stream.read(16)
     stream.seek(0)
@@ -428,7 +441,7 @@ def save_upload(user, stream, original_name, allow_files=False):
         fmt = None
         if not head.startswith(b"%PDF"):
             try:
-                with PILImage.open(stream) as im:
+                with open_picture(stream) as im:
                     fmt = im.format
                     im.verify()
             except Exception:
@@ -455,13 +468,7 @@ def save_upload(user, stream, original_name, allow_files=False):
     folder = current_app.config["UPLOAD_FOLDER"]
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, filename)
-    with open(path, "wb") as f:
-        while True:
-            chunk = stream.read(1024 * 1024)
-            if not chunk:
-                break
-            f.write(chunk)
-    from ..thumbs import measure
+    write_upload(stream, path)
     dims = measure(path) if mime.startswith("image/") else None
     img = Image(
         id=image_id, user_id=user.id, filename=filename,

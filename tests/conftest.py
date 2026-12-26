@@ -1,4 +1,8 @@
+import os
+
 import pytest
+
+os.environ.setdefault("PASSWORD_MIN_LENGTH", "6")  # the tests' own accounts have short ones; read when app is imported
 
 from app import create_app
 from app.cli import ensure_admin
@@ -17,6 +21,7 @@ def app(tmp_path):
         "ALLOW_REGISTRATION": True,
         "THUMBS_IN_BACKGROUND": False,
         "SYNC_OVERLAP": 0,
+        "PUSH_ALLOW_PRIVATE": True,
     })
     with app.app_context():
         db.create_all()

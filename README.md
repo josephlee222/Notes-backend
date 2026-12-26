@@ -22,8 +22,8 @@ pip install pytest && pytest -q
 
 | Variable | Default | Notes |
 |---|---|---|
-| `SECRET_KEY` / `JWT_SECRET_KEY` | dev value | **Set a long random value in production.** |
-| `DATA_DIR` | `./data` (`/data` in Docker) | Holds `notes.db` and `uploads/`. Mount as a volume. |
+| `SECRET_KEY` / `JWT_SECRET_KEY` | dev value | **Set a long random value in production** (`openssl rand -hex 32`). The container doesn't start with the built-in value, because anyone can read it here; it warns about one shorter than 32 characters. If only one is set, it is used for both. |
+| `DATA_DIR` | `./data` (`/data` in Docker) | Holds `notes.db`, `uploads/` and `modules/`. Mount as a volume. |
 | `DATABASE_URL` | `sqlite:///$DATA_DIR/notes.db` | |
 | `UPLOAD_FOLDER` | `$DATA_DIR/uploads` | |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | unset | Creates the first admin at startup **only if no admin exists**. |
@@ -41,13 +41,15 @@ pip install pytest && pytest -q
 | `REMINDER_POLL_SECONDS` | `30` | How often the worker checks for due reminders. |
 
 | `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). |
-| `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB and uploads. |
+| `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB, uploads and custom modules. |
 | `BACKUP_DIR` | `$DATA_DIR/backups` | Where archives are written (`/backups` volume in production). |
-| `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep. |
+| `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep (the newest ones, and the last one of each of that many days). |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
 
 | `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. The per-username count is per address, so guesses from elsewhere can't lock the owner out. |
-| `LOGIN_MAX_PER_USERNAME_ALL` | `40` | Failed logins for one username across all addresses; past it, addresses that have themselves failed for that username are blocked, clean ones still sign in. |
+| `LOGIN_MAX_PER_USERNAME_ALL` / `LOGIN_TURN_SECONDS` | `40` / `10` | Failed logins for one username across all addresses. Past it, addresses that have signed in to that account before (kept 90 days) go on as usual, others that failed are blocked, and new ones share one try every `LOGIN_TURN_SECONDS`. IPv6 addresses count by their /64 everywhere. |
+| `PASSWORD_MIN_LENGTH` | `8` | For new passwords. Shorter ones from before keep working. |
+| `WEB_WORKERS` / `WEB_THREADS` | `2` / `16` | gunicorn's processes and the threads of each: that many requests can be under way at once. |
 | `RETIRED_CLIENT_AGENTS` | `okhttp/` | User-agent prefixes of retired apps (the old Android app): they can sign in and read, but writes get 410. Empty turns it off. |
 | `TRUST_CF_CONNECTING_IP` | `true` | Use Cloudflare's `CF-Connecting-IP` as the visitor IP. |
 | `WORKER_CHECK_ENABLED` / `WORKER_STALE_SECONDS` | `true` in Docker / `300` | `/api/health` returns 503 if a worker heartbeat is stale. |
@@ -59,7 +61,8 @@ pip install pytest && pytest -q
 | `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | resource host / `https://claude.ai,https://notes.cat2.link` | Extra Host headers and browser origins the MCP server accepts. |
 | `MCP_ACCESS_TOKEN_SECONDS` / `MCP_REFRESH_TOKEN_DAYS` / `MCP_IDLE_REVOKE_DAYS` | `3600` / `60` / `90` | Token lifetimes; connections unused this many days are disconnected. |
 | `MCP_CALLS_PER_MINUTE` / `MCP_WRITES_PER_MINUTE` / `MCP_WRITES_PER_DAY` | `120` / `30` / `1000` | Per-connection limits. |
-| `MCP_TRASH_PER_HOUR` / `MCP_UPLOADS_PER_HOUR` / `OAUTH_MAX_PER_MINUTE` | `50` / `20` / `20` | More limits; the last is per IP for `/oauth/register` and `/oauth/token`. |
+| `MCP_TRASH_PER_HOUR` / `MCP_UPLOADS_PER_HOUR` / `OAUTH_MAX_PER_MINUTE` | `50` / `20` / `20` | More limits; the last is per IP for `/oauth/register`, `/oauth/token` and fetching a new app's metadata document. |
+| `OAUTH_REGISTER_MAX_PER_DAY` | `50` | Apps one IP may register in a day. Apps nobody connected are deleted after 7 days. |
 | `MCP_AUDIT_RETENTION_DAYS` | `90` | How long the AI activity log is kept. |
 | `MCP_REFRESH_GRACE_SECONDS` | `30` | A rotated refresh token sent again within this time (a retry) gets new tokens; later reuse disconnects the app. |
 | `MCP_REQUEST_TIMEOUT_SECONDS` / `MCP_SLOW_REQUEST_MS` | `120` / `2000` | MCP requests longer than the first are cut off with a 504; longer than the second are logged as warnings. Each MCP log line names the JSON-RPC method and tool. |
@@ -72,11 +75,41 @@ The container runs two supervised background workers (restarted automatically if
 `flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups), so long jobs never delay
 reminders. `/api/health` includes `workers: {main, slow}` with heartbeat age.
 
-Backups are deduplicated: each nightly archive holds only the DB snapshot and an `uploads-manifest.txt`;
-images are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept archive references them.
+### Backups
 
-To restore a backup: stop the app, extract the archive, copy `notes.db` into the `/data` volume, copy the files
-listed in `uploads-manifest.txt` from `$BACKUP_DIR/uploads/` into `/data/uploads/`, and start the app again.
+Backups are deduplicated: each nightly archive holds only the DB snapshot, the files of the installed custom modules
+(`modules/`) and an `uploads-manifest.txt`; uploads are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept
+archive references them. The snapshot is checked (`PRAGMA quick_check`) before it counts as a backup, and a backup only
+starts with enough free space. A nightly backup that fails is tried again every 30 minutes, up to 5 times; one missed
+because the server was down runs when it is back. The Admin page warns when the last good one is over 36 hours old.
+
+To restore one, in a shell in the app's container (Coolify: Terminal):
+
+```sh
+flask restore-backup                                      # lists the backups
+flask restore-backup notes-backup-20261224-180003.tar.gz  # checks it and prepares everything in /data/restore
+```
+
+Then stop the app and start it again within a day. `entrypoint.sh` puts the prepared data in place before anything opens
+the database, brings an older database up to date (a backup from a newer version is refused) and logs
+`[restore] ... is in place`. Use Stop and then Start: a restart or update that starts the new container while the old one
+is still running does not swap anything, and says so in the log.
+
+- If the server stops half-way through the swap, the next start finishes it; if a file can't be moved, everything is put back.
+- The data from before is kept in `/data/before-restore-<time>/`, so there must be room for both.
+  `flask restore-backup --undo` and a stop and start go back to it. It is deleted by the first good backup after 14 days.
+- Devices that are signed in get the restored notes the next time they sync. A note made after the backup stays on the
+  devices that have it, and is saved to the server again when it is edited there.
+- `SECRET_KEY`, `JWT_SECRET_KEY` and the VAPID keys are only in the environment, not in a backup. Keep a copy: with
+  other keys everyone is signed out, and reminders have to be turned on again on each device.
+- If the app no longer starts, run the command in a container of its own with the same volumes and settings, then start the app:
+  `docker run --rm -v <data volume>:/data -v <backup volume>:/backups -e BACKUP_DIR=/backups --entrypoint flask <image> restore-backup <name>`
+- On a new server, copy the old `$BACKUP_DIR` (or the bucket, which has the same layout) into the new one first.
+
+By hand, with the app stopped: **delete `/data/notes.db`, `/data/notes.db-wal` and `/data/notes.db-shm`** (or move them
+away; SQLite would replay an old `-wal` file into the restored database and damage it), extract the archive's `notes.db`
+and `modules/` into `/data`, copy the files listed in `uploads-manifest.txt` from `$BACKUP_DIR/uploads/` into
+`/data/uploads/`, and start the app.
 
 Admin from the CLI: `flask create-admin <username>` (prompts for a password).
 
@@ -102,10 +135,20 @@ earlier, so no data moved. Switching a module on or off never changes the schema
 The container runs `flask db upgrade heads` (every branch) on every start; plain `flask db upgrade` stops with
 "multiple heads". To undo one branch: `flask db downgrade <id>@-1`.
 
+An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, make a
+backup, run the downgrade in the running **new** container (`flask db downgrade <the older image's newest core revision>`)
+and start the older image right after: a restart of the new one migrates up again. Going back from `e4a7c2f9d1b6` to
+`c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks; the notes stay.
+
 ## Deploy (Coolify)
 
 Dockerfile build pack, port 5000, persistent volume at `/data`. Set `SECRET_KEY`, `ADMIN_USERNAME`,
 `ADMIN_PASSWORD`, `PUBLIC_URL`.
+
+Each request under way takes one of `WEB_WORKERS` x `WEB_THREADS` threads, also while its body is still arriving. The web
+app's nginx takes in whole bodies first, so slow visitors don't hold any. The API's own domains don't go through it: let
+the proxy in front of them do the same (Traefik: a `buffering` middleware on the API's router) or give up on slow
+requests soon.
 
 ## API
 
@@ -129,7 +172,9 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
   "encrypted": null, "ocr_text": null, "created_by_app": null,
   "created_at": "...", "updated_at": "...", "deleted": false, "deleted_at": null }
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
-// /api/auth/me and login/register also return "lock" (opaque client JSON, set via PUT /api/auth/me {lock})
+// /api/auth/me and login/register also return "lock" (opaque client JSON) and "old_locks" (the last five that were
+// removed). PUT /api/auth/me {lock, replaces, same_key}: replaces is the lock the device knows (null: none), else 409
+// lock_changed with the current one; lock: null gets 409 locked_notes with a count while notes are still locked
 ```
 
 ### Public
@@ -145,20 +190,23 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 | GET | `/api/push/vapid-public-key` | | `{key, public_key, enabled}` |
 | POST | `/api/csp-report` | browser CSP violation report (either format) | 204; logs one `csp-violation directive=… blocked=<scheme://host> page=<path>` line; 30/min per IP, 16 KB max |
 
-Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. Passwords: at least 6 chars.
+Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwords: at least 8 chars.
 
 ### Account
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/auth/me` | | `user` |
-| PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?}` | `user` |
+| PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?, push_endpoint?}` | `user` |
 | DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data |
-| POST | `/api/auth/logout-all` | `{keep_current?: true}` | `{ok, token?}`: signs out every other device |
+| POST | `/api/auth/logout-all` | `{keep_current?: true, push_endpoint?}` | `{ok, token?}`: signs out every other device |
 
 Changing the password via `PUT /api/auth/me` signs out all other devices and returns a new `token` for this
 device in the response: **store it**. An admin password reset also signs the user out everywhere. Revoked tokens
 get 401 `"Session expired, please sign in again"`. Too many failed logins return 429 with `Retry-After`.
+All three also forget the push subscriptions of the devices they sign out. Always send `push_endpoint`: this device's own
+subscription endpoint, which is kept, or `null` when it has none. Without the key (earlier versions of the web app) no
+subscription is forgotten.
 
 ### Notes (offline sync)
 
@@ -177,6 +225,8 @@ Sync model:
 - Clients generate note ids (UUIDv4) so notes can be created offline; `PUT` is an upsert.
 - Last write wins on `updated_at`: if the client sends an `updated_at` older than the stored one, the server keeps
   its copy and returns it with 200. **Always replace the local copy with the response body.**
+  What the owner set in the last minute (trash, labels, a pin...) still counts while others type in the note in live
+  editing: every letter makes the note newer, but not its settings.
   Client timestamps in the future are clamped to server time.
 - `since` is compared against a server-side change time, not the client's `updated_at`, so edits made offline with
   older timestamps are still picked up by other devices. Store the `server_time` from each `GET /api/notes`
@@ -208,10 +258,10 @@ Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags
 
 Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
 
-Encrypted notes: set `encrypted` to an opaque ciphertext string (with empty `title`/`content`). While it is set,
-no versions are kept (existing ones are deleted when a note becomes encrypted), the public link and collaborators
-are removed, `share` and adding collaborators return 409, and the note is excluded from search and backlinks.
-Send `encrypted: null` to decrypt.
+Encrypted (locked) notes: set `encrypted` to an opaque ciphertext string (with empty `title`/`content`). When a note
+becomes encrypted its readable versions, public link and collaborators are removed; while it is, sharing endpoints return
+409 and it is left out of search, OCR and embeds. Send `encrypted: null` with the text to decrypt. Edits name the ciphertext
+they were made from: see "Locked notes" under live editing below.
 
 OCR: image uploads get `ocr_status` (`pending` → `done` / `failed`; `skipped` for audio) and `ocr_text`, and each
 note's `ocr_text` holds the text of the images it embeds. `?q=` search includes it. When OCR finishes, affected notes
@@ -242,7 +292,7 @@ Hidden templates disappear from browsing for everyone but their author and admin
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/admin/backups` | `{enabled, destination, off_server, schedule, hour_utc, keep, last: {at, status, size, error, ...}, last_success_at, pending, history}` |
+| GET | `/api/admin/backups` | `{enabled, destination, off_server, schedule, hour_utc, keep, last: {at, status, size, error, ...}, last_success_at, overdue, pending, history}`. `overdue`: automatic backups are on and the last good one is over 36 h old |
 | POST | `/api/admin/backups/run` | 202 queued run (the worker starts it within ~30 s); 409 if one is already queued/running |
 
 ### Collaboration
@@ -282,12 +332,13 @@ updates it made since then. The answer has the other editors' updates after `sin
 `state` on the first call, after a compaction or when `session` changed (`reset: true`: start a new document
 from `state`). `cursor` is `{anchor, head, field}` with base64 Yjs relative positions; `peers` lists the other
 open editors in the last 10 s with `{client, user_id, username, display_name, color, cursor}`.
+One update can be up to 2 MB.
 
 The server copies the merged text into the note (so `?since` sync, search and history see it), so a live editor
 leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
 the Android app, an AI app) are merged into the live document with a three-way merge against the text they
 started from; where they overlap live edits, both are kept (the outside edit's lines are added, nothing is
-dropped). History keeps one version per live session, named `Live: alice, bob` after who took part. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
+dropped). History keeps the text from before a live session, then one version every 10 minutes and before a lot is deleted, named `Live: alice, bob` after who typed next. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
 `/presence` still works for clients without live editing.
 
@@ -295,6 +346,23 @@ notes return 409. Sessions idle for an hour start over from the note, and idle o
 text the client last got from the server. When the note changed on the server since then, the server merges
 the client's edit into the current text instead of overwriting it (or, if the client's `updated_at` is older,
 dropping it), so edits made offline on one device survive changes made meanwhile elsewhere.
+
+Different lines are merged line by line and one line word by word; where both changed the same words, both lines
+are kept (`app/merge.py`, the same rules as the web app's `src/merge.js`; both run `tests/merge_cases.json`). The
+base must be a text the server has: after an answer, the text that was **sent**, not the one that came back if the
+note was edited again meanwhile. `sent_hashes` (a list of SHA-256 hex digests) names texts sent since the base whose
+answer never arrived; if the note holds one of them, the client's text is taken as it is. A save takes the
+database's write lock before it reads the note, so saves in the same moment are merged one after the other.
+
+**Locked notes (`app/locked.py`).** A locked note is encrypted on the device: `encrypted` holds its ciphertext, `title`
+and `content` are always empty. The server can't merge two edits of one, so it refuses an edit that wasn't made from what
+it holds: `409` with `code: "note_conflict"` and `note` (the note as it is); the device merges the two and sends the result.
+An edit names what it was made from with `base_encrypted` (the SHA-256 hex digest of the ciphertext) or, for the edit that
+locks a note, `base_title` / `base_content`; `sent_hashes` works for ciphertexts too. An edit made from what the server holds
+is taken even when its `updated_at` is older (its pin, labels and so on aren't then). Text from a device that hasn't heard
+of a lock gets the same `409`, while a pin or label from there goes in. Locking deletes the note's readable history, its live
+session and its sharing; from then on History keeps encrypted versions (`encrypted` in a version). Without a
+base (earlier versions of the web app) an edit is taken as it comes and what it replaces is kept as a version.
 
 ### Graph, public notebooks, comments
 
@@ -345,12 +413,14 @@ The old `/api/folders/...` routes are aliases of the tag routes.
 
 ### Version history
 
-The server saves the previous title/content when a note's text changes, at most once per 5 minutes per note,
-keeping the latest 50.
+The server saves the previous title/content when a note's text changes, at most once per 5 minutes per note, and
+always when a lot of text goes (everything, or more than 200 characters and 30%). It keeps 50 versions per note:
+beyond that the one closest to its neighbours for its age goes, so versions stay close together near now and get
+further apart the older they are. One from just before a lot was deleted stays longer.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, created_at, size}]}` newest first |
+| GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, encrypted, created_at, size}]}` newest first; with `?brief=1` `preview` (the first 200 characters) instead of a `content` that isn't empty |
 | GET | `/api/notes/<id>/versions/<vid>` | version |
 | POST | `/api/notes/<id>/versions/<vid>/restore` | note (current text is saved as a version first) |
 
@@ -360,7 +430,7 @@ keeping the latest 50.
 |---|---|---|
 | GET | `/api/trash` | `{notes: [... with purge_at], retention_days}` |
 | POST | `/api/notes/<id>/restore` | note (410 if purged). `PUT` with `deleted: false` also restores. |
-| DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note |
+| DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note. A note that isn't in Trash and has text, history or collaborators goes to Trash instead (`deleted`, not `purged`), unless `?trashed=1` says the person deleted it from Trash |
 | DELETE | `/api/trash` | `{purged: n}` |
 
 A purged note stays as a tombstone (`deleted: true, purged: true`, content wiped) so other devices sync the
@@ -371,21 +441,33 @@ removal. Writes to a purged note are ignored.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/export` | | zip: `notes/[folder/]<title>.md` with YAML front matter, plus `images/` |
-| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n}` |
+| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names]}` |
 
-Imports always create new notes. Images in an export zip are re-uploaded and links rewritten.
+Imports always create new notes. Images in an export zip are re-uploaded, by the same rules as `/api/uploads?kind=file`,
+and links rewritten. Notes are saved 50 at a time, so others can save in between. A zip may hold 20,000 files and unpack
+to 300 MB and 200 times its own size (413); a note may have 2,000,000 characters and a file `MAX_UPLOAD_MB`. Files that
+are too large, damaged or don't fit in the person's storage are left out and named in `skipped`.
 
 ### Reminders (Web Push)
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/push/subscribe` | PushSubscription JSON, bare or as `{subscription}` | 201 `{ok}` |
+| POST | `/api/push/subscribe` | PushSubscription JSON, bare or as `{subscription}`; the endpoint must be https and public | 201 `{ok}` |
 | POST | `/api/push/unsubscribe` (or `DELETE /api/push/subscribe`) | `{endpoint}` | `{ok}` |
 | POST | `/api/push/test` | | `{sent}` |
 
-When `reminder_at` passes, every subscription of the note's owner gets one push with payload
-`{title, body, note_id, url: "/note/<id>", tag: "reminder-<id>"}`, and the note's `reminder_sent` becomes true.
-Changing `reminder_at` re-arms it.
+When `reminder_at` passes, every subscription of the note's owner (or of the collaborator whose reminder it is) gets one
+push with payload `{title, body, note_id, at: "<reminder_at>", url: "/note/<id>", tag: "reminder-<id>"}`, and the note's
+`reminder_sent` becomes true. Changing `reminder_at` re-arms it. `body` is the note's first line that isn't its title, as
+plain text; a locked note only says "Locked note". Archived notes ring too.
+
+- Each reminder is marked as sent just before it goes out, so a second worker or a restart never sends it twice.
+- Push services keep it for 48 hours for a device that is off, and it is sent as urgent so a sleeping phone shows it.
+- Devices whose push service can't be reached or answers 429 or 5xx are tried again for about 2 hours (from the worker's
+  memory, so not across a restart). A subscription answered with 404 or 410 is removed.
+- Not rung, only marked as sent: reminders more than a day late (a note taken out of the trash), those of disabled
+  accounts, and those due while Reminders is off. A new note whose reminder is from before its own `updated_at` (an
+  import) starts with `reminder_sent: true`.
 
 ### Images
 
@@ -398,17 +480,18 @@ Changing `reminder_at` re-arms it.
 `url` is absolute, e.g. `https://notes-api.cat2.link/uploads/<uuid>.png`; embed it in markdown as `![alt](url)`.
 Images also have `thumb_url` (`url?w=320`) and `preview_url` (`url?w=960`), `null` for audio: resized WebP copies
 for lists and previews. They are made on upload (older images by the slow worker, or on first request) and
-stored in `UPLOAD_FOLDER/thumbs/`; when resizing wouldn't help (small, animated or already compact images) the
-same URL serves the original. Any `/uploads/<file>` URL works with `?w=`, so the app can add it to image URLs
-inside note Markdown too. Thumbnails aren't backed up or counted towards quotas: they can always be rebuilt.
+stored in `UPLOAD_FOLDER/thumbs/`; when resizing wouldn't help (small, animated or already compact images) or the
+picture has over 50 million pixels, the same URL serves the original. Any `/uploads/<file>` URL works with `?w=`, so the
+app can add it to image URLs inside note Markdown too. Thumbnails aren't backed up or counted towards quotas: they can
+always be rebuilt.
 Image URLs are public (unguessable names) so `<img>` tags work without auth headers.
 
 **Attachments.** `POST /api/uploads?kind=file` also accepts any other file (PDF, documents, archives...), up to
-`MAX_UPLOAD_MB`, counted towards the quota, with `kind: "file"`. PDFs are served inline (`application/pdf`) so the
-app can preview them; other files always download with their original name (`Content-Disposition: attachment`,
-`CSP: sandbox`), and names that claim a media or script type are stored as `.bin`. Add `?download=1` to any
-upload URL to download it. Upload URLs send `Access-Control-Allow-Origin: *`. The app links attachments as
-`[📎 name](url "attachment 1.2 MB")`.
+`MAX_UPLOAD_MB`, counted towards the quota, with `kind: "file"`. Only pictures, sound and PDFs of the types in
+`INLINE_TYPES` (`app/uploads.py`) open on this server's address; other files, SVG and HTML among them, always download
+with their original name (`Content-Disposition: attachment`, `CSP: sandbox`), and names that claim a media or script
+type are stored as `.bin`. Add `?download=1` to any upload URL to download it. Upload URLs send
+`Access-Control-Allow-Origin: *`. The app links attachments as `[📎 name](url "attachment 1.2 MB")`.
 
 Uploads also accept audio for voice notes: webm, ogg, m4a/mp4, mp3, wav (detected from the file content).
 Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
@@ -442,13 +525,18 @@ other AI apps can search, read and edit a user's notes. It uses the official MCP
 Streamable HTTP, JSON responses; answers both 2026-07-28 and 2025-11-25 clients) and shares this app's models,
 `app/services/` functions and SQLite database. `/api/health` also checks its heartbeat (`workers.mcp`).
 Coolify sends both domains to port 5000, so `app/mcp_proxy.py` forwards any request whose Host is the
-`MCP_RESOURCE_URL` host on to uvicorn inside the container.
+`MCP_RESOURCE_URL` host on to uvicorn inside the container. Only `POST` is answered there: the server never has news to
+send, so `GET` gets 405 and `subscriptions/listen` "method not found", and no app can keep one of gunicorn's threads busy
+with an open stream. Request bodies may have 16 MB (413), and over 64 KB they are only passed on with a valid token
+(401 otherwise, so an app whose token ran out gets a new one).
 
 **Sign-in.** This API is the OAuth 2.1 authorization server (`app/oauth.py`): metadata at
 `/.well-known/oauth-authorization-server`, `/oauth/authorize` (sends the browser to the PWA's consent page at
-`/oauth/authorize`), `/oauth/token` (PKCE S256 only, rotating refresh tokens with a short retry grace window), `/oauth/register` (DCR) and
-`/oauth/revoke`. Client ID Metadata Documents are supported. Personal access tokens (`ntp_...`) are made in
-Settings and sent as `Authorization: Bearer`. MCP tokens only work on the MCP server, and app JWTs never do.
+`/oauth/authorize`), `/oauth/token` (PKCE S256 only, rotating refresh tokens with a short retry grace window),
+`/oauth/register` (DCR) and `/oauth/revoke`. Client ID Metadata Documents are supported: fetched through
+`app/safe_http.py` (public https addresses, no redirects, 64 KB, 5 seconds in all, two at a time per process), and an
+address that failed isn't asked again for a minute. Personal access tokens (`ntp_...`) are made in Settings and sent as
+`Authorization: Bearer`. MCP tokens only work on the MCP server, and app JWTs never do.
 
 **Scopes.** `notes:read` (always), `notes:write`, `notes:trash`, `notes:share`, plus `offline_access`. There
 is no tool for permanent deletion, emptying the trash, lock/unlock, account or admin actions. Publishing a
@@ -586,7 +674,9 @@ Admins install modules made outside the app from a zip (`app/modules/custom`): `
 `DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
 `hostApi`, entry, icon, permissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
 types, file count and unpacked size are checked, and nothing in it runs on the server. Files go to
-`MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept.
+`MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
+version's files are missing, it has no `base`, Admin lists it with `files_missing`, and installing the same zip again
+brings the files back with everything else as it was.
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
 version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
 the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new

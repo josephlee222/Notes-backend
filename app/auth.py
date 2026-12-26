@@ -1,11 +1,12 @@
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import create_access_token
 
-from . import modules
+from . import locked, modules
 from .extensions import db
-from .models import User
-from .utils import (APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files, login_required,
-                    record_attempt, validate_password, validate_username)
+from .models import User, check_missing_user
+from .push import drop_subscriptions
+from .utils import (KNOWN, NAME_MAX, APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files,
+                    login_required, record_attempt, record_sign_in, text_field, validate_password, validate_username)
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
@@ -29,38 +30,47 @@ def register():
     password = validate_password(data.get("password"))
     if User.query.filter(db.func.lower(User.username) == username.lower()).first():
         raise APIError("Username already taken", 409)
-    user = User(username=username, display_name=(data.get("display_name") or None),
+    user = User(username=username, display_name=text_field(data, "display_name", NAME_MAX) or None,
                 storage_quota=default_quota())
     user.set_password(password)
     db.session.add(user)
     db.session.commit()
     record_attempt("register", username)  # counts sign-ups per IP
+    record_sign_in(username)
     return _token_response(user, 201)
 
 
 @bp.post("/login")
 def login():
     data = request.get_json(silent=True) or {}
-    username = (data.get("username") or "").strip()
-    password = data.get("password") or ""
+    username = text_field(data, "username")
+    password = data.get("password")
+    if not isinstance(password, str):
+        password = ""
     check_rate_limit("login", username)
     user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
-    if not user or not user.check_password(password):
+    # A name nobody has takes as long to refuse as a wrong password, so the time doesn't tell which names exist.
+    if not (user.check_password(password) if user else check_missing_user(password)):
         record_attempt("login", username)
         raise APIError("Invalid username or password", 401)
     if not user.is_active:
         raise APIError("Account disabled", 403)
-    clear_attempts(username)
+    record_sign_in(username)
     return _token_response(user)
 
 
+def _check_current_password(user, password, message):
+    """The password asked again before something that can't be undone, with a limit on wrong tries."""
+    check_rate_limit("password", user.username)
+    if not user.check_password(str(password or "")):
+        record_attempt("password", user.username)
+        raise APIError(message, 403)
+    clear_attempts("password", user.username)
+
+
 def _me(user):
-    import json
     d = user.to_dict()
-    try:
-        d["lock"] = json.loads(user.lock_json) if user.lock_json else None
-    except ValueError:
-        d["lock"] = None
+    d["lock"], d["old_locks"] = locked.lock_of(user), locked.old_locks_of(user)
     d["modules"] = modules.as_list(user)
     return d
 
@@ -76,25 +86,18 @@ def me(user):
 def update_me(user):
     data = request.get_json(silent=True) or {}
     password_changed = False
+    if data.get("new_password"):  # before anything changes: a wrong try is saved at once
+        _check_current_password(user, data.get("current_password"), "Current password is incorrect")
     if "display_name" in data:
-        user.display_name = (data.get("display_name") or "").strip() or None
+        user.display_name = text_field(data, "display_name", NAME_MAX) or None
     if data.get("new_password"):
-        if not user.check_password(data.get("current_password") or ""):
-            raise APIError("Current password is incorrect", 403)
         user.set_password(validate_password(data["new_password"]))
         # Sign out every other device; this device gets a fresh token in the response.
         user.token_version = (user.token_version or 0) + 1
+        _drop_other_subscriptions(user, data)
         password_changed = True
     if "lock" in data:
-        import json
-        lock = data.get("lock")
-        if lock is None:
-            user.lock_json = None
-        else:
-            raw = json.dumps(lock)
-            if len(raw) > 4096:
-                raise APIError("lock is too large")
-            user.lock_json = raw
+        locked.set_lock(user, data)
     db.session.commit()
     out = _me(user)
     if password_changed:
@@ -102,14 +105,26 @@ def update_me(user):
     return jsonify(out)
 
 
+def _drop_other_subscriptions(user, data):
+    """The other devices are signed out, so they get no more reminders. push_endpoint: this device's own subscription
+    (null: it has none). An earlier version of the web app doesn't name one: then all of them stay."""
+    if "push_endpoint" in data:
+        drop_subscriptions(user.id, keep=data["push_endpoint"])
+
+
 @bp.post("/logout-all")
 @login_required
 def logout_all(user):
     """Sign out every device, including this one... unless keep_current is true (default)."""
     data = request.get_json(silent=True) or {}
+    keep = data.get("keep_current", True)
     user.token_version = (user.token_version or 0) + 1
+    if keep:
+        _drop_other_subscriptions(user, data)
+    else:
+        drop_subscriptions(user.id)
     db.session.commit()
-    if data.get("keep_current", True):
+    if keep:
         return jsonify({"ok": True, "token": new_token(user)})
     return jsonify({"ok": True})
 
@@ -118,13 +133,13 @@ def logout_all(user):
 @login_required
 def delete_me(user):
     data = request.get_json(silent=True) or {}
-    if not user.check_password(data.get("password") or ""):
-        raise APIError("Password is incorrect", 403)
+    _check_current_password(user, data.get("password"), "Password is incorrect")
     if user.is_admin and User.query.filter(
         User.is_admin.is_(True), User.is_active.is_(True), User.id != user.id
     ).count() == 0:
         raise APIError("Cannot delete the last active admin", 400)
     delete_user_files(user)
+    clear_attempts(KNOWN, user.username)
     db.session.delete(user)
     db.session.commit()
     return jsonify({"ok": True})

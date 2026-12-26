@@ -1,5 +1,12 @@
 #!/bin/sh
 set -e
+# Not with the public built-in SECRET_KEY.
+flask check-config
+# A backup prepared with `flask restore-backup` takes the place of the current data here, before anything opens it.
+# If it stops half-way, the next start finishes it (app/restore.py).
+if [ -f "${DATA_DIR:-/data}/restore/ready.json" ]; then
+  flask restore-swap
+fi
 mkdir -p "${DATA_DIR:-/data}/uploads"
 # "heads": the core branch and every module's branch (app/modules/<id>/migrations).
 flask db upgrade heads
@@ -48,6 +55,8 @@ case "$(echo "${LIVE_WS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
   *) supervise_live & ;;
 esac
 
+# Threads mostly wait (for a slow visitor, for the database), so there are many more of them than processor cores: once
+# they are all taken, nobody gets an answer.
 # Real visitor IP (Cloudflare) in access logs; health checks are not logged.
-exec gunicorn --bind "0.0.0.0:${PORT:-5000}" --workers "${WEB_WORKERS:-2}" --threads "${WEB_THREADS:-4}" \
+exec gunicorn --bind "0.0.0.0:${PORT:-5000}" --workers "${WEB_WORKERS:-2}" --threads "${WEB_THREADS:-16}" \
   --config gunicorn.conf.py wsgi:app

@@ -23,6 +23,7 @@ OFFLINE = "offline_access"
 DEFAULT_SCOPES = ["notes:read", "notes:write"]
 ACCESS_PREFIX, REFRESH_PREFIX, PAT_PREFIX = "nta_", "ntr_", "ntp_"
 PAT_DAYS = (30, 90, 365)
+UNUSED_CLIENT_DAYS = 7
 
 
 def hash_token(token):
@@ -143,8 +144,8 @@ def touch_grant(grant, ip, commit=True):
 
 
 def prune(now=None):
-    """Drop expired tokens and codes, revoke idle grants, trim the audit log. Run by the main worker."""
-    from .models import McpAudit, OAuthCode
+    """Drop expired tokens and codes, unused apps, revoke idle grants, trim the audit log. Run by the main worker."""
+    from .models import McpAudit, OAuthClient, OAuthCode
     now = now or utcnow()
     McpToken.query.filter(McpToken.expires_at.isnot(None), McpToken.expires_at < now).delete()
     McpToken.query.filter(McpToken.replaced_at.isnot(None),
@@ -156,4 +157,10 @@ def prune(now=None):
     for g in McpGrant.query.filter(McpGrant.revoked_at.is_(None)).all():
         if (g.last_used_at or g.created_at) < idle or (g.expires_at is not None and g.expires_at < now):
             revoke_grant(g, now)
+    # Anyone can register an app, so ones nobody connected within a week go. One that ever had a connection stays: it
+    # may come back with the same id.
+    OAuthClient.query.filter(
+        OAuthClient.created_at < now - timedelta(days=UNUSED_CLIENT_DAYS),
+        ~db.exists().where(McpGrant.client_id == OAuthClient.client_id),
+    ).delete(synchronize_session=False)
     db.session.commit()

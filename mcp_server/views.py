@@ -173,8 +173,9 @@ def plain_snippet(content):
         if FENCE.match(line):
             fence = not fence
             continue
-        if fence or re.match(r"^\s*\|?\s*:?-{3,}", line):
+        if fence or re.match(r"^\s*(?:\|?\s*:?-{3,}|\|\s*:?-+:?\s*\|)", line):
             continue
+        line = re.sub(r"<br\s*/?>", " ", line, flags=re.I)  # a table cell with several lines
         line = tasks_mod.DUE.sub("", _MARKER.sub("", _LINK.sub(r"\1", _IMAGE.sub("", line))))
         line = re.sub(r"[*_`~]+", "", line.replace("|", " ")).replace("[[", "").replace("]]", "")
         line = re.sub(r" (?=[,.;:!?])", "", re.sub(r"\s+", " ", line)).strip()  # ("rent 📅 2026-07-02, then")

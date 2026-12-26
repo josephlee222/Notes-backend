@@ -12,6 +12,8 @@ cors = CORS()
 from sqlalchemy import event  # noqa: E402
 from sqlalchemy.engine import Engine  # noqa: E402
 
+from . import write_queue  # noqa: E402,F401 (listens to every database connection)
+
 
 @event.listens_for(Engine, "connect")
 def _sqlite_pragmas(dbapi_conn, _record):
@@ -27,3 +29,16 @@ def _sqlite_pragmas(dbapi_conn, _record):
         cur.execute("PRAGMA mmap_size=134217728")  # read through a 128 MB memory map
         cur.execute("PRAGMA temp_store=MEMORY")
         cur.close()
+
+
+def write_lock(*rows):
+    """Take the database's write lock now, then read these rows again: what is read from here on can't be changed
+    by anyone else before this request commits. For every change worked out from what a note holds (merging a
+    text, moving labels): two saves in the same moment would otherwise both start from the same text and the
+    second would drop the first. Keep the time to the commit short, everybody's saves wait for it."""
+    db.session.flush()  # what this request changed already stays when the rows are read again
+    conn = db.session.connection()
+    if conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+    for row in rows:
+        db.session.refresh(row)

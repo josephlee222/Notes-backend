@@ -64,6 +64,11 @@ def package_dir(module_id, version):
     return os.path.join(current_app.config["MODULES_DIR"], module_id, version)
 
 
+def has_files(module_id, version):
+    """False when an installed version's files are gone, as after restoring a backup that didn't hold them."""
+    return os.path.isfile(os.path.join(package_dir(module_id, version), "module.json"))
+
+
 # ---- Checking ---------------------------------------------------------------------------------------------------------
 
 def _text(m, key, limit, required=True):
@@ -261,10 +266,12 @@ def read_package(data, builtin_ids):
 # ---- Installing -------------------------------------------------------------------------------------------------------
 
 def install(data, admin, builtin_ids):
-    """Install a package (a new module, or a new version of one). Returns the new ModulePackage."""
+    """Install a package: a new module, a new version of one, or an installed version whose files are missing (its
+    data, policy and people's choices are kept). Returns its ModulePackage."""
     manifest, files = read_package(data, builtin_ids)
     mid, version = manifest["id"], manifest["version"]
-    if db.session.get(ModulePackage, (mid, version)) is not None:
+    row = db.session.get(ModulePackage, (mid, version))
+    if row is not None and has_files(mid, version):
         raise PackageError(f"Version {version} of {manifest['name']} is already installed; raise \"version\" in "
                            "module.json to update it")
     final = package_dir(mid, version)
@@ -285,16 +292,23 @@ def install(data, admin, builtin_ids):
         shutil.rmtree(tmp, ignore_errors=True)
         raise
 
+    about = {"name": manifest["name"], "host_api": manifest["hostApi"], "manifest_json": json.dumps(manifest),
+             "size": sum(len(b) for b in files.values()), "files": len(files),
+             "sha256": hashlib.sha256(data).hexdigest()}
+    if row is not None:  # its files are back; everything else stays as it was
+        for key, value in about.items():
+            setattr(row, key, value)
+        if row.active:
+            webhooks.sync_hook(mid, manifest)
+        db.session.commit()
+        return row
     older = ModulePackage.query.filter_by(module_id=mid).order_by(ModulePackage.installed_at.desc()).all()
     for i, row in enumerate(older):
         row.active = False
         if i >= 1:  # keep the version that was running, so the update can be undone; drop the rest
             shutil.rmtree(package_dir(mid, row.version), ignore_errors=True)
             db.session.delete(row)
-    row = ModulePackage(module_id=mid, version=version, active=True, name=manifest["name"],
-                        host_api=manifest["hostApi"], manifest_json=json.dumps(manifest),
-                        size=sum(len(b) for b in files.values()), files=len(files),
-                        sha256=hashlib.sha256(data).hexdigest(), installed_by=admin.id)
+    row = ModulePackage(module_id=mid, version=version, active=True, installed_by=admin.id, **about)
     db.session.add(row)
     webhooks.sync_hook(mid, manifest)
     db.session.commit()
@@ -307,6 +321,8 @@ def use_previous(module_id):
     if len(rows) < 2:
         raise PackageError("There is no earlier version to go back to")
     newest, previous = rows[0], rows[1]
+    if not has_files(module_id, previous.version):
+        raise PackageError(f"The files of version {previous.version} are missing; install its zip file again")
     shutil.rmtree(package_dir(module_id, newest.version), ignore_errors=True)
     db.session.delete(newest)
     previous.active = True
@@ -341,8 +357,9 @@ def active_packages():
 
 
 def base_url(row):
+    """Where the apps load the module from, or None if it can't be opened now (they then say so)."""
     origin = current_app.config.get("MODULES_EXT_ORIGIN")
-    return f"{origin}/{row.module_id}/{row.version}/" if origin else None
+    return f"{origin}/{row.module_id}/{row.version}/" if origin and has_files(row.module_id, row.version) else None
 
 
 def app_info(row):

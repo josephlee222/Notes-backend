@@ -258,12 +258,13 @@ def set_policy(module_id, policy):
 
 def admin_summary():
     """Each module with its policy and how many active users have it on."""
-    from .custom import ModulePackage, active_packages, app_info, storage, webhooks
+    from .custom import ModulePackage, active_packages, app_info, has_files, storage, webhooks
 
     mods = switchable()
     pol = policies(mods)
     packages = active_packages()
-    kept = {mid for (mid,) in db.session.query(ModulePackage.module_id).filter(ModulePackage.active.is_(False))}
+    kept = {mid for mid, version in db.session.query(ModulePackage.module_id, ModulePackage.version)
+            .filter(ModulePackage.active.is_(False)) if has_files(mid, version)}
     names = dict(db.session.query(User.id, User.username).filter(
         User.id.in_([p.installed_by for p in packages.values() if p.installed_by])).all()) if packages else {}
     saved = storage.totals() if packages else {}
@@ -286,6 +287,7 @@ def admin_summary():
             entry["custom"] = {**app_info(row), "size": row.size, "files": row.files,
                                "installed_at": row.installed_at.isoformat() + "Z",
                                "installed_by": names.get(row.installed_by), "can_undo": mid in kept,
+                               "files_missing": not has_files(mid, row.version),
                                "saved": saved.get(mid, {"people": 0, "bytes": 0}),
                                "webhook": webhooks.summary(mid, row.manifest)}
         out.append(entry)

@@ -133,6 +133,8 @@ def test_ws_and_polling_editors_share_one_document(app, client, user_h, ws_app):
         assert p.text == "ws-abc-poll"
         # Each sees the other in the presence list.
         assert [x["client"] for x in p.poll()["peers"]] == [w.id]
+        if not w.peers:  # joined after the list was last looked at: it comes with the next look, within a second
+            w.wait(lambda m: w.peers, "peers")
         assert [x["client"] for x in w.peers] == [p.id]
         w.close()
         end = time.time() + 3  # the server drops a closed editor from the presence list right away

@@ -8,6 +8,7 @@ from . import mcp_views
 from .extensions import db
 from .mcp_auth import PAT_DAYS, SCOPES, create_pat, mcp_globally_enabled, revoke_grant, set_mcp_globally_enabled
 from .models import McpAudit, McpGrant, McpToken, User, utcnow
+from .notes import MAX_TAG
 from .utils import APIError, admin_required, login_required
 
 bp = Blueprint("mcp_api", __name__, url_prefix="/api")
@@ -74,7 +75,7 @@ def _clean_label_limit(value):
         raise APIError("label_limit must be a list of label names, or null for no limit")
     out = []
     for v in value:
-        v = v.strip()[:64]
+        v = v.strip()[:MAX_TAG]
         if v and v.lower() not in {o.lower() for o in out}:
             out.append(v)
     if len(out) > 20:

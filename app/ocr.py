@@ -12,9 +12,12 @@ MAX_OCR_CHARS = 20000
 
 def extract_text(path):
     import pytesseract
-    from PIL import Image as PILImage, ImageOps
+    from PIL import ImageOps
 
-    with PILImage.open(path) as im:
+    from .thumbs import open_picture, shrink_or_refuse
+
+    with open_picture(path) as im:
+        shrink_or_refuse(im, "L", (2500, 2500))
         im = ImageOps.exif_transpose(im)
         im.thumbnail((2500, 2500))
         im = im.convert("L")

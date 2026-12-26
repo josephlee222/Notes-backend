@@ -10,6 +10,7 @@ import yaml
 from flask import Blueprint, current_app, jsonify, request, send_file
 
 from .extensions import db
+from .live import MAX_CONTENT
 from .models import Image, Note, iso, utcnow
 from .notes import clean_tags, fold_folder
 from .utils import APIError, login_required, parse_dt
@@ -17,7 +18,13 @@ from .utils import APIError, login_required, parse_dt
 bp = Blueprint("transfer", __name__, url_prefix="/api")
 
 FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.S)
+UPLOAD_LINK = re.compile(r"/uploads/((?:[\w-]+\.)+\w+)")
 MAX_IMPORT_NOTES = 5000
+# What a zip may hold, so a small file can't unpack into more than the server can take.
+MAX_ENTRIES = 20_000
+MAX_UNPACKED = 300 * 1024 * 1024
+MAX_RATIO = 200  # unpacked size against the zip's own; text packs to about a fifth, pictures hardly at all
+IMPORT_BATCH = 50  # notes saved at a time; other people's saves go in between
 
 
 def _slug(text):
@@ -62,38 +69,52 @@ def export_notes(user):
     return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=f"notes-export-{stamp}.zip")
 
 
+class _FrontMatter(yaml.SafeLoader):
+    """YAML where a date that doesn't exist (2020-13-45) stays the text it is, instead of failing the import."""
+
+
+def _date(loader, node):
+    try:
+        return loader.construct_yaml_timestamp(node)
+    except (ValueError, AttributeError):  # the second one for text marked as a date (!!timestamp soon)
+        return loader.construct_scalar(node)
+
+
+_FrontMatter.add_constructor("tag:yaml.org,2002:timestamp", _date)
+
+
 def _parse_md(text, filename):
     meta = {}
     m = FRONT_MATTER.match(text)
     if m:
         try:
-            meta = yaml.safe_load(m.group(1)) or {}
+            meta = yaml.load(m.group(1), Loader=_FrontMatter) or {}
             if not isinstance(meta, dict):
                 meta = {}
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError, RecursionError):  # ValueError: a date like 2024-02-31
             meta = {}
         text = text[m.end():].lstrip("\n")
     title = meta.get("title")
-    if not title:
+    if not title or isinstance(title, (list, dict)):
         h = re.match(r"\s*#\s+(.+)", text)
         title = h.group(1).strip() if h else os.path.splitext(os.path.basename(filename))[0]
     return meta, str(title)[:255], text
 
 
 def _import_one(user, meta, title, content, now):
-    note_id = None
+    note_id = meta.get("id")
     try:
-        if meta.get("id"):
-            note_id = str(uuid.UUID(str(meta["id"])))
+        # Only text: a few lines of YAML can describe a list that str() would write out as gigabytes.
+        note_id = str(uuid.UUID(note_id)) if isinstance(note_id, str) else None
     except ValueError:
         note_id = None
-    if note_id and db.session.get(Note, note_id) is not None:
+    if note_id and (db.session.get(Note, note_id) is not None or any(n.id == note_id for n in db.session.new)):
         note_id = None  # never overwrite: import as a new note
     def _dt(key):
         v = meta.get(key)
         try:
             return parse_dt(v if isinstance(v, str) else (v.isoformat() if v else None), key)
-        except (APIError, AttributeError):
+        except (APIError, AttributeError, OverflowError):
             return None
     note = Note(
         id=note_id or str(uuid.uuid4()), user_id=user.id, title=title, content=content,
@@ -113,65 +134,94 @@ def _import_one(user, meta, title, content, now):
     db.session.add(note)
 
 
+def _open_zip(data):
+    """(zip, its files), or APIError when it holds more than a server should unpack. Read entries with _entry()."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+    except (zipfile.BadZipFile, ValueError, NotImplementedError):
+        raise APIError("Invalid zip file")
+    total = sum(i.file_size for i in infos)
+    if len(infos) > MAX_ENTRIES or total > MAX_UNPACKED or total > MAX_RATIO * len(data) + 1024 * 1024:
+        raise APIError("The zip file unpacks to more than the server can take", 413)
+    if any(i.filename.startswith("/") or ".." in i.filename.split("/") for i in infos):
+        raise APIError("Invalid zip file")
+    return zf, infos
+
+
+def _entry(zf, info, limit):
+    """A file's bytes, or None when it is larger than limit or can't be read. Asks for at most limit + 1 bytes, so an
+    entry that is larger than it says stops early too."""
+    try:
+        with zf.open(info) as f:
+            body = f.read(limit + 1)
+    except Exception:  # noqa: BLE001  damaged or with a password; each way of packing raises errors of its own
+        return None
+    return body if len(body) <= limit else None
+
+
+def _import_images(user, zf, infos, skipped):
+    """Store an export's images again, by the same rules as an upload. Returns {old file name: new one}."""
+    from .services.notes import save_upload
+
+    renames = {}
+    for info in infos:
+        if not info.filename.startswith("images/"):
+            continue
+        base = os.path.basename(info.filename)
+        if db.session.query(Image.id).filter_by(filename=base).first():
+            continue  # already on this server, links still valid
+        body = _entry(zf, info, current_app.config["MAX_CONTENT_LENGTH"])
+        try:
+            if body is None:
+                raise APIError("File is too large", 413)
+            renames[base] = save_upload(user, io.BytesIO(body), base, allow_files=True).filename
+        except APIError:  # also when the person's storage is full
+            skipped.append(info.filename)
+    return renames
+
+
+def _import_batch(user, parsed):
+    """Save up to IMPORT_BATCH parsed notes in one short transaction, with the time of this batch: a device that syncs
+    during a long import finds them the next time it asks for what is new."""
+    now = utcnow()
+    with db.session.no_autoflush:  # so nothing is written, and nobody has to wait, before the commit
+        for meta, title, content in parsed:
+            _import_one(user, meta, title, content, now)
+    db.session.commit()
+    return len(parsed)
+
+
 @bp.post("/import")
 @login_required
 def import_notes(user):
     file = request.files.get("file")
     if file is None or not file.filename:
         raise APIError("No file provided (use multipart field 'file')")
-    now = utcnow()
-    count = 0
     name = file.filename.lower()
     data = file.read()
+    count, skipped = 0, []
     if name.endswith(".zip"):
-        try:
-            zf = zipfile.ZipFile(io.BytesIO(data))
-        except zipfile.BadZipFile:
-            raise APIError("Invalid zip file")
-        # Re-host images from an export so links keep working
-        upload_dir = current_app.config["UPLOAD_FOLDER"]
-        renames = {}
-        for info in zf.infolist():
-            if info.filename.startswith("images/") and not info.is_dir():
-                base = os.path.basename(info.filename)
-                ext = os.path.splitext(base)[1].lower()
-                mimes = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-                         ".webp": "image/webp", ".webm": "audio/webm", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
-                         ".mp3": "audio/mpeg", ".wav": "audio/wav"}
-                if ext not in mimes:
-                    import mimetypes
-                    if not re.match(r"^\.[a-z0-9]{2,5}$", ext):
-                        continue
-                    mimes[ext] = mimetypes.guess_type(f"x{ext}")[0] or "application/octet-stream"
-                if db.session.query(Image.id).filter_by(filename=base).first():
-                    continue  # already on this server, links still valid
-                if user.storage_quota is not None and user.storage_used + info.file_size > user.storage_quota:
+        zf, infos = _open_zip(data)
+        renames = _import_images(user, zf, infos, skipped)
+        texts = [i for i in infos if i.filename.lower().endswith((".md", ".markdown", ".txt"))
+                 and not i.filename.startswith("images/")]
+        for start in range(0, min(len(texts), MAX_IMPORT_NOTES), IMPORT_BATCH):
+            parsed = []
+            for info in texts[start:min(start + IMPORT_BATCH, MAX_IMPORT_NOTES)]:
+                body = _entry(zf, info, MAX_CONTENT * 4)
+                text = body.decode("utf-8", errors="replace") if body is not None else None
+                if text is None or len(text) > MAX_CONTENT:
+                    skipped.append(info.filename)
                     continue
-                new_id = str(uuid.uuid4())
-                new_name = f"{new_id}{'.jpg' if ext == '.jpeg' else ext}"
-                with zf.open(info) as src, open(os.path.join(upload_dir, new_name), "wb") as dst:
-                    dst.write(src.read())
-                db.session.add(Image(id=new_id, user_id=user.id, filename=new_name, original_name=base,
-                                     mime_type=mimes[ext],
-                                     size=info.file_size))
-                db.session.flush()
-                renames[base] = new_name
-        for info in zf.infolist():
-            if info.is_dir() or not info.filename.lower().endswith((".md", ".markdown", ".txt")):
-                continue
-            if count >= MAX_IMPORT_NOTES:
-                break
-            text = zf.read(info).decode("utf-8", errors="replace")
-            for old, new in renames.items():
-                text = text.replace(f"/uploads/{old}", f"/uploads/{new}")
-            meta, title, content = _parse_md(text, info.filename)
-            _import_one(user, meta, title, content, now)
-            count += 1
+                text = UPLOAD_LINK.sub(lambda m: "/uploads/" + renames.get(m[1], m[1]), text)
+                parsed.append(_parse_md(text, info.filename))
+            count += _import_batch(user, parsed)
     elif name.endswith((".md", ".markdown", ".txt")):
-        meta, title, content = _parse_md(data.decode("utf-8", errors="replace"), file.filename)
-        _import_one(user, meta, title, content, now)
-        count = 1
+        text = data.decode("utf-8", errors="replace")
+        if len(text) > MAX_CONTENT:
+            raise APIError("Note is too long", 413)
+        count = _import_batch(user, [_parse_md(text, file.filename)])
     else:
         raise APIError("Upload a .zip export or a .md file", 415)
-    db.session.commit()
-    return jsonify({"imported": count})
+    return jsonify({"imported": count, **({"skipped": skipped[:100]} if skipped else {})})

@@ -1,31 +1,26 @@
-"""Flask JSON through orjson: several times faster than the json module on large lists (full sync, search).
+"""Flask JSON through pydantic_core: several times faster than the json module on large lists (full sync, search).
 
-Output matches Flask's default provider for every type the app returns: datetimes, dates, UUIDs, dataclasses
-and other unusual values are handed back to DefaultJSONProvider.default, so they serialise exactly as before.
-Only key order differs (orjson keeps insertion order instead of sorting). Request bodies are small, so
-parsing stays on the stdlib (orjson would turn integers past 64 bits into floats).
+Output matches Flask's default provider for everything the app returns, except that keys keep their order instead of
+being sorted; unusual types (dataclasses, objects with __html__) are handed back to DefaultJSONProvider.default. Dates
+must already be text, made by models.iso(). Request bodies are small, so parsing stays on the stdlib.
 """
-import orjson
 from flask.json.provider import DefaultJSONProvider
-
-_OPTS = (orjson.OPT_NON_STR_KEYS | orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_PASSTHROUGH_DATACLASS
-         | orjson.OPT_PASSTHROUGH_SUBCLASS)
+from pydantic_core import PydanticSerializationError, to_json
 
 
-class OrjsonProvider(DefaultJSONProvider):
+class FastJSONProvider(DefaultJSONProvider):
+    def _bytes(self, obj):
+        try:
+            return to_json(obj, fallback=self.default, inf_nan_mode="null")
+        except (PydanticSerializationError, ValueError, TypeError, RecursionError):
+            # Half an emoji (a lone surrogate) can't be written as UTF-8; the stdlib escapes it (\ud83d).
+            return super().dumps(obj).encode()
+
     def dumps(self, obj, **kwargs):
         if kwargs:  # callers asking for json.dumps options (indent, separators...) get the stdlib behaviour
             return super().dumps(obj, **kwargs)
-        try:
-            return orjson.dumps(obj, default=self.default, option=_OPTS).decode()
-        except (TypeError, orjson.JSONEncodeError):
-            # Integers past 64 bits and other values orjson refuses: the stdlib handles them.
-            return super().dumps(obj)
+        return self._bytes(obj).decode()
 
     def response(self, *args, **kwargs):
-        obj = self._prepare_response_obj(args, kwargs)
-        try:
-            body = orjson.dumps(obj, default=self.default, option=_OPTS)
-        except (TypeError, orjson.JSONEncodeError):
-            body = super().dumps(obj).encode()
+        body = self._bytes(self._prepare_response_obj(args, kwargs))
         return self._app.response_class(body, mimetype=self.mimetype)

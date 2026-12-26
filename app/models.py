@@ -1,5 +1,7 @@
+import functools
 import json
 import secrets
+import threading
 import uuid
 from datetime import datetime, timezone
 
@@ -21,6 +23,25 @@ def new_id():
     return str(uuid.uuid4())
 
 
+# Checking a password takes 32 MB of memory for a moment (scrypt), so a burst of sign-ins is worked off a few at a time.
+_hashing = threading.BoundedSemaphore(4)
+
+
+def _password_matches(password_hash, password):
+    with _hashing:
+        return check_password_hash(password_hash, password)
+
+
+@functools.cache
+def _nobodys_hash():
+    return generate_password_hash(secrets.token_urlsafe())
+
+
+def check_missing_user(password):
+    """Always False, after as much work as User.check_password."""
+    return _password_matches(_nobodys_hash(), password) and False
+
+
 class User(db.Model):
     __tablename__ = "users"
 
@@ -34,6 +55,8 @@ class User(db.Model):
     storage_quota = db.Column(db.BigInteger, nullable=True)
     # Opaque client-side lock config (e.g. PBKDF2 PIN hash), stored as JSON text.
     lock_json = db.Column("lock", db.Text, nullable=True)
+    # JSON list of locks that were removed, newest first (app/locked.py).
+    old_locks_json = db.Column("old_locks", db.Text, nullable=True)
     last_seen_at = db.Column(db.DateTime, nullable=True)
     # Bumped on password change / "sign out everywhere"; tokens carry it and older ones are rejected.
     token_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
@@ -70,7 +93,7 @@ class User(db.Model):
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
-        return check_password_hash(self.password_hash, password)
+        return _password_matches(self.password_hash, password)
 
     @property
     def storage_used(self):
@@ -138,6 +161,8 @@ class Note(db.Model):
     image_sizes_json = db.Column("image_sizes", db.Text, nullable=True)
     # Name of the AI app (MCP grant / access token) that created the note; set once, never changed.
     created_by_app = db.Column(db.String(255), nullable=True)
+    # The last saves that named their base (JSON list of short hashes, see notes._merge_base).
+    saves_json = db.Column("saves", db.Text, nullable=True)
 
     collaborators = db.relationship(
         "NoteCollaborator", backref="note", cascade="all, delete-orphan", lazy="dynamic"
@@ -263,14 +288,17 @@ class NoteVersion(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     # Set when the version was saved just before an AI app (MCP) edited the note: the app's name.
     source = db.Column(db.String(120), nullable=True)
+    # A version of a locked note: its ciphertext, with no title and content.
+    encrypted = db.Column(db.Text, nullable=True)
 
     def to_dict(self):
         return {
             "id": self.id,
             "title": self.title,
             "content": self.content,
+            "encrypted": self.encrypted,
             "created_at": iso(self.created_at),
-            "size": len(self.content or ""),
+            "size": len(self.encrypted or self.content or ""),
             "source": self.source,
         }
 
@@ -488,11 +516,12 @@ class BackupRun(db.Model):
 
 
 class AuthAttempt(db.Model):
-    """Failed logins and sign-ups, used for rate limiting across all workers."""
+    """Failed logins, sign-ups and other counted calls, used for rate limiting across all workers; and the addresses
+    each account has signed in from (kind "known", app/utils.py)."""
     __tablename__ = "auth_attempts"
 
     id = db.Column(db.Integer, primary_key=True)
-    kind = db.Column(db.String(16), nullable=False)  # login | register
+    kind = db.Column(db.String(16), nullable=False)  # login | register | password | known | ...
     ip = db.Column(db.String(64), nullable=False, index=True)
     username = db.Column(db.String(64), nullable=True, index=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)

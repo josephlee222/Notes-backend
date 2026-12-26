@@ -15,7 +15,8 @@ const WIKI = /\[\[([^\]\n]{1,200})\]\]/g;
 const escape = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const md = new Marked({ gfm: true, breaks: true });
-md.use({ renderer: { html: ({ text }) => escape(text) } });
+// A <br> is how a table cell holds several lines (as the web app writes them); any other tag shows as typed.
+md.use({ renderer: { html: ({ text }) => (/^<br\s*\/?>$/i.test(text.trim()) ? '<br>' : escape(text)) } });
 
 /** Line numbers (from 0) of checklist items outside code blocks, in reading order. */
 export function taskLines(content) {

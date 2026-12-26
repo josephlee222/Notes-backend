@@ -9,16 +9,25 @@ def _bool(name, default=False):
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
+# Only for development: anyone can read it here, and with it sign in as anyone. `flask check-config` stops a server that
+# would start with it.
+DEV_SECRET = "dev-secret-change-me-please-0123456789"
+
+
 class Config:
     DATA_DIR = os.environ.get("DATA_DIR", os.path.abspath("data"))
     SQLALCHEMY_DATABASE_URI = os.environ.get(
         "DATABASE_URL", "sqlite:///" + os.path.join(DATA_DIR, "notes.db")
     )
+    # As many connections as there are threads asking at once (5 are kept open). The default stops at 15, and the 16th
+    # thread would wait up to 30 seconds for one.
+    SQLALCHEMY_ENGINE_OPTIONS = {"max_overflow": -1}
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", os.path.join(DATA_DIR, "uploads"))
     MAX_CONTENT_LENGTH = int(os.environ.get("MAX_UPLOAD_MB", "25")) * 1024 * 1024
 
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-change-me-please-0123456789")
-    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", SECRET_KEY)
+    # Each one stands in for the other when only one is set.
+    SECRET_KEY = os.environ.get("SECRET_KEY") or os.environ.get("JWT_SECRET_KEY") or DEV_SECRET
+    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or SECRET_KEY
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(days=int(os.environ.get("JWT_EXPIRES_DAYS", "30")))
 
     CORS_ORIGINS = [
@@ -44,6 +53,8 @@ class Config:
     VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "")
     VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "")
     VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "https://notes.cat2.link")
+    # Tests set this to register push services on this machine; never in production.
+    PUSH_ALLOW_PRIVATE = _bool("PUSH_ALLOW_PRIVATE", False)
     REMINDER_POLL_SECONDS = int(os.environ.get("REMINDER_POLL_SECONDS", "30"))
 
     # Make image thumbnails after the upload request has answered (off in tests: made in the request).
@@ -82,7 +93,10 @@ class Config:
     # Across all addresses; only addresses that also failed for that username are then blocked.
     LOGIN_MAX_PER_USERNAME_ALL = int(os.environ.get("LOGIN_MAX_PER_USERNAME_ALL", "40"))
     LOGIN_MAX_PER_IP = int(os.environ.get("LOGIN_MAX_PER_IP", "30"))
+    # While that goes on, addresses that never signed in to the account share one try per this many seconds.
+    LOGIN_TURN_SECONDS = float(os.environ.get("LOGIN_TURN_SECONDS", "10"))
     REGISTER_MAX_PER_IP = int(os.environ.get("REGISTER_MAX_PER_IP", "10"))
+    PASSWORD_MIN_LENGTH = int(os.environ.get("PASSWORD_MIN_LENGTH", "8"))  # new passwords; older ones keep working
     WORKER_HEARTBEAT_DIR = os.environ.get("WORKER_HEARTBEAT_DIR", "/tmp")
     WORKER_STALE_SECONDS = int(os.environ.get("WORKER_STALE_SECONDS", "300"))
     WORKER_CHECK_ENABLED = _bool("WORKER_CHECK_ENABLED", False)
@@ -119,6 +133,8 @@ class Config:
     # The one origin cards may load images from (default: PUBLIC_URL, else OAUTH_ISSUER).
     MCP_UI_IMAGE_ORIGIN = os.environ.get("MCP_UI_IMAGE_ORIGIN", "").rstrip("/") or None
     OAUTH_MAX_PER_MINUTE = int(os.environ.get("OAUTH_MAX_PER_MINUTE", "20"))
+    # Apps one address may register in a day (POST /oauth/register needs no account).
+    OAUTH_REGISTER_MAX_PER_DAY = int(os.environ.get("OAUTH_REGISTER_MAX_PER_DAY", "50"))
     # Tests set this to allow http:// CIMD URLs on localhost; never in production.
     OAUTH_CIMD_ALLOW_PRIVATE = _bool("OAUTH_CIMD_ALLOW_PRIVATE", False)
 

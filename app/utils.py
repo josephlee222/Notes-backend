@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from functools import wraps
 
+import ipaddress
 import os
+import shutil
 
 from datetime import timedelta
 
@@ -31,11 +33,30 @@ def parse_dt(value, field="timestamp"):
         raise APIError(f"Invalid {field}")
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError):
         raise APIError(f"Invalid {field}")
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    # Far enough from the ends of the calendar that adding or taking off a few months can't fail.
+    if not 1900 <= dt.year <= 9000:
+        raise APIError(f"Invalid {field}")
     return dt
+
+
+def text_field(data, key, limit=None):
+    """A text from a request's body, trimmed ("" when it isn't there)."""
+    value = data.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise APIError(f"{key} must be text")
+    value = value.strip()
+    if limit and len(value) > limit:
+        raise APIError(f"{key.replace('_', ' ').capitalize()} can be at most {limit} characters")
+    return value
+
+
+NAME_MAX = 60  # a display name: it is sent along with every shared note
 
 
 def current_user():
@@ -104,8 +125,10 @@ def validate_username(username):
 
 
 def validate_password(password):
-    if not isinstance(password, str) or len(password) < 6:
-        raise APIError("Password must be at least 6 characters")
+    """For new passwords only: shorter ones from before keep working."""
+    least = current_app.config["PASSWORD_MIN_LENGTH"]
+    if not isinstance(password, str) or len(password) < least:
+        raise APIError(f"Password must be at least {least} characters")
     if len(password) > 256:
         raise APIError("Password is too long")
     return password
@@ -135,6 +158,19 @@ def parse_quota(data):
     return False, None
 
 
+def write_upload(stream, path):
+    """Write an uploaded file: under a temporary name first, so nothing (a backup, say) ever finds half of it."""
+    part = path + ".part"
+    try:
+        with open(part, "wb") as f:
+            shutil.copyfileobj(stream, f, 1024 * 1024)
+        os.replace(part, path)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
+
+
 def delete_user_files(user):
     """Remove a user's uploaded files and their resized copies from disk (the rows go with the user)."""
     from .thumbs import remove_all
@@ -147,60 +183,123 @@ def delete_user_files(user):
 
 
 def client_ip():
-    """Real visitor IP. Behind Cloudflare the TCP peer is a Cloudflare edge, so prefer CF-Connecting-IP."""
+    """Real visitor IP, for counting. Behind Cloudflare the TCP peer is a Cloudflare edge, so prefer CF-Connecting-IP.
+    One IPv6 line has billions of addresses, so those count by their /64."""
+    ip = request.remote_addr or "unknown"
     if current_app.config.get("TRUST_CF_CONNECTING_IP", True):
-        cf = request.headers.get("CF-Connecting-IP", "").strip()
-        if cf:
-            return cf[:64]
-    return (request.remote_addr or "unknown")[:64]
+        ip = request.headers.get("CF-Connecting-IP", "").strip() or ip
+    try:
+        parsed = ipaddress.ip_address(ip.split("%", 1)[0])
+    except ValueError:
+        return ip[:64]
+    if parsed.version == 4:
+        return str(parsed)
+    return str(parsed.ipv4_mapped or ipaddress.ip_network((parsed, 64), strict=False))
+
+
+# Rows of auth_attempts that aren't failures: an address that has signed in to an account ("known", kept much longer),
+# and a turn taken by an address that hasn't while the account is being guessed at.
+KNOWN, TURN = "known", "login_turn"
+KNOWN_DAYS = 90
+
+
+def _name(username):
+    return (username or "").lower()[:64] or None
 
 
 def check_rate_limit(kind, username=None):
-    """Raise 429 if this IP (or IP+username) has too many recent failures of this kind."""
+    """Raise 429 after too many recent failures of this kind: from this address, or for this account."""
     from .models import AuthAttempt, utcnow
 
     cfg = current_app.config
     window = timedelta(minutes=cfg["RATE_LIMIT_WINDOW_MINUTES"])
-    since = utcnow() - window
+    recent = AuthAttempt.query.filter(AuthAttempt.kind == kind, AuthAttempt.created_at > utcnow() - window)
+    by_user = recent.filter(AuthAttempt.username == _name(username))
+    if kind == "password":
+        # The current password, asked again in Settings: whoever tries is signed in already, so it counts per account.
+        if by_user.count() >= cfg["LOGIN_MAX_PER_USERNAME"]:
+            raise _too_many(by_user, window)
+        return
     ip = client_ip()
-    q = AuthAttempt.query.filter(AuthAttempt.kind == kind, AuthAttempt.created_at > since)
-    per_ip = q.filter(AuthAttempt.ip == ip).count()
-    limit_ip = cfg["LOGIN_MAX_PER_IP"] if kind == "login" else cfg["REGISTER_MAX_PER_IP"]
-    too_many = per_ip >= limit_ip
-    if not too_many and username and kind == "login":
-        # Failures for a username are counted per address, so guesses from elsewhere can't lock the real
-        # owner out. Many failures across all addresses (a spread-out guessing attack) block only the
-        # addresses that have themselves failed for this username; one with a clean record still signs in.
-        by_user = q.filter(AuthAttempt.username == username.lower()[:64])
-        here = by_user.filter(AuthAttempt.ip == ip).count()
-        too_many = here >= cfg["LOGIN_MAX_PER_USERNAME"] or (
-            here > 0 and by_user.count() >= cfg["LOGIN_MAX_PER_USERNAME_ALL"])
-    if too_many:
-        oldest = q.filter(AuthAttempt.ip == ip).order_by(AuthAttempt.created_at).first()
-        retry = int(((oldest.created_at + window) - utcnow()).total_seconds()) if oldest else int(window.total_seconds())
-        err = APIError("Too many attempts. Please wait a few minutes and try again.", 429)
-        err.retry_after = max(1, retry)
-        raise err
+    here = recent.filter(AuthAttempt.ip == ip)
+    if here.count() >= (cfg["LOGIN_MAX_PER_IP"] if kind == "login" else cfg["REGISTER_MAX_PER_IP"]):
+        raise _too_many(here, window)
+    if kind != "login" or not username:
+        return
+    # Failures for a username are counted per address, so guesses from elsewhere can't lock the real owner out.
+    failed_here = by_user.filter(AuthAttempt.ip == ip).count()
+    if failed_here >= cfg["LOGIN_MAX_PER_USERNAME"]:
+        raise _too_many(here, window)
+    # Many failures across all addresses are a spread-out guessing attack. An address that has signed in to the
+    # account before isn't part of it. The others get one try each, and one every few seconds between them.
+    if by_user.count() >= cfg["LOGIN_MAX_PER_USERNAME_ALL"] and not _known_address(username, ip):
+        if failed_here:
+            raise _too_many(here, window)
+        _take_turn(username, ip, timedelta(seconds=cfg["LOGIN_TURN_SECONDS"]))
+
+
+def _too_many(attempts, window):
+    """The 429 to raise; the way is free again when the oldest of these attempts is out of the window."""
+    from .models import AuthAttempt, utcnow
+
+    oldest = attempts.order_by(AuthAttempt.created_at).first()
+    left = (oldest.created_at + window - utcnow()) if oldest else window
+    err = APIError("Too many attempts. Please wait a few minutes and try again.", 429)
+    err.retry_after = max(1, int(left.total_seconds()))
+    return err
+
+
+def _known_address(username, ip):
+    from .models import AuthAttempt
+
+    return db.session.query(AuthAttempt.query.filter_by(kind=KNOWN, username=_name(username), ip=ip).exists()).scalar()
+
+
+def _take_turn(username, ip, every):
+    """Take the one try per `every` that unknown addresses share for this username, or raise 429. One statement checks
+    and takes it, so requests at the same moment can't share a turn."""
+    from .models import AuthAttempt, utcnow
+
+    now = utcnow()
+    turns = AuthAttempt.query.filter(AuthAttempt.kind == TURN, AuthAttempt.username == _name(username),
+                                     AuthAttempt.created_at > now - every)
+    row = {"kind": TURN, "ip": ip, "username": _name(username), "created_at": now}
+    values = [db.literal(v, AuthAttempt.__table__.c[k].type) for k, v in row.items()]
+    taken = db.session.execute(db.insert(AuthAttempt).from_select(
+        list(row), db.select(*values).where(~turns.exists()))).rowcount
+    db.session.commit()
+    if not taken:
+        raise _too_many(turns, every)
 
 
 def record_attempt(kind, username=None):
     from .models import AuthAttempt, utcnow
 
-    db.session.add(AuthAttempt(kind=kind, ip=client_ip(), username=(username or "").lower()[:64] or None,
-                               created_at=utcnow()))
+    db.session.add(AuthAttempt(kind=kind, ip=client_ip(), username=_name(username), created_at=utcnow()))
     db.session.commit()
 
 
-def clear_attempts(username):
+def record_sign_in(username):
+    """A right password: forget this address's failures for the account, and remember the address as one of its own."""
     from .models import AuthAttempt
 
-    AuthAttempt.query.filter(AuthAttempt.kind == "login", AuthAttempt.username == username.lower()[:64],
-                             AuthAttempt.ip == client_ip()).delete()
+    ip = client_ip()
+    AuthAttempt.query.filter(AuthAttempt.kind.in_(["login", KNOWN]), AuthAttempt.username == _name(username),
+                             AuthAttempt.ip == ip).delete()
+    record_attempt(KNOWN, username)
+
+
+def clear_attempts(kind, username):
+    from .models import AuthAttempt
+
+    AuthAttempt.query.filter_by(kind=kind, username=_name(username)).delete()
     db.session.commit()
 
 
 def prune_attempts(now):
     from .models import AuthAttempt
 
-    AuthAttempt.query.filter(AuthAttempt.created_at < now - timedelta(days=1)).delete()
+    known = AuthAttempt.kind == KNOWN
+    AuthAttempt.query.filter(~known, AuthAttempt.created_at < now - timedelta(days=1)).delete()
+    AuthAttempt.query.filter(known, AuthAttempt.created_at < now - timedelta(days=KNOWN_DAYS)).delete()
     db.session.commit()
