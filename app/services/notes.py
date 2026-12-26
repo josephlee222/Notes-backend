@@ -23,10 +23,18 @@ def _like(term):
     return "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
 
 
-def filter_notes(q, label=None, folder=None, text=None, archived=None, is_template=None, viewer=None):
+def _under(col, label):
+    """The label itself or one nested under it ("Board" and "Board/Done") in a column of labels, whatever the case."""
+    exact = json.dumps(label).lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    tags = db.func.lower(col)
+    return db.or_(tags.like(f"%{exact}%", escape="\\"), tags.like(f"%{exact[:-1]}/%", escape="\\"))
+
+
+def filter_notes(q, label=None, folder=None, text=None, archived=None, is_template=None, viewer=None, nested=False):
     """Apply the list/search filters used by GET /api/notes and the MCP search tool.
 
     viewer: whose labels and archive state count (a collaborator has their own); default the note's owner's.
+    nested: label also finds notes with a label under it.
     """
     tags_col, archived_col = Note.tags_json, Note.archived
     if viewer is not None and (label or folder or archived is not None):
@@ -34,7 +42,7 @@ def filter_notes(q, label=None, folder=None, text=None, archived=None, is_templa
         q = with_personal(q, viewer)
         tags_col, archived_col = mine_col(viewer, "tags_json"), mine_col(viewer, "archived")
     if label:
-        q = q.filter(tags_col.like(f"%{_json_like(label)}%"))
+        q = q.filter(_under(tags_col, label) if nested else tags_col.like(f"%{_json_like(label)}%"))
     if folder:
         q = q.filter(tags_col.like(f"%{_json_like(folder)}%"))
     if archived is not None:
@@ -101,7 +109,7 @@ def get_note(user, note_id, need="view"):
 
 
 def search(user, text=None, label=None, archived=None, is_template=None, shared_with_me=None, updated_after=None,
-           limit=20, offset=0, within_labels=None, title=None):
+           limit=20, offset=0, within_labels=None, title=None, nested=False):
     q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.purged.is_(False))
     q = filter_labels_any(q, within_labels)
     if title:
@@ -109,7 +117,8 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
     if text:
         # Locked notes never match text search; they only show up in plain listings.
         q = q.filter(Note.locked.is_(False))
-    q = filter_notes(q, label=label, text=text, archived=archived, is_template=is_template, viewer=user)
+    q = filter_notes(q, label=label, text=text, archived=archived, is_template=is_template, viewer=user,
+                     nested=nested)
     if shared_with_me is True:
         q = q.filter(Note.user_id != user.id)
     elif shared_with_me is False:
@@ -170,6 +179,25 @@ def edit(user, note, data, source=None):
     _apply(note, data, now, owner=owner, mine=None if owner else note.settings_for(user))
     db.session.commit()
     return note
+
+
+def organise(user, notes, data, add=(), remove=()):
+    """Change how several notes are organised for this person (PERSONAL_FIELDS; labels as ones to add and ones to
+    remove, whatever their case), in one save. Leaves shared notes as they are for everyone else."""
+    from ..notes import _touch, apply_personal
+    now = utcnow()
+    gone = {t.strip().lower() for t in remove}
+    for note in notes:
+        target = note.settings_for(user)
+        if target is None:
+            continue
+        fields = dict(data)
+        if add or gone:
+            fields["tags"] = [t for t in target.tags if t.lower() not in gone] + list(add)
+        if apply_personal(target, fields, now) and target is note:
+            note.updated_at = now
+            _touch(note, now)
+    db.session.commit()
 
 
 def trash(user, note):

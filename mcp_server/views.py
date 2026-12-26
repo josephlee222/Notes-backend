@@ -177,7 +177,7 @@ def plain_snippet(content):
             continue
         line = tasks_mod.DUE.sub("", _MARKER.sub("", _LINK.sub(r"\1", _IMAGE.sub("", line))))
         line = re.sub(r"[*_`~]+", "", line.replace("|", " ")).replace("[[", "").replace("]]", "")
-        line = re.sub(r"\s+", " ", line).strip()
+        line = re.sub(r" (?=[,.;:!?])", "", re.sub(r"\s+", " ", line)).strip()  # ("rent 📅 2026-07-02, then")
         if line:
             out.append(line)
             size += len(line)

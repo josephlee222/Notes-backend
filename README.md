@@ -601,7 +601,11 @@ Unset, packages install but aren't served.
 
 Modules never hold the person's token. They ask the app (postMessage), and the app forwards to
 `POST /api/ext/<id>/rpc` `{"method", "params"}` (`app/modules/custom/rpc.py`): `notes.list`, `notes.get`,
-`notes.create`, `notes.update` (optional `updated_at` check, 409 `conflict`), `labels.list`. The server refuses with 403
+`notes.create`, `notes.update` (optional `updated_at` check, 409 `conflict`), `labels.list`, and since host API 2
+(`HOST_APIS`) `notes.updateMany` (labels, colour, pin, archive and reminder of up to 200 notes in one save), `labels.rename`
+and `nested` in `notes.list` (a label with the ones under it). Lists carry an excerpt, checklist counts, the next due date,
+the reminder (while Reminders is on) and the first picture instead of the text. How a note is organised is each person's
+own, so that can change on notes shared to view as well. The server refuses with 403
 `consent_needed` until the person agreed (`POST /api/modules/<id>/consent` `{"allow": true|false}`; `/me` shows
 `custom.granted`), `not_declared` for permissions the manifest didn't list, `module_disabled` when it is off, `locked`
 for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and

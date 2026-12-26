@@ -319,9 +319,6 @@ def exchange(user, note_id, data, with_peers=True):
     now = utcnow()
 
     ld = _session_doc(note, now, fresh_ok=since is None and not updates)
-    session_ok = data.get("session") == ld.session
-    reset = data.get("session") is not None and not session_ok
-
     c = db.session.get(NoteLiveClient, (note.id, client))
     changed = c is None  # someone joined
     if c is None:
@@ -336,6 +333,15 @@ def exchange(user, note_id, data, with_peers=True):
     c.seen_at = now
     if secrets.randbelow(50) == 0:
         NoteLiveClient.query.filter(NoteLiveClient.seen_at < now - timedelta(minutes=10)).delete()
+
+    # The first write takes SQLite's lock: from here to the commit, no other request changes anything. So read again what
+    # was read before it. With what another editor's request just saved missing from one of the two, that would look like
+    # a change from outside live editing and be taken out again, or the note wouldn't get what was typed here.
+    db.session.flush()
+    db.session.refresh(ld)
+    db.session.refresh(note, ["title", "content"])
+    session_ok = data.get("session") == ld.session
+    reset = data.get("session") is not None and not session_ok
 
     doc, rows = _build(ld)
     if updates and session_ok:

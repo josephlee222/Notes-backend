@@ -6,8 +6,8 @@ import zipfile
 import pytest
 
 from app.extensions import db
-from app.models import ModuleAudit, ModuleData, User
-from app.modules.custom import rpc
+from app.models import ModuleAudit, ModuleData, User, utcnow
+from app.modules.custom import rpc, storage
 
 from .test_custom_modules import app, install, manifest, me_module, package  # noqa: F401
 from .test_module_rpc import allow, call
@@ -50,6 +50,24 @@ def test_set_get_list_delete(client, user_h, store):
     assert ok(client, user_h, "storage.delete", key="view:1") == {"deleted": True}
     assert ok(client, user_h, "storage.delete", key="view:1") == {"deleted": False}
     assert me_module(client, user_h, "kanban")["custom"]["saved"] == ok(client, user_h, "storage.list")["used"]
+
+
+def test_first_value_saved_twice_at_once(app, client, user_h, store, monkeypatch):  # noqa: F811
+    real, calls = storage.used_bytes, []
+
+    def used_bytes(user_id, module_id):
+        used = real(user_id, module_id)
+        if not calls:  # the other page's save lands between looking for the key and saving it
+            db.session.rollback()
+            with db.engine.begin() as other:
+                other.execute(db.insert(ModuleData).values(user_id=user_id, module_id=module_id, key="order",
+                                                           value_json="1", size=6, updated_at=utcnow()))
+        calls.append(1)
+        return used
+
+    monkeypatch.setattr(storage, "used_bytes", used_bytes)
+    assert ok(client, user_h, "storage.set", key="order", value=2)["used"] == 6
+    assert ok(client, user_h, "storage.get", key="order")["value"] == 2 and len(calls) == 2
 
 
 def test_bad_requests(client, user_h, store):
