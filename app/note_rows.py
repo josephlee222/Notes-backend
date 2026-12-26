@@ -13,7 +13,7 @@ from .models import Note, NoteCollaborator, NoteComment, User, iso
 _COLS = (Note.id, Note.user_id, Note.archived, Note.color, Note.is_template, Note.locked, Note.encrypted,
          Note.ocr_text, Note.image_sizes_json, Note.created_by_app, Note.title, Note.content, Note.pinned,
          Note.tags_json, Note.folder, Note.reminder_at, Note.reminder_sent_at, Note.share_id, Note.purged,
-         Note.created_at, Note.updated_at, Note.deleted_at)
+         Note.created_at, Note.updated_at, Note.edited_at, Note.deleted_at)
 _CHUNK = 500
 
 
@@ -95,6 +95,7 @@ def note_dicts(query, viewer):
             "purged": r.purged,
             "created_at": iso(r.created_at),
             "updated_at": iso(r.updated_at),
+            "edited_at": iso(r.edited_at or r.updated_at),
             "deleted": r.deleted_at is not None,
             "deleted_at": iso(r.deleted_at),
         })
