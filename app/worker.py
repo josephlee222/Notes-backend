@@ -2,7 +2,7 @@
 
 - "main": reminders (every REMINDER_POLL_SECONDS), hourly trash purge and other tidying up. A thread of its own
   sends custom modules' webhooks, so slow receivers never delay reminders.
-- "slow": OCR of new images and backups, so long jobs never delay reminders.
+- "slow": OCR of new images, backups and the clean-up of unused files, so long jobs never delay reminders.
 - "mcp": not a worker loop; the MCP server process (mcp_server/) writes this heartbeat while it runs.
 - "live": likewise, written by the live-editing WebSocket server (live_server/).
 
@@ -96,10 +96,26 @@ def _slow_iteration(state):
     from .thumbs import backfill, backfill_sizes
 
     maybe_run_backups()  # first, so trouble with a picture never keeps backups from running
+    _clean_up_files(state)
     if current_app.config["OCR_ENABLED"]:
         process_pending_ocr(limit=3)
     backfill_sizes(limit=200)
     backfill(limit=20)
+
+
+def _clean_up_files(state):
+    """Files nobody uses any more, once a night after the backup. When that fails nothing has been deleted; the rest of
+    this worker's jobs go on, and it is tried again in an hour."""
+    from .file_uses import clean_up
+
+    if time.time() < state.get("files_after", 0):
+        return
+    try:
+        clean_up()
+    except Exception:  # noqa: BLE001
+        log.exception("Looking for unused files failed")
+        db.session.rollback()
+        state["files_after"] = time.time() + 3600
 
 
 def run_worker(kind):

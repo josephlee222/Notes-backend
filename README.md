@@ -35,6 +35,7 @@ pip install pytest && pytest -q
 | `DEFAULT_STORAGE_QUOTA_MB` | `100` | Image quota for new users; `0` = unlimited. |
 | `FRONTEND_URL` | `https://notes.cat2.link` | Used for share links (`/s/<share_id>`). |
 | `TRASH_RETENTION_DAYS` | `30` | Deleted notes are purged after this. |
+| `UNUSED_FILES_DAYS` | `30` | Uploads that nothing has used for this many days are deleted (see [Unused files](#unused-files)). `0` turns it off. |
 | `VERSION_INTERVAL_SECONDS` / `MAX_VERSIONS_PER_NOTE` | `300` / `50` | Version history throttle and cap. |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web Push keys. Generate with `flask generate-vapid`. |
 | `VAPID_SUBJECT` | `https://notes.cat2.link` | `mailto:` or https contact for push services. |
@@ -71,8 +72,8 @@ pip install pytest && pytest -q
 | `MCP_UI_IMAGE_ORIGIN` | `PUBLIC_URL` | The only origin cards may load images from (uploads). |
 
 The container runs two supervised background workers (restarted automatically if they exit):
-`flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups), so long jobs never delay
-reminders. `/api/health` includes `workers: {main, slow}` with heartbeat age.
+`flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups, unused files), so long jobs
+never delay reminders. `/api/health` includes `workers: {main, slow}` with heartbeat age.
 
 ### Backups
 
@@ -105,10 +106,36 @@ is still running does not swap anything, and says so in the log.
   `docker run --rm -v <data volume>:/data -v <backup volume>:/backups -e BACKUP_DIR=/backups --entrypoint flask <image> restore-backup <name>`
 - On a new server, copy the old `$BACKUP_DIR` (or the bucket, which has the same layout) into the new one first.
 
+- Files deleted since the backup, by hand or as [unused](#unused-files), come back with it: a file stays in
+  `$BACKUP_DIR/uploads/` as long as a kept archive lists it, so for about `BACKUP_KEEP` days after it was deleted. The
+  days a file has been unused start again after a restore.
+
 By hand, with the app stopped: **delete `/data/notes.db`, `/data/notes.db-wal` and `/data/notes.db-shm`** (or move them
 away; SQLite would replay an old `-wal` file into the restored database and damage it), extract the archive's `notes.db`
 and `modules/` into `/data`, copy the files listed in `uploads-manifest.txt` from `$BACKUP_DIR/uploads/` into
 `/data/uploads/`, and start the app.
+
+### Unused files
+
+Removing a picture from a note doesn't delete it: the note's history may still show it, or the text may be on its way
+to another note on a device that is offline. Once a night, after the hour of the backup, the slow worker looks for
+uploads that nothing uses (`app/file_uses.py`). It marks them (`images.orphaned_at`), takes the mark off when one is used
+again, and deletes file, thumbnails and row once every nightly look for `UNUSED_FILES_DAYS` (30) has found it unused. So
+nothing goes in the first 30 days after this is turned on, and after a night without a look, or a restored backup, the
+days start again.
+
+- **In use** is a file whose name stands in any text in the database: notes of anyone (Trash included), old versions,
+  what is being typed live, comments, marketplace templates, what custom modules keep. A new table or column with text
+  counts by itself.
+- **Locked notes** can't be read by the server. The files of a person with a locked note or a locked old version are never
+  deleted by themselves, nor are those of the people they share or have shared notes with.
+- An error ends the look with nothing deleted; it is tried again after an hour. Files with a name that isn't one the
+  server gave are left alone.
+- The log gets one line a night with numbers only: `Unused files: 12 of 480 uploads are used nowhere, 3 of them deleted
+  (4.1 MB). 35 were left alone, because the server can't read all notes they may be in`.
+
+What it can't know: a device that was offline for longer than that and still has the file in a note. The picture is
+missing there then.
 
 Admin from the CLI: `flask create-admin <username>` (prompts for a password).
 
@@ -139,6 +166,7 @@ An older image doesn't start on a database that a newer one has moved on ("Can't
 backup, run the downgrade in the running **new** container (`flask db downgrade <the older image's newest core revision>`)
 and start the older image right after: a restart of the new one migrates up again. Going back from `e4a7c2f9d1b6` to
 `c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks; the notes stay.
+From `c8f2a5d9e3b7` to `f3b8d1c6a2e7` only since when each file has been unused is lost.
 
 ## Deploy (Coolify)
 
@@ -538,12 +566,22 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/uploads` | multipart, field `file` (jpeg/png/gif/webp, max `MAX_UPLOAD_MB`, 25; 413 over quota) | 201 `{id, url, filename, original_name, mime_type, size, created_at}` |
-| GET | `/api/uploads` | | `{images: [...]}` for the current user |
+| POST | `/api/uploads` | multipart, field `file` (jpeg/png/gif/webp or sound, max `MAX_UPLOAD_MB`, 25; 413 over quota) | 201 `{id, kind, url, filename, original_name, mime_type, size, width, height, created_at, orphaned_at}` |
+| GET | `/api/uploads` | | `{images: [...]}` for the current user, newest first |
+| GET | `/api/uploads?uses=1` | | The same list for the Storage page, and `{storage_used, storage_quota, unused_files_days}` |
+| POST | `/api/uploads/delete` | `{ids}` (at most 1,000) | `{deleted: [ids], storage_used}`; ids that aren't there are skipped |
 | DELETE | `/api/uploads/<id>` | | `{ok: true}` |
 
+`orphaned_at`: since when nothing has used the file, or null (see [Unused files](#unused-files)). With `?uses=1` each file
+has `used_in`, the places the person can be told about, and `delete_on`, the day an unused one will be deleted (null when
+it won't be). A place has a `type`: `note`, `comment` (on a note) or `history` (only a note's old versions still have it),
+with the note's `id`, `title`, `trashed` and `shared` (others can open it too: shared, by link or in a public notebook);
+`template` with `id`, `title` and `mine`; `module` with the custom module's `id`; `other` for something of somebody
+else's. Locked notes aren't in it: the app looks through those itself. Deleting is for good and doesn't ask: the app does
+that.
+
 `url` is absolute, e.g. `https://notes-api.cat2.link/uploads/<uuid>.png`; embed it in markdown as `![alt](url)`.
-Images also have `thumb_url` (`url?w=320`) and `preview_url` (`url?w=960`), `null` for audio: resized WebP copies
+Pictures also have `thumb_url` (`url?w=320`) and `preview_url` (`url?w=960`), `null` for the rest: resized WebP copies
 for lists and previews. They are made on upload (older images by the slow worker, or on first request) and
 stored in `UPLOAD_FOLDER/thumbs/`; when resizing wouldn't help (small, animated or already compact images) or the
 picture has over 50 million pixels, the same URL serves the original. Any `/uploads/<file>` URL works with `?w=`, so the
@@ -551,15 +589,24 @@ app can add it to image URLs inside note Markdown too. Thumbnails aren't backed 
 always be rebuilt.
 Image URLs are public (unguessable names) so `<img>` tags work without auth headers.
 
-**Attachments.** `POST /api/uploads?kind=file` also accepts any other file (PDF, documents, archives...), up to
-`MAX_UPLOAD_MB`, counted towards the quota, with `kind: "file"`. Only pictures, sound and PDFs of the types in
-`INLINE_TYPES` (`app/uploads.py`) open on this server's address; other files, SVG and HTML among them, always download
-with their original name (`Content-Disposition: attachment`, `CSP: sandbox`), and names that claim a media or script
-type are stored as `.bin`. Add `?download=1` to any upload URL to download it. Upload URLs send
-`Access-Control-Allow-Origin: *`. The app links attachments as `[📎 name](url "attachment 1.2 MB")`.
+**What a file is taken for** is decided by its content, and `kind` says how apps show it: `image`, `audio` or `file`.
 
-Uploads also accept audio for voice notes: webm, ogg, m4a/mp4, mp3, wav (detected from the file content).
-Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
+- A picture is jpeg, png, gif or webp. A phone photo with a depth map or HDR picture behind it (MPO) counts as a JPEG.
+- Sound, for voice notes: webm, ogg, m4a/mp4, mp3, aac, wav.
+- **Attachments.** `POST /api/uploads?kind=file` accepts any file (PDF, documents, videos, archives...) with
+  `kind: "file"`; avif and bmp count as pictures there too. Only a file that is sound and has the name of one (`.mp3`,
+  `.m4a`, `.webm`...) is `audio`: a video starts like a sound file, and keeps its picture this way. HEIC, TIFF and text in
+  UTF-16 are files as well; a TIFF still gets a thumbnail and its text read.
+
+All count towards the quota. Only pictures, sound and PDFs of the types in `INLINE_TYPES` (`app/uploads.py`) open on this
+server's address; other files, SVG and HTML among them, always download with their original name
+(`Content-Disposition: attachment`, `CSP: sandbox`), and names that claim a media or script type are stored as `.bin`. Add
+`?download=1` to any upload URL to download it. A file keeps the type it was stored with: a video that an earlier version
+took for sound stays in the sound player, and `?download=1` gives it back under its own name.
+
+Upload URLs send `Access-Control-Allow-Origin: *` with `Content-Length`, `Accept-Ranges` and `Content-Range` exposed.
+Browsers keep a file for a year, Cloudflare for a day, after which a deleted one is gone there too. The app links
+attachments as `[📎 name](url "attachment 1.2 MB")`.
 
 ### Admin (requires `is_admin`)
 

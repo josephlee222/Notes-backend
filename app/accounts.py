@@ -1,15 +1,8 @@
 """Deleting an account, the same way whether the person asks for it or an admin does it."""
-import logging
-import os
-
-from flask import current_app
-
 from .extensions import db, write_lock
 from .models import AccessRevocation, Image, Note, NoteCollaborator, utcnow
-from .thumbs import remove_all
+from .uploads import remove_files
 from .utils import KNOWN, clear_attempts
-
-log = logging.getLogger(__name__)
 
 
 def delete_account(user):
@@ -24,11 +17,4 @@ def delete_account(user):
     db.session.delete(user)
     db.session.commit()
     clear_attempts(KNOWN, username)
-    for f in files:
-        path = os.path.join(current_app.config["UPLOAD_FOLDER"], f.filename)
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-            remove_all(f)
-        except OSError:  # nothing in the database names it any more, so the log has to
-            log.exception("A file of a deleted account could not be removed: %s", f.filename)
+    remove_files(files)
