@@ -67,6 +67,16 @@ def test_list_tasks(app, client, admin_h, cards):  # noqa: F811
     again = res["structuredContent"]
     assert again["items"][0]["note_id"] == first["items"][0]["note_id"] and again["items"][0]["line"] == 1
 
+    # The web app names the note in the person's language: quick add goes there too, not to a new one.
+    client.patch(f"/api/notes/{first['items'][0]['note_id']}", json={"title": " 任務 "}, headers=admin_h)
+    res = raw_call(cards, token, "ui_add_task", text="Pack")
+    assert res["structuredContent"]["items"][0]["note_id"] == first["items"][0]["note_id"]
+    # A note named "Tasks" comes before it, even one edited longer ago.
+    tasks = client.post("/api/notes", json={"title": "Tasks", "content": ""}, headers=admin_h).get_json()
+    client.patch(f"/api/notes/{first['items'][0]['note_id']}", json={"color": "teal"}, headers=admin_h)
+    res = raw_call(cards, token, "ui_add_task", text="Pay")
+    assert res["structuredContent"]["items"][0]["note_id"] == (tasks.get("note") or tasks)["id"]
+
     ro = pat(client, admin_h, scopes=("notes:read",))
     initialize(cards, ro)
     wait_capable(app)
