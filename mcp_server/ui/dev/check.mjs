@@ -215,6 +215,15 @@ const checks = {
     assert.deepEqual(await f.locator('section').evaluateAll((all) => all.map((s) => `${s.dataset.from}-${s.dataset.to}`)), ['0-0', '1-1', '2-2', '4-6', '8-9']);
   },
 
+  async 'bold next to Japanese and Chinese punctuation'({ show }) {
+    // What the web app writes since December 2026.
+    const text = '**重要：**必ず読む、彼は**「明日」**と言った。~~（草稿）~~です *注：*中文\n\n2 ** 3 and 4**\n\n- [ ] **予約：**ホテル\n\n| **一、**二 |\n| - |\n| **（三）**四 |';
+    const f = await show('get_note', () => noteCard('n1', 'Trip', text));
+    const marked = (sel) => f.locator(`.md ${sel}`).allTextContents();
+    assert.deepEqual([await marked('strong'), await marked('del'), await marked('em')], [['重要：', '「明日」', '予約：', '一、', '（三）'], ['（草稿）'], ['注：']]);
+    assert.equal(await f.locator('.md p').nth(1).textContent(), '2 ** 3 and 4**');
+  },
+
   async 'a moved reminder takes the card to its week'({ show, log }) {
     let at = '2026-12-28T02:00:00Z'; // 10:00 in Singapore
     const f = await show('agenda', async (name, a) => {

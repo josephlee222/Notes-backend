@@ -4,6 +4,7 @@
 // can point at what changed.
 import DOMPurify from 'dompurify';
 import { Marked } from 'marked';
+import cjkFriendly from 'marked-cjk-friendly';
 import { dueLabel, today } from './format';
 
 // Same rules as the server (app/tasks.py) and the web app's Tasks page (src/tasks.js).
@@ -99,6 +100,8 @@ const extensions = [
 ];
 
 const md = new Marked({ gfm: true, breaks: true });
+// Bold next to Japanese, Chinese or Korean punctuation (**重要：**必ず読む), as the web app reads and writes it.
+md.use(cjkFriendly());
 md.use({
   extensions,
   renderer: {

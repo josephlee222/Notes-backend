@@ -709,8 +709,8 @@ from a tool registered with `card=True`, and add a component to `mcp_server/ui/s
 cards locally, open `mcp_server/ui/dev/host.html` (a tiny MCP Apps host) or run `node dev/preview.mjs` for
 Playwright screenshots (`BROWSER=chromium|firefox|webkit`: cards must work in all three engines). `npm run check`
 clicks through the built cards against a made-up server in all three engines (or the one in `BROWSER`): adding tasks,
-quick ticks, links, reminders, overdue items, time zones, themes. `npm run check-tokens` checks colours still
-match the web app.
+quick ticks, links, bold in Japanese and Chinese text, reminders, overdue items, time zones, themes.
+`npm run check-tokens` checks colours still match the web app.
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add
