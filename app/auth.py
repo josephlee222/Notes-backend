@@ -4,6 +4,7 @@ from flask_jwt_extended import create_access_token
 from . import modules
 from .extensions import db
 from .models import User, check_missing_user
+from .push import drop_subscriptions
 from .utils import (KNOWN, APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files, login_required,
                     record_attempt, record_sign_in, validate_password, validate_username)
 
@@ -95,6 +96,7 @@ def update_me(user):
         user.set_password(validate_password(data["new_password"]))
         # Sign out every other device; this device gets a fresh token in the response.
         user.token_version = (user.token_version or 0) + 1
+        drop_subscriptions(user.id, keep=data.get("push_endpoint"))
         password_changed = True
     if "lock" in data:
         import json
@@ -118,9 +120,12 @@ def update_me(user):
 def logout_all(user):
     """Sign out every device, including this one... unless keep_current is true (default)."""
     data = request.get_json(silent=True) or {}
+    keep = data.get("keep_current", True)
     user.token_version = (user.token_version or 0) + 1
+    # push_endpoint: this device's own push subscription, so it keeps getting reminders.
+    drop_subscriptions(user.id, keep=data.get("push_endpoint") if keep else None)
     db.session.commit()
-    if data.get("keep_current", True):
+    if keep:
         return jsonify({"ok": True, "token": new_token(user)})
     return jsonify({"ok": True})
 

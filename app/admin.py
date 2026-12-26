@@ -4,6 +4,7 @@ from .extensions import db
 from datetime import timedelta
 
 from .models import Image, Note, TemplateListing, User, iso, utcnow
+from .push import drop_subscriptions
 from .utils import (KNOWN, APIError, admin_required, clear_attempts, default_quota, delete_user_files, parse_quota,
                     validate_password, validate_username)
 
@@ -82,6 +83,7 @@ def update_user(admin, user_id):
     if data.get("password"):
         user.set_password(validate_password(data["password"]))
         user.token_version = (user.token_version or 0) + 1  # sign the user out everywhere
+        drop_subscriptions(user.id)
     demoting = ("is_admin" in data and not data["is_admin"]) or ("is_active" in data and not data["is_active"])
     if demoting and user.is_admin and _other_admins(user) == 0:
         raise APIError("Cannot remove the last active admin", 400)

@@ -160,13 +160,15 @@ Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwo
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/auth/me` | | `user` |
-| PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?}` | `user` |
+| PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?, push_endpoint?}` | `user` |
 | DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data |
-| POST | `/api/auth/logout-all` | `{keep_current?: true}` | `{ok, token?}`: signs out every other device |
+| POST | `/api/auth/logout-all` | `{keep_current?: true, push_endpoint?}` | `{ok, token?}`: signs out every other device |
 
 Changing the password via `PUT /api/auth/me` signs out all other devices and returns a new `token` for this
 device in the response: **store it**. An admin password reset also signs the user out everywhere. Revoked tokens
 get 401 `"Session expired, please sign in again"`. Too many failed logins return 429 with `Retry-After`.
+All three also forget the push subscriptions of the devices they sign out. Send this device's own subscription endpoint
+as `push_endpoint` to keep it; without it this device has to subscribe again to get reminders.
 
 ### Notes (offline sync)
 
@@ -401,9 +403,18 @@ are too large, damaged or don't fit in the person's storage are left out and nam
 | POST | `/api/push/unsubscribe` (or `DELETE /api/push/subscribe`) | `{endpoint}` | `{ok}` |
 | POST | `/api/push/test` | | `{sent}` |
 
-When `reminder_at` passes, every subscription of the note's owner gets one push with payload
-`{title, body, note_id, url: "/note/<id>", tag: "reminder-<id>"}`, and the note's `reminder_sent` becomes true.
-Changing `reminder_at` re-arms it.
+When `reminder_at` passes, every subscription of the note's owner (or of the collaborator whose reminder it is) gets one
+push with payload `{title, body, note_id, at: "<reminder_at>", url: "/note/<id>", tag: "reminder-<id>"}`, and the note's
+`reminder_sent` becomes true. Changing `reminder_at` re-arms it. `body` is the note's first line that isn't its title, as
+plain text; a locked note only says "Locked note". Archived notes ring too.
+
+- Each reminder is marked as sent just before it goes out, so a second worker or a restart never sends it twice.
+- Push services keep it for 48 hours for a device that is off, and it is sent as urgent so a sleeping phone shows it.
+- Devices whose push service can't be reached or answers 429 or 5xx are tried again for about 2 hours (from the worker's
+  memory, so not across a restart). A subscription answered with 404 or 410 is removed.
+- Not rung, only marked as sent: reminders more than a day late (a note taken out of the trash), those of disabled
+  accounts, and those due while Reminders is off. A new note whose reminder is from before its own `updated_at` (an
+  import) starts with `reminder_sent: true`.
 
 ### Images
 

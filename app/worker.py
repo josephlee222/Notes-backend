@@ -60,7 +60,8 @@ def _main_iteration(state):
     from .push import send_due_reminders
     from .utils import prune_attempts
 
-    n = send_due_reminders()
+    # Beats between devices too: a few slow push services in a row must not make the worker look stuck.
+    n = send_due_reminders(beat=lambda: beat("main"))
     if n:
         log.info("Sent %d reminder(s)", n)
     if time.time() - state["last_hourly"] > 3600:

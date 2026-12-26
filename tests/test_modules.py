@@ -2,6 +2,8 @@
 import io
 from datetime import date, timedelta
 
+from app.models import utcnow
+
 from .conftest import login
 from .test_mcp import call, mcp_client, new_note, pat, rpc  # noqa: F401 (fixture)
 
@@ -147,6 +149,8 @@ def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
     assert call(mcp_client, token, "set_reminder", note_id=n["id"], reminder_at=None)[1]
     assert client.post("/api/push/subscribe", headers=user_h, json={}).status_code == 403
     from app.push import send_due_reminders
+    just_now = (utcnow() - timedelta(minutes=1)).isoformat() + "Z"
+    client.patch(f"/api/notes/{n['id']}/mine", headers=user_h, json={"reminder_at": just_now})
     with app.app_context():
         assert send_due_reminders() == 1  # marked sent (skipped, not saved up for later)
 

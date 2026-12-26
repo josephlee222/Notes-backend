@@ -192,6 +192,9 @@ def _merge_base(note, data, new_title, new_content, is_new):
 # (MCP, services.notes.edit) are refused.
 PERSONAL_FIELDS = ("pinned", "archived", "color", "tags", "reminder_at")
 OWNER_FIELDS = ("folder", "is_template", "locked", "encrypted")
+# A new note whose reminder is from before its last edit comes from an import: the reminder stays on it but has had its
+# turn. One made offline still rings when it arrives late, since its reminder was ahead when it was written.
+PAST_REMINDER = timedelta(minutes=5)
 
 
 def apply_personal(target, data, now):
@@ -412,6 +415,8 @@ def _upsert(user, note, data, note_id=None):
         note.created_at = min(created, now) if created else now
         note.title, note.content, note.tags_json = "", "", "[]"
         _apply(note, data, now, is_new=True)
+        if note.reminder_at and note.reminder_at < note.updated_at - PAST_REMINDER:
+            note.reminder_sent_at = now
         db.session.add(note)
         db.session.commit()
         return jsonify(note.to_dict()), 201
