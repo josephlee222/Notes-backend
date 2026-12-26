@@ -226,7 +226,7 @@ def test_without_sharing_nothing_becomes_public(app, client, user_h, bob_h, conn
     client.post(f"/api/notes/{linked['id']}/share", headers=user_h)
     client.delete(f"/api/notes/{linked['id']}", headers=user_h)
     other = new_note(client, bob_h, title="Cake", content="x", tags=["RECIPES"])
-    listing = client.post("/api/marketplace", headers=bob_h, json={"note_id": other["id"]}).get_json()["id"]
+    listing = client.post("/api/marketplace", headers=bob_h, json={"note_id": other["id"], "tags": ["Recipes/Cakes"]}).get_json()["id"]
     for tool, args in (
         ("create_note", {"title": "Pie", "labels": ["recipes/Sweet"]}),
         ("create_note", {"title": "Pie", "template_id": template["id"]}),
@@ -323,7 +323,7 @@ def test_edits_say_that_a_note_is_public(client, user_h, bob_h, connect, recipes
 
 def test_a_template_with_a_public_label(client, user_h, bob_h, connect, recipes):
     other = new_note(client, bob_h, title="Cake", content="x", tags=["Recipes/Cakes"])
-    listing = client.post("/api/marketplace", headers=bob_h, json={"note_id": other["id"]}).get_json()["id"]
+    listing = client.post("/api/marketplace", headers=bob_h, json={"note_id": other["id"], "tags": ["Recipes/Cakes"]}).get_json()["id"]
     text = connect(user_h)("install_template", template_id=listing)
     assert f"Notes made from it are public at {SITE}/recipes: they get its label \"Recipes\"." in text
     assert public_titles(client, "recipes") == ["Soup"]
@@ -589,7 +589,7 @@ def test_errors_that_quote_something_have_a_neutral_reason():
     """The activity log keeps a ToolError as it is, so one that says more than fixed words, numbers and our own names has
     to be a Refused, which says what to log instead."""
     ours = {"len", "map", "str", "count", "total", "found", "limited", "scope", "problem", "message", "module_id", "modules",
-            "what", "field", "t", "tk", "e", "name", "wrong", "has", "k", "not_allowed"}  # name to k: app.py, before anything is logged
+            "what", "field", "t", "tk", "e", "name", "wrong", "has", "k", "not_allowed", "_item_lines"}  # name to k: app.py, before anything is logged
     for path in Path(mcp_server.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "ToolError":

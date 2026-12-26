@@ -422,8 +422,8 @@ def _named_zone(name):
     try:
         return ZoneInfo(name) if name else None
     except (KeyError, ValueError, OSError):  # (OSError: "Europe" alone is a folder)
-        raise ToolError(f"There is no time zone \"{name[:60]}\". Use a name like Europe/Berlin, or "
-                        "leave it out and give start with the user's UTC offset.")
+        raise Refused(f"There is no time zone \"{name[:60]}\". Use a name like Europe/Berlin, or "
+                      "leave it out and give start with the user's UTC offset.", log="No such time zone")
 
 
 def _in_zone(at, zone):
