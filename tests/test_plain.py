@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app import push, social, tasks
 from app.modules.custom import rpc
-from app.services.plain import plain_line, plain_snippet, without_addresses
+from app.services.plain import plain_line, plain_snippet, without_addresses, without_front_matter
 
 CASES = json.loads(Path(__file__).with_name("plain_cases.json").read_text("utf-8"))
 
@@ -69,3 +69,13 @@ def test_odd_text_is_quick():
             social._preview(md), push.first_words(md), tasks.counts(md)
             slowest = max(slowest, time.process_time() - start)
     assert slowest < 4  # (0.3 s here; patterns that look back take minutes)
+
+
+def test_settings_without_an_end_are_quick():
+    """A line that could be read in two ways, forty times, would take years."""
+    start = time.process_time()
+    for line in ("]b: c", "}b: c", "a: b", "- a: b", "#a: b", " a: b"):
+        content = "---\na: b\n" + f"{line}\n" * 200
+        assert without_front_matter(content) == content
+        assert without_front_matter(content + "---\ntext") == "\ntext"
+    assert time.process_time() - start < 2

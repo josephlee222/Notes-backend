@@ -11,7 +11,7 @@ old editor made of some hundred texts; the web app's tests hold the same file ag
 """
 import re
 
-from .plain import TOKENS, Run, beside, letter, pairs, read
+from .plain import TOKENS, Run, beside, letter, pairs, read, without_front_matter
 
 CODE = re.compile(r"&#x([0-9A-F]{1,6});")  # (people write &#x5fc5; or &#24517;, too: those stay)
 _STRAY = re.compile(r"^[ >]*\\\r?$", re.M)  # a line break at the end of a paragraph: a \ on a line of its own
@@ -78,7 +78,6 @@ _HTML = re.compile(r"<(?:/?[a-z][a-z0-9-]*(?=[\s/>]|$)|[!?])", re.I)
 _LONG_HTML = {"<pre": "</pre>", "<script": "</script>", "<style": "</style>", "<textarea": "</textarea>", "<!--": "-->", "<?": "?>", "<![cdata[": "]]>"}
 _NAMED = re.compile(r"\[[^\]]+\]:")  # [1]: https://... and footnotes
 _DIVIDER = re.compile(r"[ >]*+\|? *+:?-++:? *+(?:\| *+:?-++:? *+)*+\|?[ \r]*$")  # under the names of a table's columns
-_SETTINGS = re.compile(r"---[ \t]*\r?\n(?=[^\s#:-][^\n]*:)(?:(?!---)[^\n]*\n){1,100}---[ \t]*\r?(?:\n|$)")
 
 
 def _signs(line, items, text_at):
@@ -135,8 +134,9 @@ def _blocks(lines):
     text = place = None  # the paragraph that may go on, and where it is: (quotes around it, list items)
     closing = None  # what ends the code, formula or HTML the line is in ("": an empty line), and the quotes around that
     table = False
-    settings = _SETTINGS.match("\n".join(lines[:102])) if lines[0][:3] == "---" else None
-    for i in range(settings[0].count("\n") if settings else 0, len(lines)):
+    whole = "\n".join(lines)
+    settings = whole[:len(whole) - len(without_front_matter(whole))]
+    for i in range(settings.count("\n") + 1 if settings else 0, len(lines)):
         line = lines[i]
         at, deep, now, held, new, code = _signs(line, items, place if text else None)
         rest = line[at:]

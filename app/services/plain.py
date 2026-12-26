@@ -165,8 +165,9 @@ _LONG = 5000  # letters of a line that count: nothing shows more of one
 
 
 # Settings at the top of a note (front matter: lines like "title: x" between two lines of three dashes) aren't its text.
-# The same rule as the web app's (src/markdown/frontMatter.js).
-_SETTING = r"(?:[^\s#:-](?:[^\r\n:]|:(?![ \t\r\n]))*:(?=[ \t\r\n])[^\r\n]*|- [^\r\n]*|[ \t]+\S[^\r\n]*|#[^\r\n]*|[\]}][^\r\n]*)\r?\n"
+# The same rule as the web app's (src/markdown/frontMatter.js). A line may fit only one of the kinds: with two ways to
+# read each, forty lines would take for ever.
+_SETTING = r"(?:[^\s#:\]}-](?:[^\r\n:]|:(?![ \t\r\n]))*:(?=[ \t\r\n])[^\r\n]*|- [^\r\n]*|[ \t]+\S[^\r\n]*|#[^\r\n]*|[\]}][^\r\n]*)\r?\n"
 _FRONT = re.compile(rf"---[ \t]*\r?\n(?=[^\s#:-])(?:{_SETTING})+---[ \t]*(?=\r?\n|\Z)")
 
 
