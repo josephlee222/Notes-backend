@@ -180,5 +180,33 @@
   "mine": "Eggs",
   "theirs": "eggs (2)",
   "merged": "Eggs (2)"
+ },
+ {
+  "name": "a line without the editor's codes, and an edit in it",
+  "base": "Hello\n**Agenda:&#x20;**&#x62;udget for the trip\nBye",
+  "mine": "Hello\n**Agenda:** budget for the trip\nBye",
+  "theirs": "Hello\n**Agenda:** budget for the whole trip\nBye",
+  "merged": "Hello\n**Agenda:** budget for the whole trip\nBye"
+ },
+ {
+  "name": "the same, edited by an app that still writes codes",
+  "base": "**Agenda:&#x20;**&#x62;udget for the trip\nBye&#x20;",
+  "mine": "**Agenda:&#x20;**&#x62;udget for the whole trip\nBye&#x20;",
+  "theirs": "**Agenda:** budget for the trip\nBye",
+  "merged": "**Agenda:&#x20;**&#x62;udget for the whole trip\nBye"
+ },
+ {
+  "name": "a line break that was a code",
+  "base": "- **Agenda:&#x20;**&#xA;budget\n- u&#x6E;_&#x62;elie&#x76;_&#x61;ble",
+  "mine": "- **Agenda:**\n  budget\n- un*believ*able",
+  "theirs": "- **Agenda:** yes\n  budget\n- un*believ*able",
+  "merged": "- **Agenda:** yes\n  budget\n- un*believ*able"
+ },
+ {
+  "name": "codes gone in Japanese text, and a new line below",
+  "base": "**重要：**&#x5FC5;ず読む\n\n注意",
+  "mine": "**重要：**必ず読む\n\n注意",
+  "theirs": "**重要：**&#x5FC5;ず読む\n今日中に\n\n注意",
+  "merged": "**重要：**必ず読む\n今日中に\n\n注意"
  }
 ]

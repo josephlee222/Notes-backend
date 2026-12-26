@@ -469,6 +469,18 @@ after they were added: what the owner took out before sharing it is not theirs t
 | GET | `/api/notes/<id>/versions/<vid>` | version |
 | POST | `/api/notes/<id>/versions/<vid>/restore` | note (current text is saved as a version first) |
 
+### Clean-up of stored notes
+
+Until December 2026 the web app's editor wrote some characters as codes, `**Agenda:&#x20;**&#x62;udget` for
+`**Agenda:** budget`. `flask clean-text` counts them, `flask clean-text --apply` takes them out of all notes, templates
+and marketplace templates, and `POST /api/admin/clean-text` does the same on a server without a shell (ask again while the
+answer has `more: true`). Only numbers are reported, never text. `app/services/clean_text.py` changes a code only
+where the editor put it and when the note reads the same without it; code blocks, formulas, addresses and HTML stay.
+
+The old text is kept in History (`source`: `Clean-up`). `updated_at` moves on, so devices fetch the new text, `edited_at`
+doesn't, and no webhooks are sent. Locked notes are left alone, and notes that someone changed or had open in the last five
+minutes wait for the next run. A second run changes nothing.
+
 ### Trash
 
 | Method | Path | Response |
@@ -559,6 +571,7 @@ Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
 | DELETE | `/api/admin/users/<id>` | | `{ok: true}` (deletes their notes and images) |
 | GET | `/api/admin/activity?limit=20&offset=0` | | `{activity: [{type, username, at, detail}], total, limit, offset, has_more}` |
 | GET | `/api/admin/stats` | | `{users_total, users_admin, users_disabled, users_active_7d, notes_total, notes_archived, notes_in_trash, notes_shared, uploads_total, storage_used_total, signups_by_day, notes_by_day, recent_activity}` |
+| POST | `/api/admin/clean-text` | `{apply?}` | `{notes, codes, changed, more, skipped: {in_use, locked, erased}}`: counts the notes with character codes the editor used to write, and takes them out with `apply: true` (see "Clean-up of stored notes") |
 
 `*_by_day` are 30 entries of `{date, count}`; `recent_activity` is the latest 20 `{type, username, at, detail}`
 with types `signup`, `note_created`, `note_deleted`, `upload`, `template_published`. Note titles and file names

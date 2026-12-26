@@ -194,3 +194,16 @@ def stats(admin):
         "notes_by_day": _by_day(created, 30, now),
         "recent_activity": events,
     })
+
+
+@bp.post("/clean-text")
+@admin_required
+def clean_text(admin):
+    """Take the editor's old character codes out of all stored notes ("apply": true), or only count them. Answers with
+    numbers, never with text. Works for 20 seconds at most: "more" means that asking again goes on with the rest."""
+    from .services import clean_notes
+
+    apply = (request.get_json(silent=True) or {}).get("apply", False)
+    if not isinstance(apply, bool):
+        raise APIError("apply must be true or false")
+    return jsonify(clean_notes.run(apply, seconds=20))
