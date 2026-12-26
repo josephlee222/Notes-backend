@@ -167,7 +167,9 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
   "encrypted": null, "ocr_text": null, "created_by_app": null,
   "created_at": "...", "updated_at": "...", "deleted": false, "deleted_at": null }
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
-// /api/auth/me and login/register also return "lock" (opaque client JSON, set via PUT /api/auth/me {lock})
+// /api/auth/me and login/register also return "lock" (opaque client JSON) and "old_locks" (the last five that were
+// removed). PUT /api/auth/me {lock, replaces, same_key}: replaces is the lock the device knows (null: none), else 409
+// lock_changed with the current one; lock: null gets 409 locked_notes with a count while notes are still locked
 ```
 
 ### Public
@@ -248,10 +250,10 @@ Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags
 
 Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
 
-Encrypted notes: set `encrypted` to an opaque ciphertext string (with empty `title`/`content`). While it is set,
-no versions are kept (existing ones are deleted when a note becomes encrypted), the public link and collaborators
-are removed, `share` and adding collaborators return 409, and the note is excluded from search and backlinks.
-Send `encrypted: null` to decrypt.
+Encrypted (locked) notes: set `encrypted` to an opaque ciphertext string (with empty `title`/`content`). When a note
+becomes encrypted its readable versions, public link and collaborators are removed; while it is, sharing endpoints return
+409 and it is left out of search, OCR and embeds. Send `encrypted: null` with the text to decrypt. Edits name the ciphertext
+they were made from: see "Locked notes" under live editing below.
 
 OCR: image uploads get `ocr_status` (`pending` → `done` / `failed`; `skipped` for audio) and `ocr_text`, and each
 note's `ocr_text` holds the text of the images it embeds. `?q=` search includes it. When OCR finishes, affected notes
@@ -344,6 +346,15 @@ note was edited again meanwhile. `sent_hashes` (a list of SHA-256 hex digests) n
 answer never arrived; if the note holds one of them, the client's text is taken as it is. A save takes the
 database's write lock before it reads the note, so saves in the same moment are merged one after the other.
 
+**Locked notes (`app/locked.py`).** A locked note is encrypted on the device: `encrypted` holds its ciphertext, `title`
+and `content` are always empty. The server can't merge two edits of one, so it refuses an edit that wasn't made from what
+it holds: `409` with `code: "note_conflict"` and `note` (the note as it is); the device merges the two and sends the result.
+An edit names what it was made from with `base_encrypted` (the SHA-256 hex digest of the ciphertext) or, for the edit that
+locks a note, `base_title` / `base_content`; `sent_hashes` works for ciphertexts too. Text from a device that hasn't heard
+of a lock gets the same `409`, while a pin or label from there goes in. Locking deletes the note's readable history, its live
+session and its sharing; from then on History keeps encrypted versions (`encrypted` in a version). Without a
+base (earlier versions of the web app) an edit is taken as it comes and what it replaces is kept as a version.
+
 ### Graph, public notebooks, comments
 
 | Method | Path | Body | Response |
@@ -400,7 +411,7 @@ further apart the older they are.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, created_at, size}]}` newest first |
+| GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, encrypted, created_at, size}]}` newest first |
 | GET | `/api/notes/<id>/versions/<vid>` | version |
 | POST | `/api/notes/<id>/versions/<vid>/restore` | note (current text is saved as a version first) |
 

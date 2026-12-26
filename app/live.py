@@ -441,6 +441,14 @@ def leave(user, note_id):
     return jsonify({"ok": True})
 
 
+def forget(note_id):
+    """End a note's live session and drop its copies of the text (it was locked or deleted for good). The caller
+    commits."""
+    for model in (NoteLiveUpdate, NoteLiveDoc, NoteLiveClient):
+        model.query.filter_by(note_id=note_id).delete()
+    doc_cache.drop(note_id)
+
+
 def prune(now=None):
     """Drop live sessions nobody has touched for a day (the note row already holds their text)."""
     now = now or utcnow()

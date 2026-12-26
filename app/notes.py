@@ -1,4 +1,3 @@
-import hashlib
 import json
 import re
 import uuid
@@ -7,6 +6,7 @@ from datetime import timedelta
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db, write_lock
+from .locked import check_edit, text_hash
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
                      utcnow)
 from .note_rows import note_dicts
@@ -144,22 +144,33 @@ def snapshot(note, now, force=False, source=None, new_content=None):
     share it, unless new_content (the text it changes to) takes a lot away.
 
     source: name of the AI app about to edit the note (MCP), shown in History.
+    A locked note's version is its ciphertext (and new_content the new one).
     """
-    if note.encrypted or not (note.title or note.content):
+    held = ("", "", note.encrypted) if note.encrypted else (note.title, note.content, None)
+    if not any(held):
         return
     latest = note.versions.first()
-    if latest and latest.title == note.title and latest.content == note.content:
+    if latest and (latest.title, latest.content, latest.encrypted) == held:
         if source and not latest.source:
             latest.source = source
         return
     interval = timedelta(seconds=current_app.config["VERSION_INTERVAL_SECONDS"])
     if (not force and latest and now - latest.created_at < interval
-            and not (new_content is not None and loses_text(note.content, new_content))):
+            and not (new_content is not None and loses_text(held[2] or note.content, new_content))):
         return
-    db.session.add(NoteVersion(note_id=note.id, title=note.title, content=note.content, created_at=now,
+    db.session.add(NoteVersion(note_id=note.id, title=held[0], content=held[1], encrypted=held[2], created_at=now,
                                source=source))
     db.session.flush()
     _thin_versions(note, current_app.config["MAX_VERSIONS_PER_NOTE"])
+
+
+def _forget_text(note):
+    """Drop every other copy of the note's text: its versions and the live session's document."""
+    from . import live
+
+    for v in note.versions:
+        db.session.delete(v)
+    live.forget(note.id)
 
 
 def purge(note, now):
@@ -176,8 +187,8 @@ def purge(note, now):
     note.color = None
     note.is_template = False
     note.locked = False
-    for v in note.versions:
-        db.session.delete(v)
+    note.encrypted = None
+    _forget_text(note)
     revoke_all_collaborators(note, now)
     note.updated_at = now
     _touch(note, now)
@@ -204,18 +215,13 @@ def delete_for_good(note, now):
         purge(note, now)
 
 
-def text_hash(text):
-    """How a client names a text it sent before (sent_hashes, below)."""
-    return hashlib.sha256((text or "").encode("utf-8", "surrogatepass")).hexdigest()
-
-
 def _merge_base(note, data, new_title, new_content, is_new):
     """A client that says which text its edit started from (base_title / base_content) gets a three-way
     merge instead of last-write-wins, so edits made offline don't wipe what others wrote meanwhile.
 
     sent_hashes: hashes of the texts it sent since that base without getting an answer (the connection dropped).
     When the note holds one of those, the new text was typed on from it: it isn't someone else's edit."""
-    if is_new or note.encrypted or data.get("encrypted"):
+    if is_new:
         return new_title, new_content
     from .merge import merge3
     base_c, base_t = data.get("base_content"), data.get("base_title")
@@ -310,17 +316,31 @@ def _apply(note, data, now, is_new=False, owner=True, mine=None):
         if enc and not note.encrypted:
             if not owner:
                 raise APIError("Only the owner can encrypt this note", 403)
-            for v in note.versions:
-                db.session.delete(v)
             note.share_id = None
             if not is_new:
+                _forget_text(note)
                 revoke_all_collaborators(note, now)
-        note.encrypted = enc
+        elif enc != note.encrypted:
+            named = isinstance(data.get("base_encrypted"), str)
+            if enc or not named:
+                snapshot(note, now, new_content=enc or "", force=not named)
+            else:
+                for v in note.versions:  # unlocked: once the PIN is removed, nothing would open these any more
+                    db.session.delete(v)
+        was_locked, note.encrypted = bool(note.encrypted), enc
+    else:
+        was_locked = bool(note.encrypted)
     new_title = str(data.get("title") or "")[:255] if "title" in data else note.title
     new_content = str(data.get("content") or "") if "content" in data else note.content
-    new_title, new_content = _merge_base(note, data, new_title, new_content, is_new)
+    if note.encrypted:
+        # Never readable text next to the encrypted one, whatever the app sends. (If there is some from before,
+        # it stays: it may be words that are nowhere else.)
+        note.locked = True
+        new_title, new_content = (note.title, note.content) if was_locked else ("", "")
+    else:
+        new_title, new_content = _merge_base(note, data, new_title, new_content, is_new)
     content_changed = new_content != note.content
-    if not is_new and (new_title != note.title or content_changed):
+    if not is_new and not was_locked and not note.encrypted and (new_title != note.title or content_changed):
         snapshot(note, now, new_content=new_content)
     note.title = new_title
     note.content = new_content
@@ -463,25 +483,34 @@ def _upsert(user, note, data, note_id=None):
         db.session.add(note)
         db.session.commit()
         return jsonify(note.to_dict()), 201
+    owner = note.user_id == user.id
+    made_from_this = False
+    if owner and not note.purged:
+        data, made_from_this = check_edit(note, data)
+    before = note.updated_at
     client_updated = parse_dt(data.get("updated_at"), "updated_at")
-    if note.purged or (client_updated and client_updated < note.updated_at):
+    if note.purged or (client_updated and client_updated < before and not made_from_this):
         # Server copy is newer (or permanently deleted): keep it and return it. If the client changed the
         # text from a base it names, merge that text in anyway, so an older offline edit isn't dropped.
         base_c = data.get("base_content")
-        if (not note.purged and isinstance(base_c, str) and "content" in data
+        if not note.purged and note.encrypted and data.get("encrypted"):
+            # (An earlier version of the web app: the text it replaces with ours is still in History.)
+            db.session.add(NoteVersion(note_id=note.id, title="", content="", encrypted=str(data["encrypted"]), created_at=now))
+            db.session.commit()
+        if (not note.purged and not note.encrypted and isinstance(base_c, str) and "content" in data
                 and str(data.get("content") or "") != base_c and note.permission_for(user) in ("owner", "edit")):
             text = ("title", "content", "base_title", "base_content", "sent_hashes")
-            _apply(note, {k: data[k] for k in text if k in data}, now, owner=note.user_id == user.id)
+            _apply(note, {k: data[k] for k in text if k in data}, now, owner=owner)
             note.updated_at = max(note.updated_at, now)
             db.session.commit()
-        if not note.purged and note.user_id != user.id:
+        if not note.purged and not owner:
             # A collaborator's own settings are theirs alone, so the note's age doesn't decide them.
             mine = note.settings_for(user)
             if mine is not None and apply_personal(mine, data, now):
                 db.session.commit()
         return jsonify(note.to_dict()), 200
-    owner = note.user_id == user.id
     _apply(note, data, now, owner=owner, mine=None if owner else note.settings_for(user))
+    note.updated_at = max(note.updated_at, before)
     db.session.commit()
     return jsonify(note.to_dict()), 200
 
@@ -595,19 +624,9 @@ def get_version(user, note_id, version_id):
 @bp.post("/notes/<note_id>/versions/<int:version_id>/restore")
 @login_required
 def restore_version(user, note_id, version_id):
-    note = _get_note(user, note_id, "edit")
-    if note.purged:
-        raise APIError("Note was permanently deleted", 410)
-    v = _get_version(note, version_id)
-    write_lock(note)
-    now = utcnow()
-    snapshot(note, now, force=True)
-    note.title, note.content = v.title, v.content
-    refresh_ocr_text(note)
-    note.updated_at = now
-    _touch(note, now)
-    db.session.commit()
-    return jsonify(note.to_dict())
+    from .services import notes as service
+
+    return jsonify(service.restore_version(user, _get_note(user, note_id, "edit"), version_id).to_dict())
 
 
 # ---- sharing ---------------------------------------------------------------

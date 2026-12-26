@@ -69,7 +69,8 @@ def test_encryption(app, client, user_h):
     assert e["encrypted"] == '{"ct":"abc"}' and e["share_id"] is None and e["collaborator_count"] == 0
     assert client.get(f"/api/notes/{n['id']}/versions", headers=user_h).get_json()["versions"] == []
     client.put(f"/api/notes/{n['id']}", headers=user_h, json={"encrypted": '{"ct":"def"}'})
-    assert client.get(f"/api/notes/{n['id']}/versions", headers=user_h).get_json()["versions"] == []
+    (v,) = client.get(f"/api/notes/{n['id']}/versions", headers=user_h).get_json()["versions"]
+    assert (v["encrypted"], v["title"], v["content"]) == ('{"ct":"abc"}', "", "")
     assert client.post(f"/api/notes/{n['id']}/share", headers=user_h).status_code == 409
     assert client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob"}).status_code == 409
     assert client.get(f"/api/notes/{n['id']}", headers=bob_h).status_code == 404

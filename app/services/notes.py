@@ -238,9 +238,11 @@ def restore_version(user, note, version_id, source=None):
     if v is None or v.note_id != note.id:
         raise APIError("Version not found", 404)
     write_lock(note)
+    if bool(v.encrypted) != bool(note.encrypted):
+        raise APIError("This version can't be restored: the note was locked or unlocked since", 409)
     now = utcnow()
     snapshot(note, now, force=True, source=source)
-    note.title, note.content = v.title, v.content
+    note.title, note.content, note.encrypted = v.title, v.content, v.encrypted
     refresh_ocr_text(note)
     note.updated_at = now
     note.synced_at = now

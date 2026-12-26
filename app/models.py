@@ -55,6 +55,8 @@ class User(db.Model):
     storage_quota = db.Column(db.BigInteger, nullable=True)
     # Opaque client-side lock config (e.g. PBKDF2 PIN hash), stored as JSON text.
     lock_json = db.Column("lock", db.Text, nullable=True)
+    # JSON list of locks that were removed, newest first (app/locked.py).
+    old_locks_json = db.Column("old_locks", db.Text, nullable=True)
     last_seen_at = db.Column(db.DateTime, nullable=True)
     # Bumped on password change / "sign out everywhere"; tokens carry it and older ones are rejected.
     token_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
@@ -284,14 +286,17 @@ class NoteVersion(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     # Set when the version was saved just before an AI app (MCP) edited the note: the app's name.
     source = db.Column(db.String(120), nullable=True)
+    # A version of a locked note: its ciphertext, with no title and content.
+    encrypted = db.Column(db.Text, nullable=True)
 
     def to_dict(self):
         return {
             "id": self.id,
             "title": self.title,
             "content": self.content,
+            "encrypted": self.encrypted,
             "created_at": iso(self.created_at),
-            "size": len(self.content or ""),
+            "size": len(self.encrypted or self.content or ""),
             "source": self.source,
         }
 

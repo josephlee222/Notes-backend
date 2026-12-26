@@ -1,7 +1,7 @@
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import create_access_token
 
-from . import modules
+from . import locked, modules
 from .extensions import db
 from .models import User, check_missing_user
 from .push import drop_subscriptions
@@ -69,12 +69,8 @@ def _check_current_password(user, password, message):
 
 
 def _me(user):
-    import json
     d = user.to_dict()
-    try:
-        d["lock"] = json.loads(user.lock_json) if user.lock_json else None
-    except ValueError:
-        d["lock"] = None
+    d["lock"], d["old_locks"] = locked.lock_of(user), locked.old_locks_of(user)
     d["modules"] = modules.as_list(user)
     return d
 
@@ -101,15 +97,7 @@ def update_me(user):
         drop_subscriptions(user.id, keep=data.get("push_endpoint"))
         password_changed = True
     if "lock" in data:
-        import json
-        lock = data.get("lock")
-        if lock is None:
-            user.lock_json = None
-        else:
-            raw = json.dumps(lock)
-            if len(raw) > 4096:
-                raise APIError("lock is too large")
-            user.lock_json = raw
+        locked.set_lock(user, data)
     db.session.commit()
     out = _me(user)
     if password_changed:

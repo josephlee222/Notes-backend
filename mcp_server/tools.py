@@ -406,7 +406,7 @@ def register(mcp, run, flask_app, cards=None):
             if svc.is_locked(n):
                 raise ToolError(LOCKED)
             call.touched(n.id)
-            vs = n.versions.all()
+            vs = n.versions.filter(NoteVersion.encrypted.is_(None)).all()
             if not vs:
                 return "No saved versions."
             return "\n".join(f"- version {v.id} · {iso(v.created_at)} · {len(v.content or '')} chars · "
