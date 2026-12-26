@@ -174,20 +174,32 @@ CODE = re.compile(r"&#x([0-9A-F]{1,5}|10[0-9A-F]{4});")
 
 
 def _bare(line):
-    return re.sub(r"[\s*_]", "", CODE.sub(lambda m: chr(int(m[1], 16)), line))
+    """The same for a line with codes and without them: the characters themselves (but a line break), spaces after the marks
+    they stand at, _ as *, and no marks around nothing. All else counts: 2 * 3 isn't 23, and making a word bold is an edit."""
+    def spaces_last(m):
+        parts = m[0].split()
+        if len(parts) == 2 and parts[0] == parts[1][::-1]:
+            return " "
+        return "".join(parts) + ("" if parts == [m[0]] else " ")
+
+    line = CODE.sub(lambda m: m[0] if m[1] == "A" else chr(int(m[1], 16)), line)
+    return re.sub(r"[\s*~]+", spaces_last, line.replace("_", "*")).strip()
 
 
-def _without_codes(*texts):
+def _without_codes(base, *texts):
     """The texts to merge (what they started from first), with the lines whose codes are gone in one of them written like
     that in all: nobody edited those, and they must not clash with a line someone did edit."""
-    clean = {_bare(x): x.rstrip("\n") for text in texts for x in _lines(text) if not CODE.search(x)}
+    known = dict.fromkeys(base.split("\n"))
+    written = [x for text in texts for x in text.split("\n") if x and not (x in known and CODE.search(x))]
+    clean = {_bare(x): x for x in sorted(written, key=lambda x: -len(CODE.findall(x)))}  # (the one with the fewest codes)
     new = {}
-    for line in _lines(texts[0]):
+    for line in known:
         if CODE.search(line):
-            found = [clean.get(_bare(part)) for part in line.split("&#xA;")]  # (that was a line break)
+            whole = clean.get(_bare(line))
+            found = [whole] if whole else [clean.get(_bare(part)) for part in line.split("&#xA;")]  # (that was a line break)
             if all(found):
-                new[line] = "\n".join(found) + line[len(line.rstrip("\n")):]
-    return ["".join(new.get(x, x) for x in _lines(text)) for text in texts]
+                new[line] = "\n".join(found)
+    return ["\n".join(new.get(x, x) for x in text.split("\n")) for text in (base, *texts)]
 
 
 def merge3(base, mine, theirs):
