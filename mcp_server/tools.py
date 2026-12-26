@@ -27,7 +27,7 @@ MAX_WRITE = 200_000
 MAX_BATCH = 20
 MAX_IMAGE = 10 * 1024 * 1024
 MAX_ROWS = 30  # of each list in an answer that holds several
-STALE = "That item has changed since the card was shown. Refresh the card and try again."
+STALE = "That item was changed somewhere else since the card was shown, so nothing was saved."
 # A line that opens or closes a code block. (tasks.FENCE takes any such line as a switch, like the web app's task list;
 # a block in ```` that shows a ``` block needs the marks counted.)
 CODE_FENCE = re.compile(r"^\s*(?:>\s*)*(`{3,}+(?!.*`)|~{3,})(.*)$")
