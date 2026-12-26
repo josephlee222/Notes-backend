@@ -1,5 +1,7 @@
 """Custom modules calling the server for the signed-in person (app/modules/custom/rpc.py): consent, permissions,
 the note methods, limits and the audit."""
+import time
+
 import pytest
 
 from app.extensions import db
@@ -188,6 +190,9 @@ def test_list_nested_labels_tasks_and_dates(client, user_h, board):
     assert titles(label="Board", nested=True) == ["Deep", "Plain", "Todo"]
     assert titles(label="Board") == ["Plain"]
     assert titles(label="仕事", nested=True) == ["Japanese"]
+    # Note templates aren't in the app's lists of notes either.
+    template = client.post("/api/notes", headers=user_h, json={"title": "Card", "tags": ["Board/To do"], "is_template": True})
+    assert template.status_code == 201 and titles(label="Board", nested=True) == ["Deep", "Plain", "Todo"]
     assert titles(label="Bo_rd", nested=True) == [] and titles(label="%", nested=True) == []
     assert call(client, user_h, "notes.list", nested="yes").status_code == 400
     assert call(client, user_h, "notes.list", limit=200).status_code == 200
@@ -286,3 +291,30 @@ def test_excerpt_and_picture():
     assert cover(f"![🎤 Voice]({own}.webm)\n![]({own}.jpg)") == own + ".jpg?w=320"
     assert cover(f"![]({own}.gif)") == own + ".gif" and cover("![](data:image/png;base64,AAAA)") is None
     assert cover("no picture") is None
+
+
+def test_due_skips_days_that_do_not_exist(client, user_h, board):
+    allow(client, user_h)
+    make(client, user_h, title="Bills", tags=["Board/To do"],
+         content="- [ ] pay 📅 2026-13-01\n- [ ] ask 📅 2026-06-31\n- [ ] go due:2026-07-02")
+    make(client, user_h, title="Odd", tags=["Board/To do"], content="- [ ] pay 📅 2026-31-12")
+    notes = call(client, user_h, "notes.list", label="Board", nested=True).get_json()["result"]["notes"]
+    assert {n["title"]: n["due"] for n in notes} == {"Bills": "2026-07-02", "Odd": None}
+
+
+def test_odd_text_does_not_hold_up_the_server(app):
+    """Patterns that look ahead without an end take minutes for these."""
+    from app import tasks
+    from app.modules.custom.rpc import cover, excerpt
+
+    n = 100_000
+    texts = ["[" * n, "![" * n, "[[" * n, " " * n + "x", "- [ ] a" + " " * n + "b", "![x](https://e.com/" + "a" * n, "|" * n, "*" * n + "x",
+             "[a](" * n, "- [ ] " + "due: " * n]
+    start = time.perf_counter()
+    with app.test_request_context():
+        for t in texts:
+            excerpt(t), cover(t), tasks.tasks_in(t), tasks.counts(t)
+    assert time.perf_counter() - start < 5
+    assert cover('![A](https://e.com/a.png "t") ') == "https://e.com/a.png" and cover("![A]( <https://e.com/a.png> )") == "https://e.com/a.png"
+    assert excerpt("[x](https://e.com/a_b) y") == "x y"
+    assert tasks.parse_due("Call Tom   📅 2026-07-02 now") == ("2026-07-02", "Call Tom now")

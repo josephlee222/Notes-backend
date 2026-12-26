@@ -13,7 +13,7 @@ from .models import Note
 # Items may sit inside a quote ("> - [ ] ..."), which the web editor also ticks.
 TASK = re.compile(r"^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$")
 FENCE = re.compile(r"^\s*(?:>\s*)*(```|~~~)")
-DUE = re.compile(r"\s*(?:📅\s*|\bdue:\s*)(\d{4}-\d{2}-\d{2})\b")
+DUE = re.compile(r"(?:📅\s*|\bdue:\s*)(\d{4}-\d{2}-\d{2})\b")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The note quick add writes to. The web app makes it with its title in the person's language (tasksNote in the
 # frontend's src/i18n/languages.js), so any of these is that note.
@@ -30,7 +30,7 @@ def parse_due(text):
     m = DUE.search(text)
     if not m:
         return None, text.strip()
-    return m.group(1), (text[:m.start()] + text[m.end():]).strip()
+    return m.group(1), (text[:m.start()].rstrip() + text[m.end():]).strip()
 
 
 def valid_day(value):

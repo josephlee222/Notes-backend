@@ -160,8 +160,8 @@ def note_view(user, n, full, reminders=None):
         reminders = _reminders_on(user)
     out["reminder_at"] = iso(m.reminder_at) if reminders else None
     out["tasks"] = tasks.counts(n.content)
-    out["due"] = min((t["due"] for t in tasks.tasks_in(n.content) if t["due"] and not t["done"]), default=None) \
-        if out["tasks"] else None
+    out["due"] = min((t["due"] for t in tasks.tasks_in(n.content) if not t["done"] and tasks.valid_day(t["due"])),
+                     default=None) if out["tasks"] else None
     if full:
         out["content"] = n.content or ""
     else:
@@ -170,11 +170,12 @@ def note_view(user, n, full, reminders=None):
     return out
 
 
-_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*<?([^\s()<>]+)[^)]*\)")
-_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_WIKI = re.compile(r"\[\[(?:[^\[\]|]*\|)?([^\[\]]*)\]\]")
+# (Every repeat has an end, so a note made of thousands of "[" can't keep the server busy.)
+_IMAGE = re.compile(r"!\[[^\[\]\n]{0,500}\]\([ \t]{0,9}<?([^\s()<>]++)[^()\n]{0,500}\)")
+_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\([^()\n]{0,2000}\)")
+_WIKI = re.compile(r"\[\[(?:[^\[\]|]{0,500}\|)?([^\[\]]{0,500})\]\]")
 _MARKER = re.compile(r"^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+)?")
-_RULE = re.compile(r"^\s*(?:\|?\s*:?-{3,}|[*_]{3,}\s*$)")
+_RULE = re.compile(r"^\s*(?:\|\s*)?(?::?-{3,}|[*_]{3,}\s*$)")
 _AUDIO = re.compile(r"\.(webm|ogg|oga|mp3|m4a|wav|aac|opus)$", re.I)
 _UPLOAD = re.compile(r"/uploads/[0-9a-fA-F-]{36}\.(?:jpe?g|png|webp)$")
 EXCERPT = 200
@@ -273,7 +274,7 @@ def m_notes_list(user, p, ctx):
     if not isinstance(nested, bool):
         raise RpcError("\"nested\" must be true or false")
     notes, total = svc.search(user, text=_text(p, "query", 200) or None, label=_text(p, "label", 200) or None,
-                              nested=nested, archived=archived, limit=limit, offset=offset)
+                              nested=nested, archived=archived, is_template=False, limit=limit, offset=offset)
     ctx["count"] = len(notes)
     return {"notes": note_views(user, notes), "total": total}
 
