@@ -108,6 +108,23 @@ def test_an_answer_that_never_came(client, user_h, diary, held):
     assert held(diary) == ("Diary", "open", None, False)
 
 
+@pytest.mark.parametrize("typed", ["", ", typed on"])
+def test_a_lock_whose_answer_never_came_is_taken_off_again(client, user_h, diary, held, typed):
+    """The device never heard that the note is locked, so it names the text from before as what its edit was made from."""
+    lock(client, user_h, diary)
+    base = {"base_title": "Diary", "base_content": "long private text"}
+    edit = {"title": "Diary", "content": "long private text" + typed, "sent_hashes": [text_hash("E1")], "updated_at": at(1)}
+    for _ in range(2):  # (this answer gets lost too)
+        r = put(client, user_h, diary, **edit, **base)
+        assert r.status_code == 200, r.get_json()
+        assert held(diary) == ("Diary", "long private text" + typed, None, False)
+    # What another device writes next stays when it comes a third time.
+    assert put(client, user_h, diary, title="Mine", content="new text" + typed, updated_at=at(2),
+               base_title="Diary", base_content="long private text" + typed).status_code == 200
+    put(client, user_h, diary, **edit, **base)
+    assert held(diary)[:2] == ("Mine", "new text" + typed)
+
+
 def test_locking_a_note_that_was_edited_meanwhile(client, user_h, diary, held):
     put(client, user_h, diary, title="Diary", content="long private text\nmore", base_title="Diary",
         base_content="long private text")

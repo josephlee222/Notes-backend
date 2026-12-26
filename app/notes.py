@@ -240,13 +240,14 @@ def delete_for_good(note, now):
 SAVES_KEPT = 20
 
 
-def _merge_base(note, data, new_title, new_content, is_new):
+def _merge_base(note, data, new_title, new_content, no_text):
     """A client that says which text its edit started from (base_title / base_content) gets a three-way
     merge instead of last-write-wins, so edits made offline don't wipe what others wrote meanwhile.
 
     sent_hashes: hashes of the texts it sent since that base without getting an answer (the connection dropped).
     When the note holds one of those, the new text was typed on from it: it isn't someone else's edit. A save that comes
-    a second time, because its answer got lost, is in the note already (note.saves_json)."""
+    a second time, because its answer got lost, is in the note already (note.saves_json).
+    no_text: the note has none that could be merged, as it is new or was encrypted until now."""
     from .merge import merge3
     base_c, base_t = data.get("base_content"), data.get("base_title")
     if "content" in data and isinstance(base_c, str):
@@ -255,13 +256,13 @@ def _merge_base(note, data, new_title, new_content, is_new):
         this = at and text_hash(f"{at}\0{base_c}\0{new_content}")[:16]
         if this in saves:
             new_content = note.content
-        elif not is_new and note.content != base_c:
+        elif not no_text and note.content != base_c:
             sent = data.get("sent_hashes")
             if not (isinstance(sent, list) and sent and text_hash(note.content) in sent):
                 new_content = merge3(base_c, note.content, new_content)
         if this:
             note.saves_json = json.dumps([x for x in saves if x != this][1 - SAVES_KEPT:] + [this])
-    if is_new:
+    if no_text:
         return new_title, new_content
     if "title" in data and isinstance(base_t, str) and note.title != base_t and new_title == base_t[:255]:
         new_title = note.title  # only the other side changed the title
@@ -433,7 +434,7 @@ def _apply_text(note, data, now, is_new=False, owner=True):
         note.locked = True
         new_title, new_content = (note.title, note.content) if was_locked else ("", "")
     else:
-        new_title, new_content = _merge_base(note, data, new_title, new_content, is_new)
+        new_title, new_content = _merge_base(note, data, new_title, new_content, is_new or was_locked)
     content_changed = new_content != note.content
     if not is_new and not was_locked and not note.encrypted and (new_title != note.title or content_changed):
         snapshot(note, now, new_content=new_content)
