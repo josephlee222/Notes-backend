@@ -26,6 +26,7 @@ def app(tmp_path):
         "UPLOAD_FOLDER": str(tmp_path / "uploads"),
         "MODULES_DIR": str(tmp_path / "modules"),
         "MODULES_EXT_ORIGIN": EXT,
+        "PUBLIC_URL": "https://notes-api.example.test",
         "FRONTEND_URL": "https://notes.example.test",
         "CORS_ORIGINS": ["https://notes.example.test"],
         "ADMIN_USERNAME": "admin",
@@ -42,7 +43,7 @@ def manifest(**kw):
     m = {"id": "kanban", "name": "Kanban", "version": "1.0.0", "hostApi": 1, "summary": "Boards from checklists",
          "permissions": ["notes.read", "ui"], "slots": [{"type": "page", "title": "Board"},
                                                         {"type": "codeblock", "language": "kanban"}],
-         "network": ["https://api.example.com"]}
+         "network": []}
     m.update(kw)
     return m
 
@@ -204,7 +205,7 @@ def test_unzipped_size_limit(client, admin_h, app):
 
 
 def test_files_are_served_on_the_module_origin(client, admin_h):
-    assert install(client, admin_h, package(files={"index.html": "<h1>Board</h1>", "js/app.js": "1",
+    assert install(client, admin_h, package(manifest(network=["https://api.example.com"]), files={"index.html": "<h1>Board</h1>", "js/app.js": "1",
                                                    "data.json": "{}"})).status_code == 201
     r = client.get("/kanban/1.0.0/", headers=HOST)
     assert r.status_code == 200 and r.data == b"<h1>Board</h1>"
@@ -213,6 +214,10 @@ def test_files_are_served_on_the_module_origin(client, admin_h):
     assert f"script-src {EXT}/kanban/1.0.0/;" in csp
     assert f"connect-src {EXT}/kanban/1.0.0/ https://api.example.com;" in csp
     assert "frame-ancestors https://notes.example.test" in csp and "default-src 'none'" in csp
+    # Pictures: its own, ones uploaded to Notes and from the hosts it declares, not from any website.
+    assert (f"img-src {EXT}/kanban/1.0.0/ data: blob: https://notes-api.example.test/uploads/ "
+            "https://api.example.com;") in csp
+    assert "webrtc 'block'" in csp
     assert r.headers["X-Content-Type-Options"] == "nosniff" and "Set-Cookie" not in r.headers
     assert r.headers["Cache-Control"] == "private, max-age=300, no-transform"  # no Cloudflare Rocket Loader or beacon
     js = client.get("/kanban/1.0.0/js/app.js", headers=HOST)
