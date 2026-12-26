@@ -1,5 +1,6 @@
-"""Locked notes: encrypted versions (note_versions.encrypted) and removed locks (users.old_locks). And the last saves of
-a note (notes.saves), so one that is sent twice counts once
+"""Locked notes: encrypted versions and removed locks; every note: its last saves
+
+note_versions.encrypted, users.old_locks, and notes.saves (so a save that is sent twice counts once).
 
 Also says in the log how many locked notes hold readable text next to their encrypted one, which earlier versions of
 the app could leave behind. It changes none of them.
