@@ -323,7 +323,7 @@ def test_what_counts_as_merging(client, user_h, tags, merged):
 
 
 def test_labels_without_a_note_follow_the_person(client, user_h):
-    url = "/api/me/label-prefs"
+    url = "/api/me/label-prefs?extra=1"
 
     def put(status=200, **prefs):
         r = client.put(url, headers=user_h, json=prefs)
@@ -343,6 +343,16 @@ def test_labels_without_a_note_follow_the_person(client, user_h):
     assert put(extra=[])["extra"] == []
     for bad in ("x", [1], None, [str(i) for i in range(501)]):
         put(400, extra=bad)
+
+
+def test_an_old_web_app_doesnt_take_labels_without_a_note_away(client, user_h):
+    """It sends back all it was given, with what was changed there: here before the label was made on another device."""
+    url = "/api/me/label-prefs"
+    given = client.get(url, headers=user_h).get_json()
+    assert client.put(url, headers=user_h, json={"extra": ["Trip/2027"]}).status_code == 200
+    assert client.put(url, headers=user_h, json={**given, "pinned": ["Work"]}).status_code == 200
+    assert client.get(url + "?extra=1", headers=user_h).get_json() == {"pinned": ["Work"], "colors": {}, "sort": "az",
+                                                                       "extra": ["Trip/2027"]}
 
 
 # ---- what other people can see ------------------------------------------------

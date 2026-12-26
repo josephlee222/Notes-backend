@@ -3,7 +3,7 @@ from .test_social import _note
 
 
 def test_label_prefs_roundtrip_and_validation(client, user_h):
-    assert client.get("/api/me/label-prefs", headers=user_h).get_json() == {"pinned": [], "colors": {}, "sort": "az", "extra": []}
+    assert client.get("/api/me/label-prefs?extra=1", headers=user_h).get_json() == {"pinned": [], "colors": {}, "sort": "az", "extra": []}
     assert client.get("/api/me/label-prefs").status_code == 401
     body = {"pinned": ["travel/Japan 2027", "Travel/japan 2027", " Work "],
             "colors": {"Travel/Japan 2027": "amber", "work": "blue"}, "sort": "used"}
@@ -12,7 +12,7 @@ def test_label_prefs_roundtrip_and_validation(client, user_h):
     want = {"pinned": ["travel/Japan 2027", "Work"], "colors": {"travel/japan 2027": "amber", "work": "blue"},
             "sort": "used", "extra": []}
     assert r.get_json() == want
-    assert client.get("/api/me/label-prefs", headers=user_h).get_json() == want
+    assert client.get("/api/me/label-prefs?extra=1", headers=user_h).get_json() == want
     # PUT replaces everything; missing keys reset to defaults.
     assert client.put("/api/me/label-prefs", headers=user_h, json={"pinned": ["a"]}).get_json() == \
         {"pinned": ["a"], "colors": {}, "sort": "az", "extra": []}
