@@ -168,7 +168,7 @@ def tasks_note(user):
     titles = [t.lower() for t in TASKS_NOTE_TITLES]
     rows = Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.archived.is_(False),
                              Note.is_template.is_(False), db.func.lower(db.func.trim(Note.title)).in_(titles)
-                             ).order_by(Note.updated_at.desc()).all()
+                             ).order_by(Note.edited_at.desc()).all()
     # "Tasks" first, whatever was edited last: another title may just be a note of that name.
     rows.sort(key=lambda n: titles.index(n.title.strip().lower()))
     return next((n for n in rows if not is_locked(n)), None)
@@ -181,7 +181,7 @@ def collect(user, within_labels=None, label=None):
     q = svc.accessible_query(user).filter(Note.deleted_at.is_(None), Note.is_template.is_(False),
                                           Note.locked.is_(False), Note.encrypted.is_(None))
     out = []
-    for n in notes_with_tasks(q).order_by(Note.updated_at.desc()).all():
+    for n in notes_with_tasks(q).order_by(Note.edited_at.desc()).all():
         if not svc.in_labels(n, within_labels) or (label and not svc.has_label(n.tags or [], label)):
             continue
         out.extend((n, t) for t in tasks_in(n.content))

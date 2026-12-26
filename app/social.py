@@ -28,7 +28,7 @@ def build_graph(user, label=None, include_archived=False, keep=None):
     q = _accessible_query(user).filter(Note.deleted_at.is_(None), Note.encrypted.is_(None))
     if not include_archived:
         q = q.filter(Note.archived.is_(False))
-    notes = q.order_by(Note.updated_at.desc()).limit(5000).all()
+    notes = q.order_by(Note.edited_at.desc()).limit(5000).all()
     if keep is not None:
         notes = [n for n in notes if keep(n)]
     by_id = {n.id: n for n in notes}
@@ -65,7 +65,7 @@ def graph(user):
     shown, edges, unresolved, out_deg, in_deg = build_graph(
         user, request.args.get("label"),
         request.args.get("include_archived", "false").lower() in ("1", "true"))
-    nodes = [{"id": n.id, "title": n.title, "tags": n.tags, "color": n.color, "updated_at": iso(n.updated_at),
+    nodes = [{"id": n.id, "title": n.title, "tags": n.tags, "color": n.color, "updated_at": iso(n.edited_at or n.updated_at),
               "links_out": out_deg[n.id], "links_in": in_deg[n.id]} for n in shown]
     return jsonify({"nodes": nodes, "edges": edges, "unresolved": unresolved[:1000]})
 
@@ -89,7 +89,7 @@ def _notebook_notes(nb):
     candidates = Note.query.filter(
         Note.user_id == nb.user_id, Note.deleted_at.is_(None), Note.purged.is_(False), Note.encrypted.is_(None),
         Note.locked.is_(False), Note.archived.is_(False), db.func.lower(Note.tags_json).like(like, escape="\\"),
-    ).order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
+    ).order_by(Note.pinned.desc(), Note.edited_at.desc()).all()
     return [n for n in candidates if _has_label(n.tags, nb.label)]
 
 
@@ -295,7 +295,7 @@ def public_notebook(username, slug):
         "user": _public_user_dict(u),
         "notebook": {k: v for k, v in _nb_dict(nb, count=len(notes)).items() if k != "id"},
         "notes": [{"id": n.id, "title": n.title, "excerpt": _excerpt(n.content), "preview": _preview(n.content),
-                   "tags": n.tags, "updated_at": iso(n.updated_at)} for n in notes],
+                   "tags": n.tags, "updated_at": iso(n.edited_at or n.updated_at)} for n in notes],
         "label_colors": colors_under(u, nb.label),
     })
 
@@ -311,7 +311,7 @@ def public_note(username, slug, note_id):
         "user": _public_user_dict(u),
         "notebook": {k: v for k, v in _nb_dict(nb).items() if k != "id"},
         "note": {"id": note.id, "title": note.title, "content": note.content, "tags": note.tags,
-                 "image_sizes": note.image_sizes, "updated_at": iso(note.updated_at)},
+                 "image_sizes": note.image_sizes, "updated_at": iso(note.edited_at or note.updated_at)},
         "label_colors": colors_under(u, nb.label),
     })
 

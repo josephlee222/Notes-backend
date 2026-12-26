@@ -2,11 +2,12 @@ from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import create_access_token
 
 from . import locked, modules
+from .accounts import delete_account
 from .extensions import db
 from .models import User, check_missing_user
 from .push import drop_subscriptions
-from .utils import (KNOWN, NAME_MAX, APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files,
-                    login_required, record_attempt, record_sign_in, text_field, validate_password, validate_username)
+from .utils import (NAME_MAX, APIError, check_rate_limit, clear_attempts, default_quota, login_required, record_attempt,
+                    record_sign_in, text_field, validate_password, validate_username)
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
@@ -138,8 +139,5 @@ def delete_me(user):
         User.is_admin.is_(True), User.is_active.is_(True), User.id != user.id
     ).count() == 0:
         raise APIError("Cannot delete the last active admin", 400)
-    delete_user_files(user)
-    clear_attempts(KNOWN, user.username)
-    db.session.delete(user)
-    db.session.commit()
+    delete_account(user)
     return jsonify({"ok": True})

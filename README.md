@@ -170,7 +170,10 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
   "archived": false, "color": "amber", "is_template": false, "locked": false,
   "owner_id": 1, "owner_name": "alice", "permission": "owner", "collaborator_count": 0,
   "encrypted": null, "ocr_text": null, "created_by_app": null,
-  "created_at": "...", "updated_at": "...", "deleted": false, "deleted_at": null }
+  "created_at": "...", "updated_at": "...", "edited_at": "...", "deleted": false, "deleted_at": null }
+// updated_at is the note's version: it moves on with every change and is only for syncing and conflict checks.
+// edited_at is when its title or text was last written in: what people see and lists sort by. Pins, labels, colours,
+// reminders, archive, trash, restoring from Trash, sharing, locking and unlocking never move it.
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
 // /api/auth/me and login/register also return "lock" (opaque client JSON) and "old_locks" (the last five that were
 // removed). PUT /api/auth/me {lock, replaces, same_key}: replaces is the lock the device knows (null: none), else 409
@@ -198,7 +201,7 @@ Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwo
 |---|---|---|---|
 | GET | `/api/auth/me` | | `user` |
 | PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?, push_endpoint?}` | `user` |
-| DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data |
+| DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data. People its notes were shared with get `revoked: true` for them at their next sync (the same when an admin deletes it) |
 | POST | `/api/auth/logout-all` | `{keep_current?: true, push_endpoint?}` | `{ok, token?}`: signs out every other device |
 
 Changing the password via `PUT /api/auth/me` signs out all other devices and returns a new `token` for this
@@ -214,20 +217,37 @@ subscription is forgotten.
 |---|---|---|---|
 | GET | `/api/notes` | | `{notes, server_time}`: non-deleted notes (`?include_deleted=true` for all) |
 | GET | `/api/notes?since=<server_time>` | | `{notes, server_time}`: every note changed on the server after `since`, **including tombstones**. It looks `SYNC_OVERLAP` (10) seconds further back, for notes that were being saved during the last sync, so a note can come twice |
-| PUT | `/api/notes/<uuid>` | `{title?, content?, pinned?, deleted?, created_at?, updated_at?}` | 201 created / 200 stored note |
+| PUT | `/api/notes/<uuid>` | `{title?, content?, pinned?, deleted?, created_at?, updated_at?, edited_at?, base_...}` | 201 created / 200 stored note; 404 for an unknown id without a title or text |
 | POST | `/api/notes` | same, plus optional `id` | 201 / 200 |
 | PATCH | `/api/notes/<uuid>` | partial fields | 200 |
 | GET | `/api/notes/<uuid>` | | note |
 | DELETE | `/api/notes/<uuid>` | | soft-deleted note (`deleted: true`) |
+| POST | `/api/notes/settings` | `{items: [{id, <the changed settings>, base_settings, settings_at?}]}`, up to 500 | `{notes: [{id, updated_at, edited_at, deleted_at, reminder_sent, <the settings>}], errors: [{id, status, error}]}` |
 
 Sync model:
 
 - Clients generate note ids (UUIDv4) so notes can be created offline; `PUT` is an upsert.
-- Last write wins on `updated_at`: if the client sends an `updated_at` older than the stored one, the server keeps
-  its copy and returns it with 200. **Always replace the local copy with the response body.**
-  What the owner set in the last minute (trash, labels, a pin...) still counts while others type in the note in live
-  editing: every letter makes the note newer, but not its settings.
-  Client timestamps in the future are clamped to server time.
+- An edit says what it was made from, and the server works what was changed on the device into the note as it is now:
+  the text by `base_title` / `base_content` (see "Offline edits" below), the settings by `base_settings`. **Always replace
+  the local copy with the response body.** Client timestamps in the future are clamped to server time.
+- **Settings and `base_settings`.** `pinned`, `archived`, `color`, `tags`, `reminder_at`, `is_template` and `deleted` are a
+  note's settings (someone it is shared with has only the first five, their own). `base_settings` holds them as the client
+  last got them from the server. Only one that differs from its base counts as changed, whatever the clocks say, so a
+  device that hasn't heard of a new pin or label never takes it away:
+  - pinned, archived, template and trash take the value that was sent;
+  - labels are added, removed and respelled one by one, on the ones the note has now;
+  - a colour or reminder that was changed on two devices is the later one's, by `settings_at` (when a setting was last
+    changed on the device).
+
+  If anything of the note changed, `updated_at` becomes the server's time; if nothing did, the note stays as it is and
+  nobody hears of it. `POST /api/notes/settings` does the same for many notes at once, without their text: locked notes
+  are fine too, and view access is enough for your own five. Errors are per note: 404 (unknown, or not shared with you:
+  send the whole note), 403 (a template or the trash, for someone else's note), 410 (deleted forever).
+- `edited_at` in a `PUT` is when the text was last changed on the device. It counts only when the text really changes, and
+  never moves the note's back or into the future. A client that sends none has its `updated_at` taken for it.
+- Without `base_settings` (web apps from before Dec 2026) last write wins on `updated_at`: if it is older than the stored
+  one, the server keeps its settings. What the owner set in the last minute (trash, labels, a pin...) still counts while
+  others type in the note in live editing: every letter makes the note newer, but not its settings.
 - `since` is compared against a server-side change time, not the client's `updated_at`, so edits made offline with
   older timestamps are still picked up by other devices. Store the `server_time` from each `GET /api/notes`
   response and pass it as the next `since`.
@@ -249,12 +269,12 @@ It is set once when the note is created over MCP and can't be changed through th
 | Method | Path | Body | Response |
 |---|---|---|---|
 | POST | `/api/notes/bulk` | `{ids, action, value?}` | `{notes: [updated], errors: [{id, error, status}]}` |
-| GET | `/api/notes/<id>/backlinks` | | `{notes: [{id, title, updated_at}]}` |
-| GET | `/api/notes/resolve?title=X` | | note (by case-insensitive title or id), 404 if none |
-| GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/updated in range]}` (default ±31 days) |
+| GET | `/api/notes/<id>/backlinks` | | `{notes: [{id, title, updated_at, edited_at}]}`, last edited first |
+| GET | `/api/notes/resolve?title=X` | | note (by case-insensitive title or id; the last edited of several), 404 if none |
+| GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/edited in range]}` (default ±31 days) |
 
 Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags` / `remove_tags` (value: string[]),
-`set_folder` (value, now adds it as a label), `delete`, `restore`, `purge` (the last three need ownership). Up to 500 ids.
+`set_folder` (value, now adds it as a label), `delete`, `restore`, `purge` (the last four need ownership). Up to 500 ids.
 
 Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
 
@@ -336,7 +356,7 @@ One update can be up to 2 MB.
 
 The server copies the merged text into the note (so `?since` sync, search and history see it), so a live editor
 leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
-the Android app, an AI app) are merged into the live document with a three-way merge against the text they
+an AI app, a module) are merged into the live document with a three-way merge against the text they
 started from; where they overlap live edits, both are kept (the outside edit's lines are added, nothing is
 dropped). History keeps the text from before a live session, then one version every 10 minutes and before a lot is deleted, named `Live: alice, bob` after who typed next. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
@@ -359,7 +379,7 @@ and `content` are always empty. The server can't merge two edits of one, so it r
 it holds: `409` with `code: "note_conflict"` and `note` (the note as it is); the device merges the two and sends the result.
 An edit names what it was made from with `base_encrypted` (the SHA-256 hex digest of the ciphertext) or, for the edit that
 locks a note, `base_title` / `base_content`; `sent_hashes` works for ciphertexts too. An edit made from what the server holds
-is taken even when its `updated_at` is older (its pin, labels and so on aren't then). Text from a device that hasn't heard
+is taken even when its `updated_at` is older (its pin, labels and so on only with `base_settings`). Text from a device that hasn't heard
 of a lock gets the same `409`, while a pin or label from there goes in. Locking deletes the note's readable history, its live
 session and its sharing; from then on History keeps encrypted versions (`encrypted` in a version). Without a
 base (earlier versions of the web app) an edit is taken as it comes and what it replaces is kept as a version.
@@ -384,6 +404,8 @@ base (earlier versions of the web app) an edit is taken as it comes and what it 
 | GET | `/api/public/og/u/<username>[/<slug>[/<note_id>]]` | | `text/html` link-preview page (Open Graph / Twitter tags) for crawlers |
 
 Public notebook notes also include `preview`: the raw Markdown cut to 10 lines / 600 characters.
+
+In the graph, public notebooks and shared links, a note's `updated_at` is its `edited_at`.
 
 A notebook publishes the owner's notes tagged with its label or a nested `label/...`, excluding deleted,
 archived, locked and encrypted notes. Public endpoints allow any origin, are cached for 60 s and are limited to
@@ -418,6 +440,9 @@ always when a lot of text goes (everything, or more than 200 characters and 30%)
 beyond that the one closest to its neighbours for its age goes, so versions stay close together near now and get
 further apart the older they are. One from just before a lot was deleted stays longer.
 
+Versions take edit rights (403 with view access). Someone a note is shared with sees and restores only the versions from
+after they were added: what the owner took out before sharing it is not theirs to see.
+
 | Method | Path | Response |
 |---|---|---|
 | GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, encrypted, created_at, size}]}` newest first; with `?brief=1` `preview` (the first 200 characters) instead of a `content` that isn't empty |
@@ -433,20 +458,22 @@ further apart the older they are. One from just before a lot was deleted stays l
 | DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note. A note that isn't in Trash and has text, history or collaborators goes to Trash instead (`deleted`, not `purged`), unless `?trashed=1` says the person deleted it from Trash |
 | DELETE | `/api/trash` | `{purged: n}` |
 
-A purged note stays as a tombstone (`deleted: true, purged: true`, content wiped) so other devices sync the
-removal. Writes to a purged note are ignored.
+A purged note stays as a tombstone (`deleted: true, purged: true`) so other devices sync the removal: its id and dates.
+Everything else is wiped: title and text, labels and settings, the encrypted text, versions, live editing's copy, comments,
+the text and sizes of its pictures. Writes to a purged note are ignored.
 
 ### Export and import
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/export` | | zip: `notes/[folder/]<title>.md` with YAML front matter, plus `images/` |
+| GET | `/api/export` | | zip: `notes/[folder/]<title>.md` with YAML front matter (title, tags, pinned, reminder, `created_at`, `edited_at`, `updated_at`), plus `images/` |
 | POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names]}` |
 
-Imports always create new notes. Images in an export zip are re-uploaded, by the same rules as `/api/uploads?kind=file`,
-and links rewritten. Notes are saved 50 at a time, so others can save in between. A zip may hold 20,000 files and unpack
-to 300 MB and 200 times its own size (413); a note may have 2,000,000 characters and a file `MAX_UPLOAD_MB`. Files that
-are too large, damaged or don't fit in the person's storage are left out and named in `skipped`.
+Imports always create new notes, dated as they were last edited (`edited_at`, or `updated_at` in older exports). Images
+in an export zip are re-uploaded, by the same rules as `/api/uploads?kind=file`, and links rewritten. Notes are saved 50
+at a time, so others can save in between. A zip may hold 20,000 files and unpack to 300 MB and 200 times its own size
+(413); a note may have 2,000,000 characters and a file `MAX_UPLOAD_MB`. Files that are too large, damaged or don't fit in
+the person's storage are left out and named in `skipped`.
 
 ### Reminders (Web Push)
 
@@ -473,7 +500,7 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/uploads` | multipart, field `file` (jpeg/png/gif/webp, max 10 MB; 413 over quota) | 201 `{id, url, filename, original_name, mime_type, size, created_at}` |
+| POST | `/api/uploads` | multipart, field `file` (jpeg/png/gif/webp, max `MAX_UPLOAD_MB`, 25; 413 over quota) | 201 `{id, url, filename, original_name, mime_type, size, created_at}` |
 | GET | `/api/uploads` | | `{images: [...]}` for the current user |
 | DELETE | `/api/uploads/<id>` | | `{ok: true}` |
 

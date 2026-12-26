@@ -141,6 +141,46 @@ def test_deleted_forever_before_the_server_heard_of_the_trash(client, user_h):
     assert r["purged"] and versions(client, user_h, nid) == []
 
 
+@pytest.mark.parametrize("how", ["permanent", "bulk", "trash"])
+def test_deleted_forever_leaves_nothing_of_the_note(app, client, user_h, how):
+    bob = _reg(client, "bob")
+    nid = client.post("/api/notes", headers=user_h, json={
+        "title": "secret", "content": "secret", "tags": ["secret"], "color": "red", "pinned": True, "archived": True,
+        "is_template": True, "reminder_at": "2026-01-01T00:00:00Z"}).get_json()["id"]
+    url = f"/api/notes/{nid}"
+    client.post(f"{url}/collaborators", json={"username": "bob"}, headers=user_h)
+    client.post(f"{url}/comments", json={"body": "secret", "anchor": "secret"}, headers=bob)
+    client.post(f"{url}/presence", headers=bob)
+    ed = Ed(client, user_h, nid)
+    ed.poll()
+    ed.type(0, "more ")
+    ed.poll()
+    client.post(f"{url}/share", headers=user_h)
+    with app.app_context():
+        n = db.session.get(Note, nid)
+        n.ocr_text, n.image_sizes_json, n.created_by_app = "secret", '{"secret.png":[1,1]}', "Secret app"
+        n.reminder_sent_at = n.settings_at = utcnow()
+        n.saves_json, n.folder = '["secret"]', "secret"
+        db.session.commit()
+    client.delete(url, headers=user_h)
+    if how == "permanent":
+        gone = client.delete(f"{url}/permanent", headers=user_h).get_json()
+        assert gone["purged"] and gone["comment_count"] == 0 and gone["ocr_text"] is None
+    elif how == "bulk":
+        client.post("/api/notes/bulk", json={"ids": [nid], "action": "purge"}, headers=user_h)
+    else:
+        client.delete("/api/trash", headers=user_h)
+    with app.app_context():
+        n = db.session.get(Note, nid)
+        # What is left is what tells other devices that the note is gone. (A new column has to be cleared too, or join these.)
+        kept = {c.key: getattr(n, c.key) for c in db.inspect(Note).column_attrs}
+        kept = {k: v for k, v in kept.items() if v not in (None, "", False, "[]")}
+        assert set(kept) == {"id", "user_id", "created_at", "updated_at", "edited_at", "synced_at", "deleted_at", "purged"}
+        for table in db.metadata.sorted_tables:
+            if "note_id" in table.c and table.name != "access_revocations":
+                assert db.session.query(table).filter(table.c.note_id == nid).count() == 0, table.name
+
+
 # ---- limits ----------------------------------------------------------------
 
 def test_long_labels_stay_whole_and_a_rename_never_joins_two(client, user_h):

@@ -149,7 +149,8 @@ def note_views(user, notes):
 def note_view(user, n, full, reminders=None):
     """A note as modules see it: all of it, or with an excerpt. A locked one has neither title nor text."""
     m = n.settings_for(user) or n
-    out = {"id": n.id, "updated_at": iso(n.updated_at), "created_at": iso(n.created_at), "tags": m.tags,
+    out = {"id": n.id, "updated_at": iso(n.updated_at), "edited_at": iso(n.edited_at or n.updated_at),
+           "created_at": iso(n.created_at), "tags": m.tags,
            "pinned": bool(m.pinned), "archived": bool(m.archived), "color": m.color,
            "permission": n.permission_for(user), "shared": n.user_id != user.id, "locked": svc.is_locked(n)}
     if out["locked"]:

@@ -124,9 +124,9 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
     elif shared_with_me is False:
         q = q.filter(Note.user_id == user.id)
     if updated_after is not None:
-        q = q.filter(Note.updated_at > updated_after)
+        q = q.filter(Note.edited_at > updated_after)
     total = q.count()
-    notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).offset(offset).limit(limit).all()
+    notes = q.order_by(Note.pinned.desc(), Note.edited_at.desc()).offset(offset).limit(limit).all()
     return prefetch_notes(notes, user), total
 
 
@@ -230,13 +230,28 @@ def restore(user, note):
     return note
 
 
+def versions_for(user, note):
+    """The old versions of a note this person may read and restore, newest first (a query). That takes edit rights, and
+    someone it is shared with has those from after they were added: what was taken out before is not theirs to see."""
+    if note.permission_for(user) not in ("owner", "edit"):
+        raise APIError("You only have view access", 403)
+    if note.user_id == user.id:
+        return note.versions
+    return note.versions.filter(NoteVersion.created_at > note.settings_for(user).created_at)
+
+
+def version_for(user, note, version_id):
+    v = versions_for(user, note).filter(NoteVersion.id == version_id).first()
+    if v is None:
+        raise APIError("Version not found", 404)
+    return v
+
+
 def restore_version(user, note, version_id, source=None):
     from ..notes import refresh_ocr_text, snapshot
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
-    v = db.session.get(NoteVersion, version_id)
-    if v is None or v.note_id != note.id:
-        raise APIError("Version not found", 404)
+    v = version_for(user, note, version_id)
     write_lock(note)
     if bool(v.encrypted) != bool(note.encrypted):
         raise APIError("This version can't be restored: the note was locked or unlocked since", 409)
@@ -244,7 +259,7 @@ def restore_version(user, note, version_id, source=None):
     snapshot(note, now, force=True, source=source)
     note.title, note.content, note.encrypted = v.title, v.content, v.encrypted
     refresh_ocr_text(note)
-    note.updated_at = now
+    note.updated_at = note.edited_at = now
     note.synced_at = now
     db.session.commit()
     return note
@@ -303,7 +318,7 @@ def backlinks(user, note):
     q = _live_accessible(user).filter(Note.id != note.id, db.or_(*[Note.content.ilike(p, escape="\\") for p in pats]))
     out = []
     targets = {note.id.lower(), (note.title or "").strip().lower()} - {""}
-    for n in q.order_by(Note.updated_at.desc()).limit(200).all():
+    for n in q.order_by(Note.edited_at.desc()).limit(200).all():
         found = {m.strip().lower() for m in WIKI_LINK.findall(n.content or "")}
         if found & targets:
             out.append(n)
