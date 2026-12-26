@@ -130,6 +130,46 @@ def test_editing_a_locked_note_that_was_unlocked_elsewhere(client, user_h, diary
     assert r.status_code == 409 and held(diary)[1] == "open"
 
 
+def test_two_devices_lock_the_same_note(client, user_h, diary, held):
+    # Each from the readable text, the second with words of its own in it.
+    lock(client, user_h, diary)
+    for seconds in (5, -60):
+        r = put(client, user_h, diary, encrypted="LAPTOP", base_title="Diary", base_content="long private text",
+                updated_at=at(seconds))
+        assert r.status_code == 409 and r.get_json()["note"]["encrypted"] == "E1"
+    assert held(diary) == ("", "", "E1", True)
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_an_older_edit_leaves_newer_settings_alone(client, user_h, diary, held, locked):
+    # Typed offline (or locked there), and meanwhile the note got a colour on another device.
+    if locked:
+        lock(client, user_h, diary, updated_at=at(-90))
+    base = {"base_encrypted": text_hash("E1")} if locked else {"base_title": "Diary", "base_content": "long private text"}
+    client.patch(f"/api/notes/{diary}", headers=user_h, json={"color": "red"})
+    before = client.get(f"/api/notes/{diary}", headers=user_h).get_json()["updated_at"]
+    d = put(client, user_h, diary, encrypted="E2", updated_at=at(-60), **base).get_json()
+    assert held(diary) == ("", "", "E2", True) and d["color"] == "red" and d["updated_at"] >= before
+
+
+@pytest.mark.parametrize("nothing", [False, 0, "", [], {}])
+def test_an_empty_ciphertext_locks_nothing(client, user_h, diary, held, nothing):
+    r = put(client, user_h, diary, title="Diary", content="text", encrypted=nothing, base_title="Diary",
+            base_content="long private text", updated_at=at(5))
+    assert r.status_code == 200 and held(diary) == ("Diary", "text", None, False)
+
+
+def test_odd_values(client, user_h, diary, held):
+    lock(client, user_h, diary)
+    for odd in ({"base_encrypted": 7}, {"base_encrypted": text_hash("E1"), "sent_hashes": "E1"}, {"sent_hashes": [None, {}]},
+                {"base_content": ["x"]}, {"base_title": 3, "base_encrypted": "x"}):
+        assert put(client, user_h, diary, encrypted={"ct": "E2"}, **odd).status_code in (200, 409)
+        assert held(diary)[:2] == ("", "")
+    assert held(diary)[2] == '{"ct": "E2"}'
+    for seconds in (5, -60):
+        assert put(client, user_h, diary, encrypted="x" * 5_000_001, updated_at=at(seconds)).status_code == 413
+
+
 def test_history_of_a_locked_note_is_encrypted(app, client, user_h, diary):
     versions = lambda: client.get(f"/api/notes/{diary}/versions", headers=user_h).get_json()["versions"]  # noqa: E731
     app.config["VERSION_INTERVAL_SECONDS"] = 0
@@ -157,6 +197,14 @@ def test_an_earlier_app_version_that_names_no_base(client, user_h, diary, held):
     assert d["encrypted"] is None and d["content"] == "open" and "PHONE" in versions()
 
 
+def test_edits_that_come_too_late_do_not_fill_the_history(app, client, user_h, diary):
+    app.config["MAX_VERSIONS_PER_NOTE"] = 4
+    lock(client, user_h, diary)
+    for i in range(8):
+        put(client, user_h, diary, encrypted=f"LATE {i}", updated_at=at(-60))
+    assert len(client.get(f"/api/notes/{diary}/versions", headers=user_h).get_json()["versions"]) == 4
+
+
 def test_locking_leaves_no_readable_copy(app, client, user_h, diary, held):
     def left(model):
         with app.app_context():
@@ -182,6 +230,40 @@ def test_a_second_device_cant_replace_the_key(client, user_h):
     changed = {**LOCK, "salt": "new pin"}
     assert lock_me(client, user_h, changed, replaces=LOCK, same_key=True).get_json()["lock"] == changed
     assert client.get("/api/auth/me", headers=user_h).get_json()["old_locks"] == []
+
+
+def test_a_change_of_the_lock_that_is_sent_twice(client, user_h):
+    """The first answer never came, so the app asks again."""
+    changed = {**LOCK, "salt": "new pin"}
+    for _ in range(2):
+        assert lock_me(client, user_h, LOCK, replaces=None).status_code == 200
+    for _ in range(2):
+        assert lock_me(client, user_h, changed, replaces=LOCK, same_key=True).get_json()["lock"] == changed
+    for _ in range(2):
+        assert lock_me(client, user_h, None, replaces=changed).get_json()["old_locks"] == [changed]
+
+
+def test_a_key_gets_its_name(client, user_h):
+    unnamed = {k: v for k, v in LOCK.items() if k != "kid"}
+    lock_me(client, user_h, unnamed, replaces=None)
+    assert lock_me(client, user_h, LOCK, replaces=unnamed, same_key=True).get_json()["lock"] == LOCK
+    # Another device hasn't heard of the name yet: it still is the same lock.
+    changed = {**LOCK, "salt": "new pin"}
+    assert lock_me(client, user_h, changed, replaces=unnamed, same_key=True).get_json()["lock"] == changed
+
+
+def test_old_locks_and_encrypted_versions_are_nobody_elses(client, user_h, diary):
+    lock_me(client, user_h, LOCK, replaces=None)
+    lock_me(client, user_h, None, replaces=LOCK)
+    lock(client, user_h, diary)
+    put(client, user_h, diary, encrypted="E2", base_encrypted=text_hash("E1"))
+    client.post("/api/auth/register", json={"username": "nosy", "password": "password123"})
+    token = client.post("/api/auth/login", json={"username": "nosy", "password": "password123"}).get_json()["token"]
+    nosy = {"Authorization": f"Bearer {token}"}
+    (v,) = client.get(f"/api/notes/{diary}/versions", headers=user_h).get_json()["versions"]
+    for path in (f"notes/{diary}", f"notes/{diary}/versions", f"notes/{diary}/versions/{v['id']}"):
+        assert client.get(f"/api/{path}", headers=nosy).status_code == 404
+    assert client.get("/api/auth/me", headers=nosy).get_json()["old_locks"] == []
 
 
 def test_a_lock_from_before_encryption_can_be_upgraded(app, client, user_h):

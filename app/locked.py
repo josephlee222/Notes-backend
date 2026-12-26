@@ -21,6 +21,7 @@ from .models import Note
 from .utils import APIError
 
 OLD_LOCKS = 5
+MAX_ENCRYPTED = 5_000_000
 TEXT = ("title", "content")
 
 
@@ -39,37 +40,44 @@ def _conflict(note):
     return _refusal("This note was locked or changed on another device", "note_conflict", note=note.to_dict())
 
 
+def ciphertext(value):
+    """What a client sent as `encrypted`, as it is stored: a string, or None when the note isn't locked."""
+    if value and not isinstance(value, str):
+        value = json.dumps(value)
+    if value and len(value) > MAX_ENCRYPTED:
+        raise APIError("encrypted payload is too large", 413)
+    return value or None
+
+
 def check_edit(note, data):
     """An owner's edit of a note that is locked, or that locks or unlocks it: (what of it to apply, made from what the
     note holds now?). When it was, it counts whatever the clocks say. Raises 409 when applying it would lose something."""
-    new, base, base_text = data.get("encrypted"), data.get("base_encrypted"), data.get("base_content")
+    new, base, base_text = ciphertext(data.get("encrypted")), data.get("base_encrypted"), data.get("base_content")
     if not (note.encrypted or new or isinstance(base, str)):
         return data, False
     sent = data.get("sent_hashes") if isinstance(data.get("sent_hashes"), list) else []
     text, was = (data.get("title") or "", data.get("content") or ""), (data.get("base_title") or "", base_text)
+    named = isinstance(base, str) or isinstance(base_text, str)
     if not note.encrypted:
         # About to be locked, or edited where it was still locked.
         held = (note.title, note.content)
         if text_hash(note.content) in sent or (held == text if isinstance(base, str) and not new else held == was):
             return data, True
-        if isinstance(base, str) or isinstance(base_text, str):
+        if named:
             raise _conflict(note)
         return data, False
     now = text_hash(note.encrypted)
     if new == note.encrypted or now == base or now in sent:
         return data, True
-    if isinstance(base, str):
+    if not new and not isinstance(base, str):
+        if not any(k in data for k in (*TEXT, "encrypted")):
+            return data, False
+        if named and text == was:
+            # From a device that hasn't heard of the lock: its settings are fine, its text can't go in.
+            return {k: v for k, v in data.items() if k not in (*TEXT, "locked", "encrypted")}, False
+    if named or "encrypted" not in data:
         raise _conflict(note)
-    if new or not any(k in data for k in (*TEXT, "encrypted")):
-        return data, False
-    if isinstance(base_text, str):
-        # From a device that hasn't heard of the lock. Its settings are fine, its text can't go in.
-        if text != was:
-            raise _conflict(note)
-        return {k: v for k, v in data.items() if k not in (*TEXT, "locked", "encrypted")}, False
-    if "encrypted" in data:
-        return data, False  # "Remove lock" in an earlier version of the web app
-    raise _conflict(note)
+    return data, False  # an earlier version of the web app: an edit, or "Remove lock"
 
 
 def _loads(raw, default):
@@ -88,6 +96,13 @@ def old_locks_of(user):
     return _loads(user.old_locks_json, [])
 
 
+def _same(a, b):
+    """Whether two locks are one. The key's name (kid) doesn't count: a device adds it to a lock from before keys had
+    one, and others may not have heard of that yet."""
+    a, b = ({k: v for k, v in x.items() if k != "kid"} if isinstance(x, dict) else x for x in (a, b))
+    return a == b
+
+
 def set_lock(user, data):
     """PUT /auth/me {lock, replaces, same_key}: replaces is the lock this device knows (null: none), same_key says that
     the new one opens the same notes."""
@@ -97,7 +112,9 @@ def set_lock(user, data):
     if raw and len(raw) > 4096:
         raise APIError("lock is too large")
     has_key = isinstance(now, dict) and bool(now.get("wrapped"))
-    if data["replaces"] != now if "replaces" in data else (has_key and new is not None):
+    if new == now:
+        return  # sent twice: the first answer never arrived
+    if not _same(data["replaces"], now) if "replaces" in data else (has_key and new is not None):
         raise _refusal("Your PIN was set or changed on another device. Reload the app and try again", "lock_changed",
                        lock=now, old_locks=old_locks_of(user))
     if has_key and new is None:

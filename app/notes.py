@@ -6,7 +6,7 @@ from datetime import timedelta
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db, write_lock
-from .locked import check_edit, text_hash
+from .locked import check_edit, ciphertext, text_hash
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NotePresence, NoteVersion, User, iso,
                      utcnow)
 from .note_rows import note_dicts
@@ -168,7 +168,11 @@ def snapshot(note, now, force=False, source=None, new_content=None):
     if (not force and latest and now - latest.created_at < interval
             and not (new_content is not None and loses_text(held[2] or note.content, new_content))):
         return
-    db.session.add(NoteVersion(note_id=note.id, title=held[0], content=held[1], encrypted=held[2], created_at=now,
+    _add_version(note, now, *held, source=source)
+
+
+def _add_version(note, now, title, content, encrypted, source=None):
+    db.session.add(NoteVersion(note_id=note.id, title=title, content=content, encrypted=encrypted, created_at=now,
                                source=source))
     db.session.flush()
     _thin_versions(note, current_app.config["MAX_VERSIONS_PER_NOTE"])
@@ -254,6 +258,8 @@ OWNER_FIELDS = ("folder", "is_template", "locked", "encrypted")
 # A new note whose reminder is from before its last edit comes from an import: the reminder stays on it but has had its
 # turn. One made offline still rings when it arrives late, since its reminder was ahead when it was written.
 PAST_REMINDER = timedelta(minutes=5)
+# What an edit of a locked note says about its text.
+LOCKED_TEXT = ("title", "content", "locked", "encrypted", "base_title", "base_content", "base_encrypted", "sent_hashes")
 
 
 def apply_personal(target, data, now):
@@ -316,13 +322,7 @@ def _apply(note, data, now, is_new=False, owner=True, mine=None):
         if flag in data:
             setattr(note, flag, bool(data.get(flag)))
     if "encrypted" in data:
-        enc = data.get("encrypted")
-        if enc is not None and not isinstance(enc, str):
-            import json as _json
-            enc = _json.dumps(enc)
-        enc = enc or None
-        if enc and len(enc) > 5_000_000:
-            raise APIError("encrypted payload is too large", 413)
+        enc = ciphertext(data.get("encrypted"))
         if enc and not note.encrypted:
             if not owner:
                 raise APIError("Only the owner can encrypt this note", 403)
@@ -494,18 +494,20 @@ def _upsert(user, note, data, note_id=None):
         db.session.commit()
         return jsonify(note.to_dict()), 201
     owner = note.user_id == user.id
-    made_from_this = False
+    client_updated = parse_dt(data.get("updated_at"), "updated_at")
+    older = bool(client_updated and client_updated < note.updated_at)
     if owner and not note.purged:
         data, made_from_this = check_edit(note, data)
-    before = note.updated_at
-    client_updated = parse_dt(data.get("updated_at"), "updated_at")
-    if note.purged or (client_updated and client_updated < before and not made_from_this):
+        if made_from_this and older:
+            # Its text counts whatever the clocks say; the note's settings were changed since.
+            data, older = {k: data[k] for k in LOCKED_TEXT if k in data}, False
+    if note.purged or older:
         # Server copy is newer (or permanently deleted): keep it and return it. If the client changed the
         # text from a base it names, merge that text in anyway, so an older offline edit isn't dropped.
         base_c = data.get("base_content")
         if not note.purged and note.encrypted and data.get("encrypted"):
             # (An earlier version of the web app: the text it replaces with ours is still in History.)
-            db.session.add(NoteVersion(note_id=note.id, title="", content="", encrypted=str(data["encrypted"]), created_at=now))
+            _add_version(note, now, "", "", ciphertext(data["encrypted"]))
             db.session.commit()
         if (not note.purged and not note.encrypted and isinstance(base_c, str) and "content" in data
                 and str(data.get("content") or "") != base_c and note.permission_for(user) in ("owner", "edit")):
@@ -520,7 +522,6 @@ def _upsert(user, note, data, note_id=None):
                 db.session.commit()
         return jsonify(note.to_dict()), 200
     _apply(note, data, now, owner=owner, mine=None if owner else note.settings_for(user))
-    note.updated_at = max(note.updated_at, before)
     db.session.commit()
     return jsonify(note.to_dict()), 200
 

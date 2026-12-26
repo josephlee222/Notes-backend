@@ -350,7 +350,8 @@ database's write lock before it reads the note, so saves in the same moment are 
 and `content` are always empty. The server can't merge two edits of one, so it refuses an edit that wasn't made from what
 it holds: `409` with `code: "note_conflict"` and `note` (the note as it is); the device merges the two and sends the result.
 An edit names what it was made from with `base_encrypted` (the SHA-256 hex digest of the ciphertext) or, for the edit that
-locks a note, `base_title` / `base_content`; `sent_hashes` works for ciphertexts too. Text from a device that hasn't heard
+locks a note, `base_title` / `base_content`; `sent_hashes` works for ciphertexts too. An edit made from what the server holds
+is taken even when its `updated_at` is older (its pin, labels and so on aren't then). Text from a device that hasn't heard
 of a lock gets the same `409`, while a pin or label from there goes in. Locking deletes the note's readable history, its live
 session and its sharing; from then on History keeps encrypted versions (`encrypted` in a version). Without a
 base (earlier versions of the web app) an edit is taken as it comes and what it replaces is kept as a version.
