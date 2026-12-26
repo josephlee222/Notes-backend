@@ -45,7 +45,7 @@ def _has_words(viewer, tags, words):
     from .. import search_index as index
 
     def scanned(word):
-        return db.or_(index.contains(Note.title, word), index.contains(Note.content, word),
+        return db.or_(index.contains(Note.title, word), index.text_contains(Note.content, word),
                       index.contains(tags, index.as_stored(word)), index.contains(Note.ocr_text, word))
 
     # Words of 3+ characters go through the full-text index when there is one; shorter ones (and every word without

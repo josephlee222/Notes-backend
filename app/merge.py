@@ -168,8 +168,32 @@ def _one_place(base, mine, theirs):
     return mine[:tp + delta] + ins + mine[t1 + delta:]
 
 
+# The editor used to write some characters as codes, **Agenda:&#x20;**&#x62;udget for **Agenda:** budget, and takes them
+# out when it writes a paragraph again; so does the clean-up of stored notes (services/clean_text.py).
+CODE = re.compile(r"&#x([0-9A-F]{1,5}|10[0-9A-F]{4});")
+
+
+def _bare(line):
+    return re.sub(r"[\s*_]", "", CODE.sub(lambda m: chr(int(m[1], 16)), line))
+
+
+def _without_codes(*texts):
+    """The texts to merge (what they started from first), with the lines whose codes are gone in one of them written like
+    that in all: nobody edited those, and they must not clash with a line someone did edit."""
+    clean = {_bare(x): x.rstrip("\n") for text in texts for x in _lines(text) if not CODE.search(x)}
+    new = {}
+    for line in _lines(texts[0]):
+        if CODE.search(line):
+            found = [clean.get(_bare(part)) for part in line.split("&#xA;")]  # (that was a line break)
+            if all(found):
+                new[line] = "\n".join(found) + line[len(line.rstrip("\n")):]
+    return ["".join(new.get(x, x) for x in _lines(text)) for text in texts]
+
+
 def merge3(base, mine, theirs):
     base, mine, theirs = base or "", mine or "", theirs or ""
+    if base not in (mine, theirs) and CODE.search(base):
+        base, mine, theirs = _without_codes(base, mine, theirs)
     if theirs == base or mine == theirs:
         return mine
     if mine == base:

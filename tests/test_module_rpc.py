@@ -335,14 +335,10 @@ def test_rename_label(client, user_h, board):
     assert call(client, user_h, "labels.rename", **{"to": "y"}).status_code == 400
 
 
-def test_excerpt_and_picture():
-    from app.modules.custom.rpc import cover, excerpt
+def test_picture():
+    from app.modules.custom.rpc import cover
 
-    md = "# Trip\n> See [the site](https://x.test/a_b) and [[Budget|money]]\n- [ ] Book\n* **Bold** and _it_ snake_case 2 * 3\n" \
-         "```js\ncode()\n```\n![pic](https://x.test/a.png \"t\")\n---\n1. one\n| a | b |\n|---|---|"
-    assert excerpt(md) == "Trip See the site and money Bold and it snake_case 2 3 one a b"
-    assert excerpt("- [x] only\n- [ ] items") == "" and excerpt("") == ""
-    assert excerpt("word " * 100).endswith("…") and len(excerpt("word " * 100)) == 201
+    md = "# Trip\n![pic](https://x.test/a.png \"t\")\n![](https://x.test/b.png)"
     own = "https://api.test/uploads/12345678-1234-1234-1234-123456789012"
     assert cover(md) == "https://x.test/a.png"
     assert cover(f"![🎤 Voice]({own}.webm)\n![]({own}.jpg)") == own + ".jpg?w=320"
@@ -362,7 +358,8 @@ def test_due_skips_days_that_do_not_exist(client, user_h, board):
 def test_odd_text_does_not_hold_up_the_server(app):
     """Patterns that look ahead without an end take minutes for these."""
     from app import tasks
-    from app.modules.custom.rpc import cover, excerpt
+    from app.modules.custom.rpc import cover
+    from app.services.plain import plain_snippet
 
     n = 100_000
     texts = ["[" * n, "![" * n, "[[" * n, " " * n + "x", "- [ ] a" + " " * n + "b", "![x](https://e.com/" + "a" * n, "|" * n, "*" * n + "x",
@@ -370,11 +367,9 @@ def test_odd_text_does_not_hold_up_the_server(app):
     start = time.perf_counter()
     with app.test_request_context():
         for t in texts:
-            excerpt(t), cover(t), tasks.tasks_in(t), tasks.counts(t)
+            plain_snippet(t), cover(t), tasks.tasks_in(t), tasks.counts(t)
     assert time.perf_counter() - start < 5
     assert cover('![A](https://e.com/a.png "t") ') == "https://e.com/a.png" and cover("![A]( <https://e.com/a.png> )") == "https://e.com/a.png"
-    assert excerpt("[x](https://e.com/a_b) y") == "x y"
-    assert excerpt("See [Mercury](https://e.com/Mercury_(planet)) tonight") == "See Mercury tonight"
     assert cover('![Beach](https://e.com/a.png "Beach (2024)")') == "https://e.com/a.png"
-    assert cover("![map](https://e.com/Map_(old).png) hi") == "https://e.com/Map_(old).png" and excerpt("![map](https://e.com/Map_(old).png) hi") == "hi"
+    assert cover("![map](https://e.com/Map_(old).png) hi") == "https://e.com/Map_(old).png"
     assert tasks.parse_due("Call Tom   📅 2026-07-02 now") == ("2026-07-02", "Call Tom now")

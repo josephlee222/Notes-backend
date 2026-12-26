@@ -61,6 +61,19 @@ def register_cli(app):
         from .search_index import ensure_search_index
         click.echo(f"Search index: {ensure_search_index(check=not no_check)}")
 
+    @app.cli.command("clean-text")
+    @click.option("--apply", is_flag=True, help="Change the notes. Without it, only count.")
+    def clean_text_cmd(apply):
+        """Take the character codes out of stored notes that the web app's editor used to write (&#x20; and others)."""
+        from .services import clean_notes
+
+        found = clean_notes.run(apply)
+        skipped = found["skipped"]
+        click.echo(f"{found['codes']} codes in {found['notes']} notes and marketplace templates. Changed: {found['changed']}. "
+                   f"Left alone: {skipped['in_use']} in use, {skipped['locked']} locked, {skipped['erased']} erased.")
+        if not apply and found["notes"]:
+            click.echo("Nothing has changed yet. To take them out: flask clean-text --apply")
+
     @app.cli.command("bootstrap-admin")
     def bootstrap_admin():
         """Create an admin from ADMIN_USERNAME/ADMIN_PASSWORD if none exists."""

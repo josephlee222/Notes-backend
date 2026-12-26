@@ -263,7 +263,8 @@ Notes also accept `tags` (string array) and `reminder_at` (ISO or null). Labels 
 to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
 Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
-`?q=words` (case-insensitive, every word must match title, content, tags or the text in its pictures). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+`?q=words` (case-insensitive, every word must match title, content, tags or the text in its pictures; `3*4` also finds
+the `3\*4` the editor writes for it). Checklists are plain Markdown (`- [ ]` / `- [x]`).
 
 `created_by_app` is the name of the AI app (MCP connection or access token) that created the note, or `null`.
 It is set once when the note is created over MCP and can't be changed through the API.
@@ -469,6 +470,18 @@ after they were added: what the owner took out before sharing it is not theirs t
 | GET | `/api/notes/<id>/versions/<vid>` | version |
 | POST | `/api/notes/<id>/versions/<vid>/restore` | note (current text is saved as a version first) |
 
+### Clean-up of stored notes
+
+Until December 2026 the web app's editor wrote some characters as codes, `**Agenda:&#x20;**&#x62;udget` for
+`**Agenda:** budget`. `flask clean-text` counts them, `flask clean-text --apply` takes them out of all notes, templates
+and marketplace templates, and `POST /api/admin/clean-text` does the same on a server without a shell (ask again while the
+answer has `more: true`). Only numbers are reported, never text. `app/services/clean_text.py` changes a code only
+where the editor put it and when the note reads the same without it; code blocks, formulas, addresses and HTML stay.
+
+The old text is kept in History (`source`: `Clean-up`). `updated_at` moves on, so devices fetch the new text, `edited_at`
+doesn't, and no webhooks are sent. Locked notes are left alone, and notes that someone changed or had open in the last five
+minutes wait for the next run. A second run changes nothing.
+
 ### Trash
 
 | Method | Path | Response |
@@ -559,6 +572,7 @@ Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
 | DELETE | `/api/admin/users/<id>` | | `{ok: true}` (deletes their notes and images) |
 | GET | `/api/admin/activity?limit=20&offset=0` | | `{activity: [{type, username, at, detail}], total, limit, offset, has_more}` |
 | GET | `/api/admin/stats` | | `{users_total, users_admin, users_disabled, users_active_7d, notes_total, notes_archived, notes_in_trash, notes_shared, uploads_total, storage_used_total, signups_by_day, notes_by_day, recent_activity}` |
+| POST | `/api/admin/clean-text` | `{apply?}` | `{notes, codes, changed, more, skipped: {in_use, locked, erased}}`: counts the notes with character codes the editor used to write, and takes them out with `apply: true` (see "Clean-up of stored notes") |
 
 `*_by_day` are 30 entries of `{date, count}`; `recent_activity` is the latest 20 `{type, username, at, detail}`
 with types `signup`, `note_created`, `note_deleted`, `upload`, `template_published`. Note titles and file names
@@ -710,8 +724,8 @@ from a tool registered with `card=True`, and add a component to `mcp_server/ui/s
 cards locally, open `mcp_server/ui/dev/host.html` (a tiny MCP Apps host) or run `node dev/preview.mjs` for
 Playwright screenshots (`BROWSER=chromium|firefox|webkit`: cards must work in all three engines). `npm run check`
 clicks through the built cards against a made-up server in all three engines (or the one in `BROWSER`): adding tasks,
-quick ticks, links, reminders, overdue items, time zones, themes. `npm run check-tokens` checks colours still
-match the web app.
+quick ticks, links, bold in Japanese and Chinese text, reminders, overdue items, time zones, themes.
+`npm run check-tokens` checks colours still match the web app.
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add

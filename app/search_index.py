@@ -106,10 +106,32 @@ def _quoted(term):
     return '"' + term.replace('"', '""') + '"'
 
 
+_ESCAPED = set("\\`*_[<&~$|(!@:")
+MAX_ESCAPED = 5
+
+
+def as_written(term):
+    """term, and the ways the editor may have written it: it puts a backslash before a character that would mean
+    something in Markdown, and someone who reads 3*4 looks for that and not for 3\\*4. Not every * needs one, so any may
+    have it or not (in a term with many of them: all or none). Before the first character it makes no difference: \\$5
+    has $5 in it."""
+    spots = [i for i, c in enumerate(term) if i and (
+        c in _ESCAPED or (c in ".)" and (term[:i].isdigit() or term[i - 1] in "wW")))]  # 1\\. and www\\.
+    ways = product(("", "\\"), repeat=len(spots)) if len(spots) <= MAX_ESCAPED else \
+        ([sign] * len(spots) for sign in ("", "\\"))
+    for way in ways:
+        before = dict(zip(spots, way))
+        yield "".join(before.get(i, "") + c for i, c in enumerate(term))
+
+
 def match_expr(terms):
     """An FTS5 MATCH expression requiring every term (each a quoted string, so punctuation is literal)."""
-    return " AND ".join(_quoted(t) if as_stored(t) == t else f"({_quoted(t)} OR tags : {_quoted(as_stored(t))})"
-                        for t in terms)
+    def one(term):
+        ways = [_quoted(s) for s in as_written(term)]
+        if as_stored(term) != term:
+            ways.append(f"tags : {_quoted(as_stored(term))}")
+        return ways[0] if len(ways) == 1 else f"({' OR '.join(ways)})"
+    return " AND ".join(map(one, terms))
 
 
 def matching_rowids(terms):
@@ -130,3 +152,8 @@ def contains(col, term):
         col, term, cased = func.lower(col), term.lower(), [False] * len(term)
     spellings = product(*((c.lower(), c.upper()) if two else (c,) for c, two in zip(term, cased)))
     return or_(*(col.like("%" + re.sub(r"([\\%_])", r"\\\1", "".join(s)) + "%", escape="\\") for s in spellings))
+
+
+def text_contains(col, term):
+    """The same for a column with the text of notes: also where the editor wrote the term with backslashes."""
+    return or_(*(contains(col, s) for s in as_written(term)))
