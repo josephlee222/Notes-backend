@@ -293,7 +293,8 @@ show up in the next `?since`.
 ### Template marketplace
 
 Template = `{id, title, description, content, tags, color, category, author_id, author_name, installs, created_at, updated_at, mine, hidden}`.
-Categories: `work`, `personal`, `study`, `planning`, `other`.
+Categories: `work`, `personal`, `study`, `planning`, `other`. Everyone on the server sees a template, so the labels of its
+note stay out of it: `tags` are only those sent on purpose.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
