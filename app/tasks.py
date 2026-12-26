@@ -15,7 +15,10 @@ TASK = re.compile(r"^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$")
 FENCE = re.compile(r"^\s*(?:>\s*)*(```|~~~)")
 DUE = re.compile(r"\s*(?:📅\s*|\bdue:\s*)(\d{4}-\d{2}-\d{2})\b")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-TASKS_NOTE_TITLE = "Tasks"
+# The note quick add writes to. The web app makes it with its title in the person's language (tasksNote in the
+# frontend's src/i18n/languages.js), so any of these is that note.
+TASKS_NOTE_TITLES = ("Tasks", "タスク", "任务", "任務")
+TASKS_NOTE_TITLE = TASKS_NOTE_TITLES[0]
 MAX_TEXT = 500
 
 GROUPS = (("overdue", "Overdue"), ("today", "Today"), ("tomorrow", "Tomorrow"), ("week", "Next 7 days"),
@@ -163,8 +166,8 @@ def tasks_note(user):
     """The user's own "Tasks" note, where quick add puts new items (None until there is one)."""
     from .services.notes import is_locked
     rows = Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.archived.is_(False),
-                             Note.is_template.is_(False), db.func.lower(db.func.trim(Note.title)) ==
-                             TASKS_NOTE_TITLE.lower()).order_by(Note.updated_at.desc()).all()
+                             Note.is_template.is_(False), db.func.lower(db.func.trim(Note.title)).in_(
+                                 [t.lower() for t in TASKS_NOTE_TITLES])).order_by(Note.updated_at.desc()).all()
     return next((n for n in rows if not is_locked(n)), None)
 
 
