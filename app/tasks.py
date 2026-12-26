@@ -16,6 +16,7 @@ FENCE = re.compile(r"^\s*(?:>\s*)*(```|~~~)")
 # The edges are spelled out because \b is another thing here than in the web app: to Python に is a letter, and a date
 # with に right after it wouldn't count. (re.ASCII would lose the full-width space in "📅　2026-12-12".)
 DUE = re.compile(r"(?:📅\s*|(?<![A-Za-z0-9_])due:\s*)([0-9]{4}-[0-9]{2}-[0-9]{2})(?![A-Za-z0-9_])")
+MARKS = re.compile(r"[*_~`]{1,3}\Z")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The note quick add writes to. The web app makes it with its title in the person's language (tasksNote in the
 # frontend's src/i18n/languages.js), so any of these is that note.
@@ -28,12 +29,24 @@ GROUPS = (("overdue", "Overdue"), ("today", "Today"), ("tomorrow", "Tomorrow"), 
 
 
 def parse_due(text):
-    """(due "YYYY-MM-DD" or None, the text without the date)."""
+    """(due "YYYY-MM-DD" or None, the text without the date). The first date in the text is the one that counts."""
     m = DUE.search(text)
     if not m:
         return None, text.strip()
+    before, after = text[:m.start()], text[m.end():]
+    marks = MARKS.search(before)  # (of a date in bold no marks stay behind)
+    if marks and after.startswith(marks[0]):
+        before, after = before[:marks.start()], after[len(marks[0]):]
     # (the spaces before it aren't in the pattern: looking for them in a long run of spaces takes minutes)
-    return m.group(1), (text[:m.start()].rstrip() + text[m.end():]).strip()
+    return m.group(1), (before.rstrip() + after).strip()
+
+
+def put_due(text, due):
+    """The text of a task with another due date, where its date stands or else at the end; None takes the date out."""
+    was, rest = parse_due(text)
+    if was and due:
+        return DUE.sub(f"📅 {due}", text, count=1)
+    return f"{rest} 📅 {due}".strip() if due else rest
 
 
 def valid_day(value):
@@ -60,13 +73,16 @@ def task_lines(content):
 
 def tasks_in(content):
     """[{line, raw, indent, done, text, due, parent_text}] for one note, like the web app's tasksIn()."""
-    out, stack, fence = [], [], False
+    out, stack, fence, quote = [], [], False, False
     for line, raw in enumerate((content or "").split("\n")):
         if FENCE.match(raw):
             fence = not fence
             continue
         if fence:
             continue
+        if quote != raw.startswith(">"):
+            stack.clear()  # a quote starts or ends
+        quote = raw.startswith(">")
         m = TASK.match(raw)
         if not m:
             if raw.strip() and not raw[:1].isspace():
@@ -140,10 +156,8 @@ def toggle(content, line, expected, checked):
 
 def set_due(content, line, expected, due):
     """(new content, line, new raw line, item text) with the item's due date set (or cleared with None)."""
-    def fn(m):
-        _, text = parse_due(m.group(5))
-        return f"{m.group(1)}{m.group(2)} [{m.group(3)}] {text}{f' 📅 {due}' if due else ''}"
-    return _edit(content, line, expected, fn)
+    return _edit(content, line, expected,
+                 lambda m: f"{m.group(1)}{m.group(2)} [{m.group(3)}] {put_due(m.group(5), due)}")
 
 
 def find_item(content, line, text):

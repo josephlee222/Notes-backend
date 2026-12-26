@@ -1,0 +1,13 @@
+[
+  ["- [ ] a\n  - [x] b 📅 2026-01-02\n    1. [ ] c due:2026-01-03", [[0, false, "a", null, null], [1, true, "b", "2026-01-02", "a"], [2, false, "c", "2026-01-03", "b"]]],
+  ["> - [ ] quoted 📅 2026-01-02\n>   - [x] under it\n\n> > * [ ] deep", [[0, false, "quoted", "2026-01-02", null], [1, true, "under it", null, "quoted"], [3, false, "deep", null, null]]],
+  ["- [ ] a\n> - [ ] apart\n- [ ] b\n  > - [ ] in it", [[0, false, "a", null, null], [1, false, "apart", null, null], [2, false, "b", null, null], [3, false, "in it", null, "b"]]],
+  ["> ```\n> - [ ] code\n> ```\n- [ ] out", [[3, false, "out", null, null]]],
+  ["- [ ] a\r\n- [ ]\r\n- [x] b 📅 2026-01-02\r", [[0, false, "a", null, null], [2, true, "b", "2026-01-02", null]]],
+  ["- [ ]\n- [ ] \n- [ ] 📅 2026-01-02", [[2, false, "", "2026-01-02", null]]],
+  ["- [ ]x\n- [x](https://example.com)\n- plain", []],
+  ["- [ ] **pay 📅 2026-01-02**", [[0, false, "**pay**", "2026-01-02", null]]],
+  ["- [ ] pay **📅 2026-01-02** or ***due:2026-01-03***", [[0, false, "pay or ***due:2026-01-03***", "2026-01-02", null]]],
+  ["- [ ] `📅 2026-01-02` a", [[0, false, "a", "2026-01-02", null]]],
+  ["- [ ] pay 📅 2026-01-02 for the car", [[0, false, "pay for the car", "2026-01-02", null]]]
+]
