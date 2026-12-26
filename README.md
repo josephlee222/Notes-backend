@@ -753,10 +753,12 @@ blocks), `panel` and `note_action` (with a `title`); `settings` and `command` ar
 
 `app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
 `https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<file>`, each page with a CSP that allows
-only that module's own path and its declared `network` hosts, `frame-ancestors` = the web app (`FRONTEND_URL` and
-the https `CORS_ORIGINS`), `nosniff`, `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so
-their own scripts load cross-origin), no cookies. `module.json`, unknown paths and the API answer 404 on that host.
-Unset, packages install but aren't served.
+only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
+`frame-ancestors` = the web app (`FRONTEND_URL` and the https `CORS_ORIGINS`), `nosniff`,
+`Access-Control-Allow-Origin: *` (the app frames modules without an origin, so their own scripts load cross-origin), no
+cookies. That keeps a module's mistakes in, not one that means harm: a module that may read notes can still pass them on
+(over WebRTC for one; the policy's `webrtc 'block'` does nothing in today's browsers), so install only trusted ones.
+`module.json`, unknown paths and the API answer 404 on that host. Unset, packages install but aren't served.
 
 Modules never hold the person's token. They ask the app (postMessage), and the app forwards to
 `POST /api/ext/<id>/rpc` `{"method", "params"}` (`app/modules/custom/rpc.py`): `notes.list`, `notes.get`,
@@ -765,12 +767,18 @@ Modules never hold the person's token. They ask the app (postMessage), and the a
 and `nested` in `notes.list` (a label with the ones under it). Lists carry an excerpt, checklist counts, the next due date,
 the reminder (while Reminders is on) and the first picture instead of the text. How a note is organised is each person's
 own, so that can change on notes shared to view as well. The server refuses with 403
-`consent_needed` until the person agreed (`POST /api/modules/<id>/consent` `{"allow": true|false}`; `/me` shows
-`custom.granted`), `not_declared` for permissions the manifest didn't list, `module_disabled` when it is off, `locked`
-for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
+`consent_needed` until the person agreed, `not_declared` for permissions the manifest didn't list, `module_disabled` when
+it is off, `locked` for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
 `MODULE_WRITES_PER_DAY` (1000). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
 `GET /api/admin/modules/<id>/audit` returns the newest 200, a 7-day summary and `kept_days` (Admin › Features ›
 Activity). Text changes save a version named "<module> (module)".
+
+People agree with `POST /api/modules/<id>/consent` `{"allow": true, "permissions": [...]}`: what the question on their
+screen listed, and only that is kept (`custom.granted` in `/me`). They are asked for `custom.permissions`: the ones in the
+manifest, where the webhook's notes go, and `network:<host>` for each host, so a version that adds a host asks again. If
+the module wants more than was listed (it was updated while they read), nothing is kept and the answer is 409
+`consent_changed` with the fresh `modules`; web apps from before that send no `permissions`, and get it only when the last
+update changed what is asked. `{"allow": false}` takes it all back.
 
 **Saved data** (`storage.py`, permission `storage`): `storage.get`, `storage.list`, `storage.set` and `storage.delete` keep
 small JSON values by key in `module_data`, per person and module: 1,000 keys and `MODULE_STORAGE_KB` (1024) in all, then

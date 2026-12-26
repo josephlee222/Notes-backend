@@ -8,7 +8,8 @@ permissions and forwards it here with the person's token:
 
 The server checks again, on its own: the module is installed and on for this person, the person agreed to the
 permission the method needs (else 403 code consent_needed), and the per-person limits. Every call is written to
-module_audit (ids and counts only). Consent is recorded with POST /api/modules/<id>/consent.
+module_audit (ids and counts only). Consent is recorded with POST /api/modules/<id>/consent, for what the person was
+shown.
 
 Methods (the ones marked 2 came with host API 2, and so did the fields with a *):
   notes.list   notes.read   {query?, label?, nested*?, archived? (false), limit? (20, up to 200), offset?} -> {notes,
@@ -419,18 +420,31 @@ def rpc(user, module_id):
 @bp.post("/modules/<module_id>/consent")
 @login_required
 def consent(user, module_id):
-    """Agree to what the module's active version asks for ({"allow": true}), or take it back ({"allow": false})."""
+    """Agree to what the module asks for: {"allow": true, "permissions": [what the person was shown]}. When its active
+    version asks for something that wasn't on the screen (it was updated meanwhile), nothing is granted: 409 code
+    consent_changed with the `modules` list as it is now, to ask again. {"allow": false} takes it all back."""
     from .. import as_list
-    from . import active_packages, asks
+    from . import active_packages, asked_before, asks
 
     row = active_packages().get(module_id)
     if row is None:
         raise RpcError("No such module", 404)
-    allow = (request.get_json(silent=True) or {}).get("allow", True)
+    body = request.get_json(silent=True) or {}
+    allow = body.get("allow", True)
     if not isinstance(allow, bool):
         raise RpcError("Send {\"allow\": true|false}")
     if allow:
-        grant(user, module_id, asks(row.manifest), row.version)
+        shown = body.get("permissions")
+        if shown is None:
+            # A web app from before it said what it showed. Its list may be from before the last update.
+            shown = asked_before(module_id, row.manifest)
+        if not isinstance(shown, list) or not all(isinstance(p, str) for p in shown):
+            raise RpcError("\"permissions\" must be a list of what the person was shown")
+        wanted = asks(row.manifest)
+        if not {*granted(user.id, module_id), *shown}.issuperset(wanted):
+            raise RpcError(f"{row.name} was updated and asks for something new. Reload the app to see what.", 409,
+                           code="consent_changed", modules=as_list(user))
+        grant(user, module_id, wanted, row.version)
     else:
         ModuleGrant.query.filter_by(user_id=user.id, module_id=module_id).delete()
         db.session.commit()
