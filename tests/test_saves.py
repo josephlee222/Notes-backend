@@ -2,6 +2,9 @@
 import hashlib
 import threading
 import uuid
+from datetime import timedelta
+
+from app.models import iso, utcnow
 
 from .test_live import Ed, _reg
 
@@ -9,6 +12,10 @@ from .test_live import Ed, _reg
 def make(client, h, content="", title="T"):
     r = client.post("/api/notes", json={"title": title, "content": content}, headers=h)
     return r.get_json()["id"]
+
+
+def at(seconds):
+    return iso(utcnow() + timedelta(seconds=seconds))
 
 
 def text(client, h, nid):
@@ -89,3 +96,35 @@ def test_a_save_and_live_typing_in_the_same_moment_keep_both_edits(app, client, 
         ed.poll()  # folds in whatever came last
         now = text(client, user_h, nid)
         assert now.startswith("typed ") and now.endswith("saved"), now[:20] + now[-20:]
+
+
+def test_the_same_save_again_counts_once(client, user_h):
+    """The answer got lost, and someone else's change went in between: merging it again would double the words."""
+    nid = make(client, user_h, "- milk\n- eggs")
+    put = lambda **k: client.put(f"/api/notes/{nid}", json={"base_title": "T", "base_content": "- milk\n- eggs", **k}, headers=user_h).get_json()["content"]
+    put(content="- milk (2)\n- eggs")
+    mine = {"content": "- milk\n- eggs\n- dates", "updated_at": at(5)}
+    both = "- milk (2)\n- eggs\n- dates"
+    assert put(**mine) == both
+    assert put(**mine) == both
+    assert put(**mine, sent_hashes=[hashlib.sha256(mine["content"].encode()).hexdigest()]) == both
+
+
+def test_a_new_notes_first_save_again_keeps_what_was_added_since(client, user_h):
+    nid = str(uuid.uuid4())
+    put = lambda **k: client.put(f"/api/notes/{nid}", json={"title": "", "base_title": "", **k}, headers=user_h).get_json()["content"]
+    first = {"content": "Packing\nPassport", "base_content": "", "updated_at": at(-60)}
+    put(**first)
+    put(content="Packing list\nPassport\nTickets", base_content="Packing\nPassport", updated_at=at(-30))
+    assert put(**first) == "Packing list\nPassport\nTickets"
+
+
+def test_the_same_edit_made_again_later_counts(client, user_h):
+    """Ticked, unticked and ticked again: the same words, but a new edit."""
+    a, b = "- [ ] a\n- [ ] b", "- [x] a\n- [ ] b"
+    nid = make(client, user_h, a)
+    put = lambda s, base, content: client.put(f"/api/notes/{nid}", json={"content": content, "base_title": "T", "base_content": base, "updated_at": at(s)}, headers=user_h).get_json()["content"]
+    put(1, a, b)
+    put(2, b, a)
+    put(3, a, a + "\n- [ ] c")
+    assert put(4, a, b) == b + "\n- [ ] c"

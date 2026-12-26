@@ -1,4 +1,5 @@
-"""Locked notes: encrypted versions (note_versions.encrypted) and removed locks (users.old_locks)
+"""Locked notes: encrypted versions (note_versions.encrypted) and removed locks (users.old_locks). And the last saves of
+a note (notes.saves), so one that is sent twice counts once
 
 Also says in the log how many locked notes hold readable text next to their encrypted one, which earlier versions of
 the app could leave behind. It changes none of them.
@@ -23,6 +24,7 @@ depends_on = None
 def upgrade():
     op.add_column('note_versions', sa.Column('encrypted', sa.Text(), nullable=True))
     op.add_column('users', sa.Column('old_locks', sa.Text(), nullable=True))
+    op.add_column('notes', sa.Column('saves', sa.Text(), nullable=True))
     count = lambda more: op.get_bind().execute(sa.text(  # noqa: E731
         f"SELECT count(*) FROM notes WHERE encrypted IS NOT NULL AND NOT purged{more}")).scalar()
     logging.getLogger('alembic.runtime.migration').info(
@@ -32,6 +34,7 @@ def upgrade():
 
 def downgrade():
     op.execute("DELETE FROM note_versions WHERE encrypted IS NOT NULL")
+    op.drop_column('notes', 'saves')
     with op.batch_alter_table('users') as batch:
         batch.drop_column('old_locks')
     with op.batch_alter_table('note_versions') as batch:

@@ -159,5 +159,26 @@
   "mine": "",
   "theirs": "",
   "merged": ""
+ },
+ {
+  "name": "a new last line that ends like the one above it",
+  "base": "Todo\n- milk\n- eggs",
+  "mine": "Todo today\n- milk\n- eggs\n- dates",
+  "theirs": "Todo\n- milk\n- eggs (12)",
+  "merged": "Todo today\n- milk\n- eggs (12)\n- dates"
+ },
+ {
+  "name": "the same new last line on both sides, one also changed a line above",
+  "base": "- milk\n- eggs",
+  "mine": "- milk (2)\n- eggs\n- dates",
+  "theirs": "- milk\n- eggs\n- dates",
+  "merged": "- milk (2)\n- eggs\n- dates"
+ },
+ {
+  "name": "two edits in a short line",
+  "base": "eggs",
+  "mine": "Eggs",
+  "theirs": "eggs (2)",
+  "merged": "Eggs (2)"
  }
 ]

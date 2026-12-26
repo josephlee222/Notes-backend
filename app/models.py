@@ -161,6 +161,8 @@ class Note(db.Model):
     image_sizes_json = db.Column("image_sizes", db.Text, nullable=True)
     # Name of the AI app (MCP grant / access token) that created the note; set once, never changed.
     created_by_app = db.Column(db.String(255), nullable=True)
+    # The last saves that named their base (JSON list of short hashes, see notes._merge_base).
+    saves_json = db.Column("saves", db.Text, nullable=True)
 
     collaborators = db.relationship(
         "NoteCollaborator", backref="note", cascade="all, delete-orphan", lazy="dynamic"

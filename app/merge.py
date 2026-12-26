@@ -151,16 +151,21 @@ def _line(base, m, t):
 
 
 def _one_place(base, mine, theirs):
-    """Each side changed one stretch of text and they don't touch: both exactly as typed."""
+    """Each side changed one stretch of text and they don't touch: both exactly as typed. (Counted in letters, a new
+    last line seems to begin inside the line above it when both end alike: next to added or removed lines, a whole line
+    has to lie in between.)"""
     (mp, ms), (tp, ts) = _ends(base, mine), _ends(base, theirs)
     m1, t1 = len(base) - ms, len(base) - ts
-    ins = theirs[tp:len(theirs) - ts]
+    put, ins = mine[mp:len(mine) - ms], theirs[tp:len(theirs) - ts]
     delta = len(mine) - len(base)
+    if t1 >= mp and tp <= m1:
+        return None
+    gap = ("\n" if min(m1, t1) == 0 else base[min(m1, t1) - 1]) + base[min(m1, t1):max(mp, tp)]
+    if "\n" in base[mp:m1] + put + base[tp:t1] + ins and gap.count("\n") < 2:
+        return None
     if t1 < mp:
         return mine[:tp] + ins + mine[t1:]
-    if tp > m1:
-        return mine[:tp + delta] + ins + mine[t1 + delta:]
-    return None
+    return mine[:tp + delta] + ins + mine[t1 + delta:]
 
 
 def merge3(base, mine, theirs):
