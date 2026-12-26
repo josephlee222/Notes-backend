@@ -625,7 +625,7 @@ attachments as `[📎 name](url "attachment 1.2 MB")`.
 | DELETE | `/api/admin/users/<id>` | | `{ok: true}` (deletes their notes and images) |
 | GET | `/api/admin/activity?limit=20&offset=0` | | `{activity: [{type, username, at, detail}], total, limit, offset, has_more}` |
 | GET | `/api/admin/stats` | | `{users_total, users_admin, users_disabled, users_active_7d, notes_total, notes_archived, notes_in_trash, notes_shared, uploads_total, storage_used_total, signups_by_day, notes_by_day, recent_activity}` |
-| POST | `/api/admin/clean-text` | `{apply?}` | `{notes, codes, changed, more, skipped: {in_use, locked, erased}}`: counts the notes with character codes the editor used to write, and takes them out with `apply: true` (see "Clean-up of stored notes") |
+| POST | `/api/admin/clean-text` | `{apply?}` | `{notes, codes, changed, more, skipped: {in_use, locked, erased, failed}}`: counts the notes with character codes the editor used to write, and takes them out with `apply: true` (see "Clean-up of stored notes") |
 
 `*_by_day` are 30 entries of `{date, count}`; `recent_activity` is the latest 20 `{type, username, at, detail}`
 with types `signup`, `note_created`, `note_deleted`, `upload`, `template_published`. Note titles and file names

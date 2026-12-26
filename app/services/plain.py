@@ -37,7 +37,8 @@ def letter(code):
     return chr(code) if code and code < 0x110000 and not 0xD800 <= code <= 0xDFFF else "\ufffd"
 
 
-def _read(m):
+def read(m):
+    """What people see of something TOKENS found."""
     kind = m.lastgroup
     if kind == "code" and re.fullmatch(r"(?s) .* ", m["code"]):
         return m["code"][1:-1]
@@ -62,7 +63,7 @@ def plain_line(line):
         return line.strip()
     out, runs, last, size = [], [], 0, 0  # runs: the *, _ and ~ that may be marks
     for m in TOKENS.finditer(line):
-        text = _read(m)
+        text = read(m)
         out += (line[last:m.start()], text)
         size += m.start() - last
         if m["marks"]:
@@ -134,6 +135,9 @@ def pairs(runs):
                 o.left -= signs
                 r.left -= signs
                 del opened[i + 1 if o.left else i:]
+                for inside in waiting.values():  # **a _b** c_ has no italics: they would end outside of the bold text
+                    while inside and inside[-1].at > o.at:
+                        inside.pop()
                 yield o, r, signs
         if r.left and r.opens:
             opened.append(r)

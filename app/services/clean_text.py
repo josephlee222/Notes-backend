@@ -11,7 +11,7 @@ old editor made of some hundred texts; the web app's tests hold the same file ag
 """
 import re
 
-from .plain import TOKENS, Run, beside, letter, pairs, plain_line
+from .plain import TOKENS, Run, beside, letter, pairs, read
 
 CODE = re.compile(r"&#x([0-9A-F]{1,6});")  # (people write &#x5fc5; or &#24517;, too: those stay)
 _STRAY = re.compile(r"^[ >]*\\\r?$", re.M)  # a line break at the end of a paragraph: a \ on a line of its own
@@ -26,24 +26,39 @@ def codes_in(content):
 
 def clean(content):
     """The text of a note without the editor's codes: the same text when it has none, or none that surely can go."""
+    new = content
     for _ in range(5):  # (where a line break was a code, there is a new line to look at)
-        before = content
-        content = _once(content) if codes_in(content) else content
-        if content == before:
+        before = new
+        new = _once(new) if codes_in(new) else new
+        if new == before:
             break
-    return content
+    # Whatever may be wrong in here: every letter is still there, or the note stays as it was.
+    return new if new == content or _letters(new) == _letters(content) else content
+
+
+def _letters(content):
+    return re.sub(r"[\s*_~\\>]+", "", _decoded(content))
+
+
+def _decoded(text):
+    return CODE.sub(lambda m: letter(int(m[1], 16)), text)
 
 
 def _once(content):
-    ends = "\r\n" if "\r\n" in content else "\n"
-    lines = content.split(ends)
+    # A line keeps its own end: a note from Windows has \n only where the editor wrote a paragraph or a list again.
+    if re.search(r"\r(?!\n)", content):
+        return content  # (as on the first Macs)
+    lines = content.split("\n")
+    ends = ["\r\n" if line.endswith("\r") else "\n" for line in lines]
+    lines = [line.rstrip("\r") for line in lines]
     for kind, places in _blocks(lines):
         if kind == "text":
-            _clean_paragraph(lines, places)
+            _clean_paragraph(lines, places, ends)
         else:
             [(i, at)] = places
             lines[i] = lines[i][:at] + (_clean_row if kind == "row" else _clean_heading)(lines[i][at:])
-    return ends.join(line for line in lines if line is not None)
+    *kept, (last, _) = [(line, end) for line, end in zip(lines, ends) if line is not None]
+    return "".join(line + end for line, end in kept) + last
 
 
 def _blank(text):
@@ -60,7 +75,7 @@ _FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,}|\${2,}(?=[^$]*$))")
 _HEADING = re.compile(r"#{1,6}(?:[ \t]+|\r?$)")
 _ACROSS = re.compile(r"([-*_=])(?: *\1)*[ \r]*$")  # a line across the page, or what makes a heading of the text above it
 _HTML = re.compile(r"<(?:/?[a-z][a-z0-9-]*(?=[\s/>]|$)|[!?])", re.I)
-_LONG_HTML = {"<pre": "</pre>", "<script": "</script>", "<style": "</style>", "<textarea": "</textarea>", "<!--": "-->", "<?": "?>"}
+_LONG_HTML = {"<pre": "</pre>", "<script": "</script>", "<style": "</style>", "<textarea": "</textarea>", "<!--": "-->", "<?": "?>", "<![cdata[": "]]>"}
 _NAMED = re.compile(r"\[[^\]]+\]:")  # [1]: https://... and footnotes
 _DIVIDER = re.compile(r"[ >]*+\|? *+:?-++:? *+(?:\| *+:?-++:? *+)*+\|?[ \r]*$")  # under the names of a table's columns
 _SETTINGS = re.compile(r"---[ \t]*\r?\n(?=[^\s#:-][^\n]*:)(?:(?!---)[^\n]*\n){1,100}---[ \t]*\r?(?:\n|$)")
@@ -139,7 +154,8 @@ def _blocks(lines):
             continue
         fence, heading = _FENCE.match(rest), _HEADING.match(rest)
         other = fence or heading or _ACROSS.match(rest) or _HTML.match(rest) or _NAMED.match(rest)
-        if text and not new and deep <= place[0] and (code or not other):
+        around = [x for x in place[1] if x[0] < deep] if text else []  # (without the list a quote was in, it is another one)
+        if text and not new and deep <= place[0] and around == [x for x in now if x[0] < deep] and (code or not other):
             if (deep, now) != place:  # not indented as far as the text above it: the app shows that as a line of its own
                 text = []
                 out.append(("text", text))
@@ -174,15 +190,20 @@ def _blocks(lines):
 _LAST_BREAK = re.compile(r"(?<=[^\\\s])(?:[ \t]*&#xA;){1,99}$")
 
 
-def _clean_paragraph(lines, places):
-    text = _LAST_BREAK.sub("", "\n".join(lines[i][at:] for i, at in places))
+def _clean_paragraph(lines, places, ends):
+    first, start = places[0]
+    before, after = lines[first - 1] if first else "", lines[places[-1][0] + 1:]
+    alone = not after or _blank(after[0])
+    then = after[0].lstrip() if after else ""
+    over = alone or (then[:1] not in "<[" and _BLOCK.match(then))  # (a line that begins with <b> or [x] goes on with it)
+    text = "\n".join(lines[i][at:] for i, at in places)
+    shorter = _LAST_BREAK.sub("", text)
+    if over and not _BLOCK.match(shorter.rpartition("\n")[2]):
+        text = shorter
     texts = _clean_inline(text, "indent").split("\n")
     # What had only a space on it is an empty line, and those are written as a \ (nothing at all would be the end of the
     # paragraph). At the end of the paragraph nobody sees one: there it goes.
     said = max((k for k, text in enumerate(texts) if text.strip(" \\")), default=-1)
-    first, start = places[0]
-    before, after = lines[first - 1] if first else "", lines[places[-1][0] + 1:]
-    alone = not after or _blank(after[0])
     if said < 0:
         # It goes when it stands alone: not in a list or quote, and not between two lists, which would be one without it.
         then = next((x for x in after if not _blank(x)), "")
@@ -191,8 +212,8 @@ def _clean_paragraph(lines, places):
     for k, (i, at) in enumerate(places):
         if k <= said:
             indent = re.sub(r"[^>\s]", " ", lines[i][:at])
-            lines[i] = lines[i][:at] + (texts[k] or ("\\" if lines[i][at:] else "")).replace(_BREAK, "\n" + indent)
-        elif alone or _BLOCK.match(after[0].lstrip()):
+            lines[i] = lines[i][:at] + (texts[k] or ("\\" if lines[i][at:] else "")).replace(_BREAK, ends[i] + indent)
+        elif over:
             lines[i] = None if k else ""
 
 
@@ -218,6 +239,7 @@ def _clean_row(row):
 _BREAK = "\v"  # stands for a line break that was a code: a paragraph's lines are counted as long as it is worked on
 _WORDS = re.compile(r"\n|[^\S\n]+|\S+")
 _ADDRESS = re.compile(r"(?:https?://|www\.|[\w.+-]+@)[\w.-]*", re.I)
+_WHOLE_ADDRESS = re.compile(r"(?:https?\\?://|www\\?\.)[^ \t\n*_~]*", re.I)  # (the app makes a link of https\://... too)
 _BLOCK = re.compile(r"#{1,6}(?:\s|$)|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|[>|]|`{3}|~{3}|\$\$|</?[a-z!?]|\[[^\]]*\]:|[-*_=][-*_= ]*$", re.I)
 
 
@@ -244,7 +266,7 @@ def _parts(text):
         elif m["link"] is not None:
             out.append(["link", src, m["link"]])
         else:
-            out.append(["text", src, plain_line(src) if m.lastgroup in ("escaped", "hex", "dec", "name") else src if src[0] in "`$" and not src.strip("`$") else None])
+            out.append(["text", src, read(m) if m.lastgroup in ("escaped", "hex", "dec", "name") else src if src[0] in "`$" and not src.strip("`$") else None])
     words(text[last:])
     starts, ends = {}, {}
     for number, (opened, closed, size) in enumerate(pairs([run for _, run in runs])):
@@ -295,9 +317,14 @@ def _reading(parts):
     return [x for x in out if x[0]]
 
 
+def _addresses(text):
+    """The web addresses in it, as far as they go: a wide space right after one becomes a part of it."""
+    return _ADDRESS.findall(text), _WHOLE_ADDRESS.findall(_decoded(text))
+
+
 def _same(old, new):
     """Whether two texts read the same, and no line starts something else than before."""
-    if _reading(_parts(old)) != _reading(_parts(new.replace(_BREAK, "\n"))) or _ADDRESS.findall(old) != _ADDRESS.findall(new):
+    if _reading(_parts(old)) != _reading(_parts(new.replace(_BREAK, "\n"))) or _addresses(old) != _addresses(new):
         return False
     for before, after in zip(old.split("\n"), new.split("\n")):
         after, *more = after.split(_BREAK)

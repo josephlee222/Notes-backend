@@ -26,7 +26,7 @@ def run(apply=False, seconds=None):
     end = time.monotonic() + seconds if seconds else None
     found = {"notes": 0, "codes": 0, "changed": 0, "more": False, "skipped": {
         "locked": _count(Note.purged.is_(False), db.or_(Note.locked.is_(True), Note.encrypted.isnot(None))),
-        "in_use": 0, "erased": _count(Note.purged.is_(True))}}
+        "in_use": 0, "erased": _count(Note.purged.is_(True)), "failed": 0}}
     for model in (Note, TemplateListing):
         texts = db.session.query(model.id, model.content).filter(_may_have_codes(model.content))
         if model is Note:
@@ -37,7 +37,12 @@ def run(apply=False, seconds=None):
             last = rows[-1].id
             todo = {}
             for note_id, old in rows:
-                new = clean(old)
+                try:
+                    new = clean(old)
+                except Exception:  # one odd note doesn't keep all others waiting
+                    log.exception("clean-up of %s left as it is", note_id)
+                    found["skipped"]["failed"] += 1
+                    continue
                 if new != old:
                     todo[note_id] = old, new
                     found["codes"] += codes_in(old) - codes_in(new)
