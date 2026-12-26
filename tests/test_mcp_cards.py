@@ -70,6 +70,7 @@ def test_helpers():
     assert plain_snippet("- [ ] Pay rent 📅 2026-07-02, then call Tom") == "Pay rent, then call Tom"
     # A table as the web app writes it: a dash per column, and <br> between the lines of a cell.
     assert plain_snippet("| Day | Plan |\n| - | :-: |\n| Mon | Run<br>Swim |\n- item") == "Day Plan · Mon Run Swim · item"
+    assert plain_snippet("See [[Hotel notes]] and [[Hotel notes|our hotel]]") == "See Hotel notes and our hotel"
 
 
 def test_card_links_only_for_people_who_get_cards(app, client, admin_h, user_h, cards):
@@ -214,3 +215,67 @@ def test_locked_notes_stay_closed(app, client, admin_h, cards):
     assert item["locked"] and item["snippet"] == "" and item["title"] == ""
     assert raw_call(cards, token, "ui_open_note", note_id=n["id"])["isError"]
     assert raw_call(cards, token, "get_note", note_id=n["id"])["isError"]
+
+
+def grant_with(app, client, h, cards, labels=None):
+    """A token whose app shows cards, limited to labels when given."""
+    token = client.post("/api/mcp/tokens", headers=h, json={
+        "name": "test", "scopes": ["notes:read", "notes:write"], "days": 30, "label_limit": labels}).get_json()["token"]
+    initialize(cards, token)
+    wait_capable(app)
+    return token
+
+
+def test_links_to_other_notes(app, client, admin_h, user_h, cards):
+    hotel = new_note(client, admin_h, title="Hotel notes", content="x", tags=["trip/2026"])
+    accents = new_note(client, admin_h, title="Übersicht", content="x", tags=["trip"])
+    private = new_note(client, admin_h, title="Diary", content="x", tags=["home"])
+    new_note(client, admin_h, title="Safe code", content="1234", tags=["trip"], locked=True)
+    gone = new_note(client, admin_h, title="Old plan", content="x", tags=["trip"])
+    client.delete(f"/api/notes/{gone['id']}", headers=admin_h)
+    new_note(client, admin_h, title="", content="untitled", tags=["trip"])
+    # Someone else's note is nobody's business here, unless it is shared.
+    new_note(client, user_h, title="Alice only", content="x")
+    shared = new_note(client, user_h, title="Alice shares", content="x")
+    client.post(f"/api/notes/{shared['id']}/collaborators", headers=user_h, json={"username": "admin", "permission": "view"})
+    text = (f"[[hotel notes|our hotel]] [[ Hotel notes ]] [[übersicht]] [[{private['id']}]] [[Diary]] [[Safe code]]"
+            " [[Old plan]] [[Alice only]] [[Alice shares]] [[Trip]] [[Nowhere]] [[ ]]")
+    trip = new_note(client, admin_h, title="Trip", content=text, tags=["trip"])
+
+    links = raw_call(cards, grant_with(app, client, admin_h, cards), "get_note",
+                     note_id=trip["id"])["structuredContent"]["note"]["links"]
+    assert links == {"hotel notes": hotel["id"], "Hotel notes": hotel["id"], "übersicht": accents["id"],
+                     private["id"]: private["id"], "Diary": private["id"], "Alice shares": shared["id"]}
+
+    # A connection limited to a label only hears of notes under it, also when a card asks.
+    limited = grant_with(app, client, admin_h, cards, ["trip"])
+    links = raw_call(cards, limited, "ui_open_note", note_id=trip["id"])["structuredContent"]["note"]["links"]
+    assert links == {"hotel notes": hotel["id"], "Hotel notes": hotel["id"], "übersicht": accents["id"]}
+    assert raw_call(cards, limited, "ui_open_note", note_id=private["id"])["isError"]
+
+    # Two notes with one title: the one written in last.
+    again = new_note(client, admin_h, title="HOTEL NOTES", content="y", tags=["trip"])
+    client.patch(f"/api/notes/{hotel['id']}", headers=admin_h, json={"pinned": True})  # not written in
+    links = raw_call(cards, limited, "ui_open_note", note_id=trip["id"])["structuredContent"]["note"]["links"]
+    assert links["Hotel notes"] == again["id"]
+
+
+def test_cards_show_when_a_note_was_edited(app, client, admin_h, cards):
+    from datetime import timedelta
+
+    from app.models import Note, iso, utcnow
+    n = new_note(client, admin_h, title="Plan", content="- [ ] one")
+    locked = new_note(client, admin_h, title="Secret", content="1234", locked=True)
+    now = utcnow()
+    written = now - timedelta(days=5)
+    with app.app_context():  # written five days ago, a new version (a pin, say) today
+        for i in (n["id"], locked["id"]):
+            db.session.get(Note, i).edited_at = written
+        db.session.commit()
+    token = grant_with(app, client, admin_h, cards)
+    note = raw_call(cards, token, "get_note", note_id=n["id"])["structuredContent"]["note"]
+    assert note["edited_at"] == iso(written) and note["updated_at"] > note["edited_at"]
+    items = raw_call(cards, token, "search_notes", query="")["structuredContent"]["items"]
+    assert [i["edited_at"] for i in items] == [iso(written)] * 2
+    agenda = raw_call(cards, token, "agenda", start=iso(now - timedelta(days=9)), end=iso(now + timedelta(days=1)))
+    assert [e["at"] for e in agenda["structuredContent"]["edits"]] == [iso(written)]
