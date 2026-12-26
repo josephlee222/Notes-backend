@@ -533,11 +533,12 @@ the text and sizes of its pictures. Writes to a purged note are ignored.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/export` | | zip: `notes/<title>.md` with YAML front matter (id, title, tags, pinned, archived, `is_template`, color, `reminder_at`, `created_at`, `edited_at`, `updated_at`), plus `images/`, `modules/` and `notes.json`, which says what wrote it. Locked notes are named in `left-out.txt`: the server can't read them |
-| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names]}` |
+| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names], not_locked?: [titles]}` |
 
 The web app makes and reads its own exports (Settings, Export notes and Import notes): those can hold locked notes that
 are unlocked, and pictures and files with links that work in other apps. Both read each other's, except that this import
-leaves out the files of a web app export (`files/`) and names them in `skipped`.
+leaves out the files of a web app export (`files/`) and names them in `skipped`, and can't lock notes that were locked:
+they come in readable and are named in `not_locked`.
 
 Imports always create new notes, dated as they were last edited (`edited_at`, or `updated_at` in older exports). An
 export comes back as it was: colour, archive, templates, untitled notes and every space. Reminders that have passed

@@ -75,9 +75,11 @@ def test_exports_of_the_web_app(client, user_h):
             'created_at: "2026-01-02T03:04:05Z"\nupdated_at: "2026-01-02T03:04:05Z"\naliases: [Port]\n---\n\n![a](files/a.png)')
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        for name, text in {"Harbour.md": note, "notes.json": "{}", "files/a.png": "x", "files/readme.txt": "y"}.items():
+        for name, text in {"Harbour.md": note, "notes.json": "{}", "files/a.png": "x", "files/readme.txt": "y",
+                           "__MACOSX/._Harbour.md": "\0"}.items():
             zf.writestr(name, text)
-    assert send(client, user_h, buf.getvalue()) == {"imported": 1, "skipped": ["files/a.png", "files/readme.txt"]}
+    assert send(client, user_h, buf.getvalue()) == {"imported": 1, "skipped": ["files/a.png", "files/readme.txt"],
+                                                       "not_locked": ["Harbour"]}
     [n] = notes_of(client, user_h)
     assert n == {"title": "Harbour", "content": "---\naliases: [Port]\n---\n\n![a](files/a.png)", "tags": ["Sea"],
                  "pinned": False, "archived": True, "color": "blue", "is_template": False,

@@ -236,6 +236,11 @@ def _import_batch(user, parsed):
     return len(parsed)
 
 
+def _once_locked(parsed):
+    """The titles of notes that were locked where they come from. Only the app has the key to lock them again."""
+    return [title for meta, title, _ in parsed if meta.get("locked") is True]
+
+
 @bp.post("/import")
 @login_required
 def import_notes(user):
@@ -249,7 +254,7 @@ def import_notes(user):
         raise APIError("No file provided (use multipart field 'file')")
     name = file.filename.lower()
     data = file.read()
-    count, skipped = 0, []
+    count, skipped, opened = 0, [], []
     if name.endswith(".zip"):
         zf, infos = _open_zip(data)
         renames = _import_images(user, zf, infos, skipped)
@@ -257,7 +262,7 @@ def import_notes(user):
         # The web app's exports have the pictures and files in files/. Only the web app puts those back.
         skipped += [i.filename for i in infos if own and i.filename.startswith("files/")]
         texts = [i for i in infos if i.filename.lower().endswith((".md", ".markdown", ".txt"))
-                 and not i.filename.startswith("images/")
+                 and not i.filename.startswith(("images/", "__MACOSX/"))  # (the second: what macOS adds for itself)
                  and not (own and (i.filename == LEFT_OUT or i.filename.startswith("files/")))]
         for start in range(0, min(len(texts), MAX_IMPORT_NOTES), IMPORT_BATCH):
             parsed = []
@@ -270,11 +275,15 @@ def import_notes(user):
                 text = UPLOAD_LINK.sub(lambda m: "/uploads/" + renames.get(m[1], m[1]), text)
                 parsed.append(_parse_md(text, info.filename))
             count += _import_batch(user, parsed)
+            opened += _once_locked(parsed)
     elif name.endswith((".md", ".markdown", ".txt")):
         text = data.decode("utf-8-sig", errors="replace")
         if len(text) > MAX_CONTENT:
             raise APIError("Note is too long", 413)
-        count = _import_batch(user, [_parse_md(text, file.filename)])
+        parsed = [_parse_md(text, file.filename)]
+        count = _import_batch(user, parsed)
+        opened = _once_locked(parsed)
     else:
         raise APIError("Upload a .zip export or a .md file", 415)
-    return jsonify({"imported": count, **({"skipped": skipped[:100]} if skipped else {})})
+    return jsonify({"imported": count, **({"skipped": skipped[:100]} if skipped else {}),
+                    **({"not_locked": opened[:100]} if opened else {})})
