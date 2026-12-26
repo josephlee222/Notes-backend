@@ -34,7 +34,7 @@ bp = Blueprint("live", __name__, url_prefix="/api")
 ACTIVE_SECONDS = 10          # an editor that hasn't polled for this long is gone
 IDLE_RESET = timedelta(hours=1)  # a session nobody touched for this long starts over from the note
 COMPACT_AFTER = 200          # fold the update log into the snapshot past this many rows
-MAX_UPDATE_BYTES = 256 * 1024
+MAX_UPDATE_BYTES = 2 * 1024 * 1024  # a long text pasted at once is one update
 MAX_UPDATES = 100
 MAX_CONTENT = 2_000_000
 TITLE_MAX = 255
@@ -159,7 +159,7 @@ def _decode(items):
         except (binascii.Error, ValueError):
             raw = None
         if not raw or len(raw) > MAX_UPDATE_BYTES:
-            raise APIError("Each update must be non-empty base64 under 256 KB")
+            raise APIError("Each update must be non-empty base64 under 2 MB")
         out.append(raw)
     return out
 

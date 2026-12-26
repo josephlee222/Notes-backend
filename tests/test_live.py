@@ -7,7 +7,7 @@ import pytest
 from pycrdt import Doc, Text
 
 from app.extensions import db
-from app.live import COMPACT_AFTER
+from app.live import COMPACT_AFTER, MAX_UPDATE_BYTES
 from app.models import NoteLiveUpdate
 
 
@@ -122,6 +122,20 @@ def test_compaction_and_late_joiner(client, user_h, app):
     stale.session, stale.since = "old", 1
     j = stale.poll()
     assert j["reset"] and stale.text == b.text
+
+
+def test_long_paste_is_one_update(client, user_h):
+    a, b = (Ed(client, user_h, nid) for nid in [_note(client, user_h)] * 2)
+    a.poll()
+    b.poll()
+    long = "a line of a long log\n" * 45_000  # about 0.9 MB
+    a.type(5, long)
+    a.poll()
+    b.poll()
+    assert b.text == "hello" + long
+    assert client.get(f"/api/notes/{a.nid}", headers=user_h).get_json()["content"] == b.text
+    a.type(0, "x" * MAX_UPDATE_BYTES)
+    assert "2 MB" in a.poll(status=400)["error"]
 
 
 def test_bad_update_rejected(client, user_h):

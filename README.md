@@ -322,6 +322,7 @@ updates it made since then. The answer has the other editors' updates after `sin
 `state` on the first call, after a compaction or when `session` changed (`reset: true`: start a new document
 from `state`). `cursor` is `{anchor, head, field}` with base64 Yjs relative positions; `peers` lists the other
 open editors in the last 10 s with `{client, user_id, username, display_name, color, cursor}`.
+One update can be up to 2 MB.
 
 The server copies the merged text into the note (so `?since` sync, search and history see it), so a live editor
 leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
