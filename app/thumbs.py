@@ -14,6 +14,12 @@ log = logging.getLogger(__name__)
 
 WIDTHS = (320, 960)
 QUALITY = 80
+# Decoding takes 3 to 4 bytes of memory for each pixel, whatever the file's size: a flat 13000 x 13000 PNG of under
+# 1 MB would take 2 GB on its way to a thumbnail. Pictures with more pixels than this are left as they are.
+MAX_PIXELS = 50_000_000
+# The formats Pillow opens by reading only the start of the file. Some others decode the whole picture at once (ICO).
+FORMATS = ("JPEG", "PNG", "GIF", "WEBP", "AVIF", "BMP", "TIFF")
+_decoding = threading.BoundedSemaphore(2)  # pictures decoded at the same time in each process
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -28,6 +34,24 @@ def thumb_name(image_id, width):
 
 def thumb_path(image_id, width):
     return os.path.join(thumb_dir(), thumb_name(image_id, width))
+
+
+def open_picture(file):
+    """A picture of any size, opened but not decoded. Raises an error for anything else."""
+    from PIL import Image as PILImage
+
+    return PILImage.open(file, formats=FORMATS)
+
+
+def shrink_or_refuse(im, mode, size):
+    """Prepare an opened, not yet decoded picture for being scaled down to size. JPEGs are decoded at 1/2, 1/4 or 1/8
+    of their size, never below what is asked for; only progressive ones are taken into memory whole all the same.
+    ValueError if there are still too many pixels to decode."""
+    whole = im.size
+    im.draft(mode, size)
+    width, height = whole if im.info.get("progressive") else im.size
+    if width * height > MAX_PIXELS:
+        raise ValueError(f"{width} x {height} pixels is too large to decode")
 
 
 def _lock(key):
@@ -71,7 +95,7 @@ def _render(img, widths):
             return
         original = img.size or os.path.getsize(src)
         try:
-            with PILImage.open(src) as im:
+            with _decoding, open_picture(src) as im:
                 if getattr(im, "is_animated", False) and getattr(im, "n_frames", 1) > 1:
                     for w in todo:
                         _skip(w, img)  # keep animations as they are
@@ -79,9 +103,8 @@ def _render(img, widths):
                 # Displayed width, before any reduced-scale decode (which can land exactly on a thumbnail
                 # width and must not count as "already small").
                 full_w = im.height if _quarter_turn(im) else im.width
-                # JPEGs can be decoded at 1/2, 1/4 or 1/8 scale, which is several times faster than
-                # decoding a whole phone photo and then throwing most of it away.
-                im.draft("RGB", (todo[0], todo[0]))
+                # Several times faster than decoding a whole phone photo and then throwing most of it away.
+                shrink_or_refuse(im, "RGB", (todo[0], todo[0]))
                 im = ImageOps.exif_transpose(im)
                 if im.mode not in ("RGB", "RGBA"):
                     im = im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
@@ -101,8 +124,8 @@ def _render(img, widths):
                         _skip(w, img)
                     else:
                         os.replace(tmp, out)
-        except Exception:
-            log.exception("Could not make thumbnails of %s", img.filename)
+        except Exception as e:
+            log.warning("No thumbnails of %s: %s", img.filename, e, exc_info=not isinstance(e, ValueError))
             for w in todo:
                 if not _done(img.id, w):
                     _skip(w, img)
@@ -112,6 +135,8 @@ def _render(img, widths):
 
 
 def _quarter_turn(im):
+    if "exif" not in im.info and im.width * im.height > MAX_PIXELS:
+        return False  # Pillow would decode a whole PNG to look for one at its end
     try:
         return im.getexif().get(0x0112) in _QUARTER_TURNS
     except Exception:
@@ -130,17 +155,13 @@ _QUARTER_TURNS = {5, 6, 7, 8}
 
 def measure(path):
     """(width, height) of the image at path as it is displayed (after EXIF rotation), or None if it isn't
-    a readable image. Reads only the header, so it is cheap even for big photos."""
-    from PIL import Image as PILImage
-
+    a readable image. Reads only the header, so it is cheap even for big photos; only a PNG has to be decoded to look
+    for a rotation at its end."""
     try:
-        with PILImage.open(path) as im:
+        with _decoding, open_picture(path) as im:
             w, h = im.size
-            try:
-                if im.getexif().get(0x0112) in _QUARTER_TURNS:
-                    w, h = h, w
-            except Exception:
-                pass
+            if _quarter_turn(im):
+                w, h = h, w
             return (w, h) if w > 0 and h > 0 else None
     except Exception:
         return None

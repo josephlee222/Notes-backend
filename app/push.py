@@ -4,6 +4,7 @@ import time
 
 from flask import Blueprint, current_app, jsonify, request
 
+from . import safe_http
 from .extensions import db
 from .models import Note, NoteCollaborator, PushSubscription, utcnow
 from .modules import enabled as modules_enabled, requires_module
@@ -23,6 +24,19 @@ def vapid_public_key():
     return jsonify({"key": key, "public_key": key, "enabled": push_enabled()})
 
 
+def _check_endpoint(endpoint):
+    """Refuse a push address that would have this server send requests into its own network. Browsers' push services all
+    have public https addresses."""
+    if not isinstance(endpoint, str) or len(endpoint) > 2048:
+        raise APIError("Invalid push subscription")
+    if current_app.config["PUSH_ALLOW_PRIVATE"]:
+        return
+    try:
+        safe_http.check_public(endpoint)
+    except safe_http.Refused as e:
+        raise APIError(f"Invalid push subscription: {e}")
+
+
 @bp.post("/subscribe")
 @login_required
 @requires_module("reminders")
@@ -33,6 +47,7 @@ def subscribe(user):
     keys = sub.get("keys") or {}
     if not endpoint or not keys.get("p256dh") or not keys.get("auth"):
         raise APIError("Invalid push subscription")
+    _check_endpoint(endpoint)
     existing = PushSubscription.query.filter_by(endpoint=endpoint).first()
     if existing:
         existing.user_id = user.id

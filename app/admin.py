@@ -4,7 +4,7 @@ from .extensions import db
 from datetime import timedelta
 
 from .models import Image, Note, TemplateListing, User, iso, utcnow
-from .utils import (APIError, admin_required, default_quota, delete_user_files, parse_quota,
+from .utils import (KNOWN, APIError, admin_required, clear_attempts, default_quota, delete_user_files, parse_quota,
                     validate_password, validate_username)
 
 bp = Blueprint("admin", __name__, url_prefix="/api/admin")
@@ -105,6 +105,7 @@ def delete_user(admin, user_id):
     if user.is_admin and _other_admins(user) == 0:
         raise APIError("Cannot delete the last active admin", 400)
     delete_user_files(user)
+    clear_attempts(KNOWN, user.username)
     db.session.delete(user)
     db.session.commit()
     return jsonify({"ok": True})

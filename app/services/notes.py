@@ -424,8 +424,7 @@ def save_upload(user, stream, original_name, allow_files=False):
 
     allow_files: also accept any other file (a PDF, document, archive...) as an attachment.
     """
-    from PIL import Image as PILImage
-
+    from ..thumbs import measure, open_picture
     from ..uploads import ALLOWED_FORMATS, AUDIO_TYPES, file_type, sniff_audio
     head = stream.read(16)
     stream.seek(0)
@@ -436,7 +435,7 @@ def save_upload(user, stream, original_name, allow_files=False):
         fmt = None
         if not head.startswith(b"%PDF"):
             try:
-                with PILImage.open(stream) as im:
+                with open_picture(stream) as im:
                     fmt = im.format
                     im.verify()
             except Exception:
@@ -469,7 +468,6 @@ def save_upload(user, stream, original_name, allow_files=False):
             if not chunk:
                 break
             f.write(chunk)
-    from ..thumbs import measure
     dims = measure(path) if mime.startswith("image/") else None
     img = Image(
         id=image_id, user_id=user.id, filename=filename,

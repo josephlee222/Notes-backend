@@ -12,6 +12,8 @@ cors = CORS()
 from sqlalchemy import event  # noqa: E402
 from sqlalchemy.engine import Engine  # noqa: E402
 
+from . import write_queue  # noqa: E402,F401 (listens to every database connection)
+
 
 @event.listens_for(Engine, "connect")
 def _sqlite_pragmas(dbapi_conn, _record):

@@ -40,8 +40,10 @@ def sniff_audio(head):
     return None
 
 
-# Attachments the browser may show in the page; every other file is always downloaded.
-INLINE_TYPES = ("image/", "audio/", "application/pdf")
+# The only types a browser may open on this server's own address; everything else is always downloaded. SVG and HTML
+# must never be here: they can run scripts.
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp"}
+INLINE_TYPES = {*IMAGE_TYPES, *AUDIO_TYPES.values(), "audio/aac", "audio/flac", "application/pdf"}
 EXT_RE = re.compile(r"^[a-z0-9]{2,5}$")
 
 
@@ -51,7 +53,7 @@ def file_type(original_name, head):
         return "pdf", "application/pdf"
     ext = os.path.splitext(original_name or "")[1].lower().lstrip(".")
     if not EXT_RE.match(ext) or ext in ("jpg", "jpeg", "png", "gif", "webp", "webm", "ogg", "m4a", "mp3", "wav", "pdf",
-                                        "html", "htm", "svg", "xhtml", "xml", "js", "mjs"):
+                                        "html", "htm", "svg", "svgz", "xhtml", "xml", "js", "mjs"):
         # Don't let a name claim a media type the content isn't, or a type browsers would run.
         ext = "bin"
     mime = mimetypes.guess_type(f"x.{ext}")[0] or "application/octet-stream"
@@ -59,11 +61,11 @@ def file_type(original_name, head):
 
 
 def kind_of(mime):
-    mime = mime or ""
-    if mime.startswith("audio/"):
-        return "audio"
-    if mime.startswith("image/"):
+    """How apps show an upload: as a picture, in the sound player, or as a file to download."""
+    if mime in IMAGE_TYPES:
         return "image"
+    if mime in INLINE_TYPES and mime.startswith("audio/"):
+        return "audio"
     return "file"
 
 
@@ -76,9 +78,10 @@ def _public_url(filename):
 
 def _image_dict(img):
     url = _public_url(img.filename)
-    is_image = (img.mime_type or "").startswith("image/")
+    kind = kind_of(img.mime_type)
+    is_image = kind == "image"
     return {
-        "kind": kind_of(img.mime_type),
+        "kind": kind,
         "id": img.id,
         "url": url,
         # Resized WebP versions (the original is served if resizing wouldn't help).
@@ -170,14 +173,15 @@ def serve_upload(filename):
         raise APIError("Not found", 404)
     img = Image.query.filter_by(filename=filename).first() if "/" not in filename else None
     mime = img.mime_type if img is not None else None
-    inline = bool(mime) and mime.startswith(INLINE_TYPES) and not request.args.get("download")
-    if inline:
+    if mime in INLINE_TYPES and not request.args.get("download"):
         resp = send_from_directory(folder, filename, max_age=31536000, conditional=True, mimetype=mime)
+        if mime in IMAGE_TYPES:  # not on sound and PDFs, which browsers don't open under it
+            resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
     else:
         # Attachments (and anything we can't vouch for) download instead of opening on this origin.
         name = (img.original_name if img is not None else None) or filename
         resp = send_from_directory(folder, filename, max_age=31536000, conditional=True,
-                                   mimetype=mime if (mime and mime.startswith(INLINE_TYPES)) else "application/octet-stream")
+                                   mimetype=mime if mime in INLINE_TYPES else "application/octet-stream")
         resp.headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(name)}"
         resp.headers["Content-Security-Policy"] = "sandbox"
     return _upload_headers(resp)

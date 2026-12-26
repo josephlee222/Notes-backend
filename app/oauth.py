@@ -15,18 +15,17 @@ through Dynamic Client Registration.
 import base64
 import hashlib
 import html
-import ipaddress
 import json
 import re
 import secrets
-import socket
-import urllib.request
+import time
 from datetime import timedelta
 from urllib.parse import urlencode, urlparse
 
 from flask import Blueprint, current_app, jsonify, redirect, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
+from . import safe_http
 from .extensions import db
 from .mcp_auth import (DEFAULT_SCOPES, OFFLINE, SCOPES, clean_scopes, grant_problem, hash_token, issue_oauth_tokens,
                        mcp_globally_enabled, revoke_grant)
@@ -38,7 +37,7 @@ bp = Blueprint("oauth", __name__)
 CODE_SECONDS = 60
 REQUEST_MAX_AGE = 900
 CIMD_TTL = timedelta(hours=24)
-CIMD_MAX_BYTES = 64 * 1024
+CIMD_RETRY_SECONDS = 60  # an address that just failed isn't asked again for this long
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*$")
 
@@ -69,14 +68,15 @@ def _oauth_error(e):
     return resp
 
 
-def _throttle(bucket):
-    """At most OAUTH_MAX_PER_MINUTE calls per IP per minute to registration and token endpoints."""
+def _throttle(bucket, per_day=None):
+    """At most OAUTH_MAX_PER_MINUTE calls per IP per minute (and per_day a day) to endpoints anyone can call."""
     ip = client_ip()
-    since = utcnow() - timedelta(minutes=1)
-    n = AuthAttempt.query.filter(AuthAttempt.kind == bucket, AuthAttempt.ip == ip,
-                                 AuthAttempt.created_at > since).count()
-    if n >= current_app.config["OAUTH_MAX_PER_MINUTE"]:
+    calls = AuthAttempt.query.filter(AuthAttempt.kind == bucket, AuthAttempt.ip == ip)
+    if calls.filter(AuthAttempt.created_at > utcnow() - timedelta(minutes=1)).count() \
+            >= current_app.config["OAUTH_MAX_PER_MINUTE"]:
         raise OAuthError("slow_down", "Too many requests, try again in a minute", 429)
+    if per_day and calls.filter(AuthAttempt.created_at > utcnow() - timedelta(days=1)).count() >= per_day:
+        raise OAuthError("slow_down", "Too many requests, try again tomorrow", 429)
     db.session.add(AuthAttempt(kind=bucket, ip=ip, created_at=utcnow()))
     db.session.commit()
 
@@ -141,38 +141,26 @@ def redirect_allowed(client, uri):
     return False
 
 
-def _host_is_public(host):
-    try:
-        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-    except OSError:
-        return False
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast \
-                or ip.is_unspecified:
-            return False
-    return True
-
-
 def fetch_cimd(url):
     """Fetch and validate a Client ID Metadata Document. Raises OAuthError."""
-    p = urlparse(url)
-    allow_private = current_app.config.get("OAUTH_CIMD_ALLOW_PRIVATE")
-    if p.scheme != "https" and not (allow_private and p.scheme == "http"):
+    allow_private = bool(current_app.config.get("OAUTH_CIMD_ALLOW_PRIVATE"))
+    if not url.startswith("https://") and not allow_private:
         raise OAuthError("invalid_client", "client_id URL must use https")
-    if not p.hostname or (not allow_private and not _host_is_public(p.hostname)):
-        raise OAuthError("invalid_client", "client_id URL must point to a public host")
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "notes-oauth/1"})
     try:
-        with urllib.request.urlopen(req, timeout=3) as resp:  # noqa: S310 (scheme checked above)
-            body = resp.read(CIMD_MAX_BYTES + 1)
-    except Exception:  # noqa: BLE001
+        # Anyone can have this server fetch an address, so the request is small, short and never one of many.
+        answer = safe_http.get(url, {"Accept": "application/json", "User-Agent": "notes-oauth/1"},
+                               allow_private=allow_private)
+    except safe_http.Busy:
+        raise OAuthError("temporarily_unavailable", "Too many apps are connecting right now. Try again in a few "
+                                                    "seconds", 503)
+    except safe_http.Refused:  # no details: they would tell strangers what this server can reach
         raise OAuthError("invalid_client", "Could not fetch the client metadata document")
-    if len(body) > CIMD_MAX_BYTES:
-        raise OAuthError("invalid_client", "Client metadata document is too large")
+    if answer.status != 200:
+        raise OAuthError("invalid_client", "Could not fetch the client metadata document")
+    body = answer.body
     try:
         doc = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise OAuthError("invalid_client", "Client metadata document is not JSON")
     if not isinstance(doc, dict) or doc.get("client_id") != url:
         raise OAuthError("invalid_client", "Client metadata document's client_id does not match its URL")
@@ -184,6 +172,25 @@ def fetch_cimd(url):
     return doc
 
 
+_cimd_failed = {}  # url -> (time.monotonic() until which it isn't tried again, OAuthError arguments)
+
+
+def _fetch_client(url):
+    """fetch_cimd for a request anyone can send: limited per address, and a failure is remembered for a while."""
+    until, failure = _cimd_failed.get(url, (0, None))
+    if until > time.monotonic():
+        raise OAuthError(*failure)
+    _throttle("oauth_cimd")
+    try:
+        return fetch_cimd(url)
+    except OAuthError as e:
+        if e.status != 503:  # busy says nothing about this address
+            if len(_cimd_failed) >= 200:
+                _cimd_failed.clear()
+            _cimd_failed[url] = (time.monotonic() + CIMD_RETRY_SECONDS, (e.error, e.description, e.status))
+        raise
+
+
 def get_client(client_id):
     if not client_id or not isinstance(client_id, str) or len(client_id) > 512:
         return None
@@ -191,7 +198,12 @@ def get_client(client_id):
     if client_id.startswith(("https://", "http://")):
         now = utcnow()
         if client is None or client.fetched_at is None or now - client.fetched_at > CIMD_TTL:
-            doc = fetch_cimd(client_id)
+            try:
+                doc = _fetch_client(client_id)
+            except OAuthError as e:
+                if client is None or e.status == 400:
+                    raise
+                return client  # too busy to look again now: what it said last time still holds
             if client is None:
                 client = OAuthClient(client_id=client_id, kind="cimd", created_at=now)
                 db.session.add(client)
@@ -205,7 +217,7 @@ def get_client(client_id):
 
 @bp.post("/oauth/register")
 def register():
-    _throttle("oauth_reg")
+    _throttle("oauth_reg", current_app.config["OAUTH_REGISTER_MAX_PER_DAY"])
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         raise OAuthError("invalid_client_metadata", "Send client metadata as JSON")
@@ -252,7 +264,7 @@ def authorize():
     try:
         client = get_client(a.get("client_id"))
     except OAuthError as e:
-        return _error_page(e.description)
+        return _error_page(e.description, e.status)
     if client is None:
         return _error_page("Unknown app (client_id). Remove the connector and add it again.")
     redirect_uri = a.get("redirect_uri")

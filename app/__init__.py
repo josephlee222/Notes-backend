@@ -34,8 +34,8 @@ def _module_migrations(config):
 
 def create_app(config_overrides=None):
     app = Flask(__name__)
-    from .json_provider import OrjsonProvider
-    app.json = OrjsonProvider(app)
+    from .json_provider import FastJSONProvider
+    app.json = FastJSONProvider(app)
     app.config.from_object(Config)
     if config_overrides:
         app.config.update(config_overrides)

@@ -1,5 +1,7 @@
+import functools
 import json
 import secrets
+import threading
 import uuid
 from datetime import datetime, timezone
 
@@ -19,6 +21,25 @@ def iso(dt):
 
 def new_id():
     return str(uuid.uuid4())
+
+
+# Checking a password takes 32 MB of memory for a moment (scrypt), so a burst of sign-ins is worked off a few at a time.
+_hashing = threading.BoundedSemaphore(4)
+
+
+def _password_matches(password_hash, password):
+    with _hashing:
+        return check_password_hash(password_hash, password)
+
+
+@functools.cache
+def _nobodys_hash():
+    return generate_password_hash(secrets.token_urlsafe())
+
+
+def check_missing_user(password):
+    """Always False, after as much work as User.check_password."""
+    return _password_matches(_nobodys_hash(), password) and False
 
 
 class User(db.Model):
@@ -70,7 +91,7 @@ class User(db.Model):
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
-        return check_password_hash(self.password_hash, password)
+        return _password_matches(self.password_hash, password)
 
     @property
     def storage_used(self):
@@ -488,11 +509,12 @@ class BackupRun(db.Model):
 
 
 class AuthAttempt(db.Model):
-    """Failed logins and sign-ups, used for rate limiting across all workers."""
+    """Failed logins, sign-ups and other counted calls, used for rate limiting across all workers; and the addresses
+    each account has signed in from (kind "known", app/utils.py)."""
     __tablename__ = "auth_attempts"
 
     id = db.Column(db.Integer, primary_key=True)
-    kind = db.Column(db.String(16), nullable=False)  # login | register
+    kind = db.Column(db.String(16), nullable=False)  # login | register | password | known | ...
     ip = db.Column(db.String(64), nullable=False, index=True)
     username = db.Column(db.String(64), nullable=True, index=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)

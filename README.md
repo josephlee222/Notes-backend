@@ -22,7 +22,7 @@ pip install pytest && pytest -q
 
 | Variable | Default | Notes |
 |---|---|---|
-| `SECRET_KEY` / `JWT_SECRET_KEY` | dev value | **Set a long random value in production.** |
+| `SECRET_KEY` / `JWT_SECRET_KEY` | dev value | **Set a long random value in production** (`openssl rand -hex 32`). The container doesn't start with the built-in value, because anyone can read it here; it warns about one shorter than 32 characters. If only one is set, it is used for both. |
 | `DATA_DIR` | `./data` (`/data` in Docker) | Holds `notes.db` and `uploads/`. Mount as a volume. |
 | `DATABASE_URL` | `sqlite:///$DATA_DIR/notes.db` | |
 | `UPLOAD_FOLDER` | `$DATA_DIR/uploads` | |
@@ -47,7 +47,9 @@ pip install pytest && pytest -q
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
 
 | `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. The per-username count is per address, so guesses from elsewhere can't lock the owner out. |
-| `LOGIN_MAX_PER_USERNAME_ALL` | `40` | Failed logins for one username across all addresses; past it, addresses that have themselves failed for that username are blocked, clean ones still sign in. |
+| `LOGIN_MAX_PER_USERNAME_ALL` / `LOGIN_TURN_SECONDS` | `40` / `10` | Failed logins for one username across all addresses. Past it, addresses that have signed in to that account before (kept 90 days) go on as usual, others that failed are blocked, and new ones share one try every `LOGIN_TURN_SECONDS`. IPv6 addresses count by their /64 everywhere. |
+| `PASSWORD_MIN_LENGTH` | `8` | For new passwords. Shorter ones from before keep working. |
+| `WEB_WORKERS` / `WEB_THREADS` | `2` / `16` | gunicorn's processes and the threads of each: that many requests can be under way at once. |
 | `RETIRED_CLIENT_AGENTS` | `okhttp/` | User-agent prefixes of retired apps (the old Android app): they can sign in and read, but writes get 410. Empty turns it off. |
 | `TRUST_CF_CONNECTING_IP` | `true` | Use Cloudflare's `CF-Connecting-IP` as the visitor IP. |
 | `WORKER_CHECK_ENABLED` / `WORKER_STALE_SECONDS` | `true` in Docker / `300` | `/api/health` returns 503 if a worker heartbeat is stale. |
@@ -59,7 +61,8 @@ pip install pytest && pytest -q
 | `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | resource host / `https://claude.ai,https://notes.cat2.link` | Extra Host headers and browser origins the MCP server accepts. |
 | `MCP_ACCESS_TOKEN_SECONDS` / `MCP_REFRESH_TOKEN_DAYS` / `MCP_IDLE_REVOKE_DAYS` | `3600` / `60` / `90` | Token lifetimes; connections unused this many days are disconnected. |
 | `MCP_CALLS_PER_MINUTE` / `MCP_WRITES_PER_MINUTE` / `MCP_WRITES_PER_DAY` | `120` / `30` / `1000` | Per-connection limits. |
-| `MCP_TRASH_PER_HOUR` / `MCP_UPLOADS_PER_HOUR` / `OAUTH_MAX_PER_MINUTE` | `50` / `20` / `20` | More limits; the last is per IP for `/oauth/register` and `/oauth/token`. |
+| `MCP_TRASH_PER_HOUR` / `MCP_UPLOADS_PER_HOUR` / `OAUTH_MAX_PER_MINUTE` | `50` / `20` / `20` | More limits; the last is per IP for `/oauth/register`, `/oauth/token` and fetching a new app's metadata document. |
+| `OAUTH_REGISTER_MAX_PER_DAY` | `50` | Apps one IP may register in a day. Apps nobody connected are deleted after 7 days. |
 | `MCP_AUDIT_RETENTION_DAYS` | `90` | How long the AI activity log is kept. |
 | `MCP_REFRESH_GRACE_SECONDS` | `30` | A rotated refresh token sent again within this time (a retry) gets new tokens; later reuse disconnects the app. |
 | `MCP_REQUEST_TIMEOUT_SECONDS` / `MCP_SLOW_REQUEST_MS` | `120` / `2000` | MCP requests longer than the first are cut off with a 504; longer than the second are logged as warnings. Each MCP log line names the JSON-RPC method and tool. |
@@ -107,6 +110,11 @@ The container runs `flask db upgrade heads` (every branch) on every start; plain
 Dockerfile build pack, port 5000, persistent volume at `/data`. Set `SECRET_KEY`, `ADMIN_USERNAME`,
 `ADMIN_PASSWORD`, `PUBLIC_URL`.
 
+Each request under way takes one of `WEB_WORKERS` x `WEB_THREADS` threads, also while its body is still arriving. The web
+app's nginx takes in whole bodies first, so slow visitors don't hold any. The API's own domains don't go through it: let
+the proxy in front of them do the same (Traefik: a `buffering` middleware on the API's router) or give up on slow
+requests soon.
+
 ## API
 
 All JSON. Auth uses `Authorization: Bearer <token>`. Errors are `{"error": "message"}` with an HTTP status
@@ -145,7 +153,7 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 | GET | `/api/push/vapid-public-key` | | `{key, public_key, enabled}` |
 | POST | `/api/csp-report` | browser CSP violation report (either format) | 204; logs one `csp-violation directive=… blocked=<scheme://host> page=<path>` line; 30/min per IP, 16 KB max |
 
-Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. Passwords: at least 6 chars.
+Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwords: at least 8 chars.
 
 ### Account
 
@@ -378,15 +386,18 @@ removal. Writes to a purged note are ignored.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/export` | | zip: `notes/[folder/]<title>.md` with YAML front matter, plus `images/` |
-| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n}` |
+| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names]}` |
 
-Imports always create new notes. Images in an export zip are re-uploaded and links rewritten.
+Imports always create new notes. Images in an export zip are re-uploaded, by the same rules as `/api/uploads?kind=file`,
+and links rewritten. Notes are saved 50 at a time, so others can save in between. A zip may hold 20,000 files and unpack
+to 300 MB and 200 times its own size (413); a note may have 2,000,000 characters and a file `MAX_UPLOAD_MB`. Files that
+are too large, damaged or don't fit in the person's storage are left out and named in `skipped`.
 
 ### Reminders (Web Push)
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/push/subscribe` | PushSubscription JSON, bare or as `{subscription}` | 201 `{ok}` |
+| POST | `/api/push/subscribe` | PushSubscription JSON, bare or as `{subscription}`; the endpoint must be https and public | 201 `{ok}` |
 | POST | `/api/push/unsubscribe` (or `DELETE /api/push/subscribe`) | `{endpoint}` | `{ok}` |
 | POST | `/api/push/test` | | `{sent}` |
 
@@ -405,17 +416,18 @@ Changing `reminder_at` re-arms it.
 `url` is absolute, e.g. `https://notes-api.cat2.link/uploads/<uuid>.png`; embed it in markdown as `![alt](url)`.
 Images also have `thumb_url` (`url?w=320`) and `preview_url` (`url?w=960`), `null` for audio: resized WebP copies
 for lists and previews. They are made on upload (older images by the slow worker, or on first request) and
-stored in `UPLOAD_FOLDER/thumbs/`; when resizing wouldn't help (small, animated or already compact images) the
-same URL serves the original. Any `/uploads/<file>` URL works with `?w=`, so the app can add it to image URLs
-inside note Markdown too. Thumbnails aren't backed up or counted towards quotas: they can always be rebuilt.
+stored in `UPLOAD_FOLDER/thumbs/`; when resizing wouldn't help (small, animated or already compact images) or the
+picture has over 50 million pixels, the same URL serves the original. Any `/uploads/<file>` URL works with `?w=`, so the
+app can add it to image URLs inside note Markdown too. Thumbnails aren't backed up or counted towards quotas: they can
+always be rebuilt.
 Image URLs are public (unguessable names) so `<img>` tags work without auth headers.
 
 **Attachments.** `POST /api/uploads?kind=file` also accepts any other file (PDF, documents, archives...), up to
-`MAX_UPLOAD_MB`, counted towards the quota, with `kind: "file"`. PDFs are served inline (`application/pdf`) so the
-app can preview them; other files always download with their original name (`Content-Disposition: attachment`,
-`CSP: sandbox`), and names that claim a media or script type are stored as `.bin`. Add `?download=1` to any
-upload URL to download it. Upload URLs send `Access-Control-Allow-Origin: *`. The app links attachments as
-`[📎 name](url "attachment 1.2 MB")`.
+`MAX_UPLOAD_MB`, counted towards the quota, with `kind: "file"`. Only pictures, sound and PDFs of the types in
+`INLINE_TYPES` (`app/uploads.py`) open on this server's address; other files, SVG and HTML among them, always download
+with their original name (`Content-Disposition: attachment`, `CSP: sandbox`), and names that claim a media or script
+type are stored as `.bin`. Add `?download=1` to any upload URL to download it. Upload URLs send
+`Access-Control-Allow-Origin: *`. The app links attachments as `[📎 name](url "attachment 1.2 MB")`.
 
 Uploads also accept audio for voice notes: webm, ogg, m4a/mp4, mp3, wav (detected from the file content).
 Responses include `kind: "image" | "audio"`. Audio counts toward the quota.
@@ -449,13 +461,18 @@ other AI apps can search, read and edit a user's notes. It uses the official MCP
 Streamable HTTP, JSON responses; answers both 2026-07-28 and 2025-11-25 clients) and shares this app's models,
 `app/services/` functions and SQLite database. `/api/health` also checks its heartbeat (`workers.mcp`).
 Coolify sends both domains to port 5000, so `app/mcp_proxy.py` forwards any request whose Host is the
-`MCP_RESOURCE_URL` host on to uvicorn inside the container.
+`MCP_RESOURCE_URL` host on to uvicorn inside the container. Only `POST` is answered there: the server never has news to
+send, so `GET` gets 405 and `subscriptions/listen` "method not found", and no app can keep one of gunicorn's threads busy
+with an open stream. Request bodies may have 16 MB (413), and over 64 KB they are only passed on with a valid token
+(401 otherwise, so an app whose token ran out gets a new one).
 
 **Sign-in.** This API is the OAuth 2.1 authorization server (`app/oauth.py`): metadata at
 `/.well-known/oauth-authorization-server`, `/oauth/authorize` (sends the browser to the PWA's consent page at
-`/oauth/authorize`), `/oauth/token` (PKCE S256 only, rotating refresh tokens with a short retry grace window), `/oauth/register` (DCR) and
-`/oauth/revoke`. Client ID Metadata Documents are supported. Personal access tokens (`ntp_...`) are made in
-Settings and sent as `Authorization: Bearer`. MCP tokens only work on the MCP server, and app JWTs never do.
+`/oauth/authorize`), `/oauth/token` (PKCE S256 only, rotating refresh tokens with a short retry grace window),
+`/oauth/register` (DCR) and `/oauth/revoke`. Client ID Metadata Documents are supported: fetched through
+`app/safe_http.py` (public https addresses, no redirects, 64 KB, 5 seconds in all, two at a time per process), and an
+address that failed isn't asked again for a minute. Personal access tokens (`ntp_...`) are made in Settings and sent as
+`Authorization: Bearer`. MCP tokens only work on the MCP server, and app JWTs never do.
 
 **Scopes.** `notes:read` (always), `notes:write`, `notes:trash`, `notes:share`, plus `offline_access`. There
 is no tool for permanent deletion, emptying the trash, lock/unlock, account or admin actions. Publishing a

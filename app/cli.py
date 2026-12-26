@@ -1,6 +1,7 @@
 import click
 from flask import current_app
 
+from .config import DEV_SECRET
 from .extensions import db
 from .models import User
 
@@ -18,13 +19,38 @@ def ensure_admin(username=None, password=None):
         user = User(username=username)
         db.session.add(user)
     user.set_password(password)
+    user.token_version = (user.token_version or 0) + 1  # sessions from before don't become an admin's
     user.is_admin = True
     user.is_active = True
     db.session.commit()
     return True
 
 
+def secret_problem(cfg):
+    """(stop, message) when the key that signs everyone's sessions isn't safe, else None."""
+    keys = {name: str(cfg[name]) for name in ("SECRET_KEY", "JWT_SECRET_KEY")}
+    for name, key in keys.items():
+        if key == DEV_SECRET:
+            return True, (f"{name} is not set. The key built into the source is public: with it anyone could sign in as "
+                          "anyone. Set SECRET_KEY to a long random value, for example from `openssl rand -hex 32`. "
+                          "(Use the old value if this server had one before, or everyone has to sign in again.)")
+    short = [name for name, key in keys.items() if len(key) < 32]
+    if short:
+        return False, f"{short[0]} is shorter than 32 characters. A longer random value would be safer."
+    return None
+
+
 def register_cli(app):
+    @app.cli.command("check-config")
+    def check_config():
+        """Stop the start of a server whose settings aren't safe (entrypoint.sh)."""
+        problem = secret_problem(current_app.config)
+        if problem:
+            stop, message = problem
+            click.echo(f"[config] {'ERROR' if stop else 'WARNING'}: {message}", err=True)
+            if stop:
+                raise SystemExit(1)
+
     @app.cli.command("search-index")
     @click.option("--no-check", is_flag=True, help="Skip the integrity check of an existing index.")
     def search_index_cmd(no_check):
@@ -50,6 +76,7 @@ def register_cli(app):
             user = User(username=username)
             db.session.add(user)
         user.set_password(password)
+        user.token_version = (user.token_version or 0) + 1  # a reset ends the sessions from before it
         user.is_admin = True
         user.is_active = True
         db.session.commit()

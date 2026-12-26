@@ -1,5 +1,7 @@
 #!/bin/sh
 set -e
+# Not with the public built-in SECRET_KEY.
+flask check-config
 mkdir -p "${DATA_DIR:-/data}/uploads"
 # "heads": the core branch and every module's branch (app/modules/<id>/migrations).
 flask db upgrade heads
@@ -48,6 +50,8 @@ case "$(echo "${LIVE_WS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
   *) supervise_live & ;;
 esac
 
+# Threads mostly wait (for a slow visitor, for the database), so there are many more of them than processor cores: once
+# they are all taken, nobody gets an answer.
 # Real visitor IP (Cloudflare) in access logs; health checks are not logged.
-exec gunicorn --bind "0.0.0.0:${PORT:-5000}" --workers "${WEB_WORKERS:-2}" --threads "${WEB_THREADS:-4}" \
+exec gunicorn --bind "0.0.0.0:${PORT:-5000}" --workers "${WEB_WORKERS:-2}" --threads "${WEB_THREADS:-16}" \
   --config gunicorn.conf.py wsgi:app
