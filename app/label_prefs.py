@@ -110,7 +110,12 @@ def colors_under(user, label):
 @bp.get("/me/label-prefs")
 @login_required
 def read(user):
-    return jsonify(get_prefs(user))
+    prefs = get_prefs(user)
+    # A web app from before Dec 2026 sends everything it was given back with its next change, however old, and would take
+    # away what other devices added to `extra` since. It isn't told of it: one that knows it asks for it.
+    if "extra" not in request.args:
+        del prefs["extra"]
+    return jsonify(prefs)
 
 
 @bp.put("/me/label-prefs")

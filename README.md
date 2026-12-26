@@ -717,14 +717,15 @@ Pinned labels, label colours, the label sort order and labels without a note fol
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/me/label-prefs` | | `{pinned: [label, ...], colors: {"lowercased/full path": colour}, sort: "az"|"used"|"recent", extra: [label, ...]}` |
+| GET | `/api/me/label-prefs?extra=1` | | `{pinned: [label, ...], colors: {"lowercased/full path": colour}, sort: "az"|"used"|"recent", extra: [label, ...]}` |
 | PUT | `/api/me/label-prefs` | the whole object (missing keys reset to defaults, except `extra`, which stays) | the saved object |
 
 Colours are one of red, orange, amber, green, teal, blue, purple, pink, grey. Pins are de-duplicated ignoring
 case; at most 500 pins and colours in all. `extra` holds labels that aren't on a note yet, at most 500; web apps from before
-Dec 2026 keep those on the device and don't send the key. Renaming a label (`POST /api/tags/rename` or the MCP
-`rename_label` tool) moves its pin, colour and empty labels, and those of nested labels, along with it. Public notebook and public note
-responses include `label_colors` for the notebook's label and labels nested under it.
+Dec 2026 keep those on the device. They would send an outdated list back, so it is only in the answer with `?extra=1`.
+Renaming a label (`POST /api/tags/rename` or the MCP `rename_label` tool) moves its pin, colour and empty labels, and those
+of nested labels, along with it. Public notebook and public note responses include `label_colors` for the notebook's label
+and labels nested under it.
 
 
 ## Feature modules
