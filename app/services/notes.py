@@ -4,8 +4,9 @@ import binascii
 import io
 import os
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict, namedtuple
 from datetime import timedelta
+from itertools import accumulate
 
 from flask import current_app
 
@@ -106,17 +107,35 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
     return prefetch_notes(notes, user), total
 
 
-def labels(user, within_labels=None):
-    """[(label, how many notes have it)] of the notes the user can open, by the user's own labels."""
+def _labels_per_note(user, within_labels):
+    """The user's own labels on each note they can open (within_labels: only the ones an AI connection may see)."""
     own = db.session.query(Note.tags_json).filter(Note.user_id == user.id, Note.deleted_at.is_(None))
     shared = db.session.query(NoteCollaborator.tags_json).join(Note, Note.id == NoteCollaborator.note_id).filter(
         NoteCollaborator.user_id == user.id, Note.deleted_at.is_(None))
-    counts = Counter()
     for (stored,) in (*own, *shared):
         tags = read_labels(stored)
         if within_labels is None or any(has_label(tags, lab) for lab in within_labels):
-            counts.update(tags)
-    return sorted(counts.items(), key=lambda x: x[0].lower())
+            yield tags
+
+
+def _by_name(counted):
+    return sorted(counted, key=lambda x: x[0].lower())
+
+
+def labels(user, within_labels=None):
+    """[(label, how many notes have it)] of the notes the user can open, by the user's own labels."""
+    return _by_name(Counter(t for tags in _labels_per_note(user, within_labels) for t in tags).items())
+
+
+def labels_with_nested(user, within_labels=None):
+    """labels(), but the way a label is used everywhere: it counts the notes under it, with the ones of labels nested under
+    it (so Travel is there with the notes of Travel/Japan), and spellings that differ in case are one label."""
+    spelled = defaultdict(Counter)
+    for tags in _labels_per_note(user, within_labels):
+        paths = (path for t in tags for path in accumulate(t.split("/"), "{}/{}".format))
+        for key, path in {path.lower(): path for path in paths if path and path[-1] != "/"}.items():
+            spelled[key][path] += 1
+    return _by_name((names.most_common(1)[0][0], names.total()) for names in spelled.values())
 
 
 def create(user, data, source=None, app_name=None):
@@ -159,6 +178,13 @@ def edit(user, note, data, source=None):
     return note
 
 
+def relabelled(tags, add=(), remove=()):
+    """These labels with some added and some taken away, whatever their case."""
+    from ..notes import clean_tags
+    gone = {t.strip().lower() for t in remove}
+    return clean_tags([t for t in tags if t.lower() not in gone] + list(add))
+
+
 def organise(user, notes, data, add=(), remove=()):
     """Change how several notes are organised for this person (PERSONAL_FIELDS; labels as ones to add and ones to
     remove, whatever their case), in one save. Leaves shared notes as they are for everyone else."""
@@ -167,13 +193,12 @@ def organise(user, notes, data, add=(), remove=()):
     # Labels are added to and taken from the ones there are, so read them again where nobody can change them any more.
     write_lock(*(target for _, target in targets if target is not None))
     now = utcnow()
-    gone = {t.strip().lower() for t in remove}
     for note, target in targets:
         if target is None:
             continue
         fields = dict(data)
-        if add or gone:
-            fields["tags"] = [t for t in target.tags if t.lower() not in gone] + list(add)
+        if add or remove:
+            fields["tags"] = relabelled(target.tags, add, remove)
         if apply_personal(target, fields, now) and target is note:
             note.updated_at = now
             _touch(note, now)
@@ -248,11 +273,10 @@ def _labelled_by(user, *labels):
             *NoteCollaborator.query.filter(NoteCollaborator.user_id == user.id, on(NoteCollaborator.tags_json))]
 
 
-def _change_labels(targets, change):
-    """Give each target (_labelled_by) the labels change() makes of the ones it has. Returns how many changed."""
+def _change_labels(changes):
+    """changes: [(what _labelled_by gave, its labels from now on)]. Returns how many have other ones now."""
     now, changed = utcnow(), 0
-    for target in targets:
-        tags = change(target.tags)
+    for target, tags in changes:
         if tags == target.tags:
             continue
         target.tags = tags
@@ -265,6 +289,33 @@ def _change_labels(targets, change):
     return changed
 
 
+RenamePlan = namedtuple("RenamePlan", "old new changes existing others")
+
+
+def plan_rename(user, old, new):
+    """What rename_label() is going to do, with nothing changed yet.
+
+    old, new: the two names, cleaned. changes: [(what has the old label, see _labelled_by; its labels then)]. existing:
+    what has the new label already: the two become one then, and nothing can tell them apart again. others: those of them
+    that aren't in the same place under the old one."""
+    from ..notes import clean_tags
+    old = old.strip() if isinstance(old, str) else ""
+    new = clean_tags([new]) if isinstance(new, str) else []
+    if not old or not new:
+        raise APIError("Both 'from' and 'to' are required")
+    new = new[0]
+    targets = _labelled_by(user, old, new)
+
+    def met(target):
+        """Its labels that the renamed ones are going to join."""
+        return [t for t in target.tags if under(t, new) and not under(t, old)]
+
+    existing = [target for target in targets if met(target)]
+    return RenamePlan(old, new, [(t, clean_tags([renamed(tag, old, new) for tag in t.tags]))
+                                 for t in targets if has_label(t.tags, old)], existing,
+                      [t for t in existing if any(not has_label(t.tags, moved(tag, new, old)) for tag in met(t))])
+
+
 def rename_label(user, old, new):
     """Rename a label (whatever its case) everywhere the user has it; nested "old/child" labels follow, and so do its
     pin and colour. The public notebooks and AI connections that name it follow too, unless the user has other notes
@@ -274,26 +325,13 @@ def rename_label(user, old, new):
     followed}."""
     from ..label_prefs import rename_in_prefs
     from ..label_uses import move
-    from ..notes import clean_tags
-    old = old.strip() if isinstance(old, str) else ""
-    new = clean_tags([new]) if isinstance(new, str) else []
-    if not old or not new:
-        raise APIError("Both 'from' and 'to' are required")
-    new = new[0]
     write_lock(user)
-    targets = _labelled_by(user, old, new)
-
-    def joins(tags):
-        """Whether these labels are under the new name already, and weren't in the same place under the old one."""
-        return any(under(t, new) and not under(t, old) and not has_label(tags, moved(t, new, old)) for t in tags)
-
-    merged = sum(joins(t.tags) for t in targets)
-    changed = _change_labels([t for t in targets if has_label(t.tags, old)],
-                             lambda tags: clean_tags([renamed(t, old, new) for t in tags]))
+    old, new, changes, _, others = plan_rename(user, old, new)
+    changed = _change_labels(changes)
     rename_in_prefs(user, old, new)
-    followed = {"notebooks": 0, "apps": 0} if merged else move(user, old, new, notebooks=True, apps=True)
+    followed = {"notebooks": 0, "apps": 0} if others else move(user, old, new, notebooks=True, apps=True)
     db.session.commit()
-    return {"notes": changed, "merged": merged, "notebooks": followed["notebooks"], "apps": followed["apps"]}
+    return {"notes": changed, "merged": len(others), "notebooks": followed["notebooks"], "apps": followed["apps"]}
 
 
 def delete_label(user, name, recursive=False):
@@ -306,7 +344,7 @@ def delete_label(user, name, recursive=False):
         return under(t, name) if recursive else t.lower() == name.lower()
 
     write_lock(user)
-    changed = _change_labels(_labelled_by(user, name), lambda tags: [t for t in tags if not gone(t)])
+    changed = _change_labels([(target, [t for t in target.tags if not gone(t)]) for target in _labelled_by(user, name)])
     remove_from_prefs(user, gone)
     db.session.commit()
     return changed

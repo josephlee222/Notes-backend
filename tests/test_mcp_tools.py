@@ -328,7 +328,7 @@ def test_properties_change_on_all_notes_or_none(app, ask, client, user_h):
     a, b, c = (new_note(client, user_h, title=t, content="x", tags=["Old", "keep"]) for t in "abc")
     client.delete(f"/api/notes/{c['id']}", headers=user_h)
     text = ask.wrong("set_note_properties", note_ids=[a["id"], NO_NOTE, b["id"], c["id"]], add_labels=["X"])
-    assert "Nothing was changed" in text and f"{NO_NOTE}: Note not found" in text and f"{c['id']}: it is in the trash" in text
+    assert "Nothing was changed" in text and f"{NO_NOTE}: Note not found" in text and f"{c['id']}: That note is in the trash" in text
     with app.app_context():
         assert not Note.query.filter(Note.tags_json.like("%X%")).count()
     ask("set_note_properties", note_ids=[a["id"], b["id"]], add_labels=["X"], remove_labels=["old "], is_template=True,
@@ -511,7 +511,7 @@ def test_a_confirmation_covers_the_notes_that_were_shown(app, ask, client, user_
     token = re.search(r'confirm_token="([^"]+)"', text).group(1)
     new_note(client, user_h, title="A2", content="x", tags=["t"])
     text = ask("update_notes_matching", label="t", add_labels=["public"], confirm_token=token)
-    assert "Nothing has changed yet. Other notes match by now" in text and "on 2 note(s): " in text and "A2" in text
+    assert "no longer what the last preview said" in text and "on 2 note(s): " in text and "A2" in text
     with app.app_context():
         assert not Note.query.filter(Note.tags_json.like("%public%")).count()
     token = re.search(r'confirm_token="([^"]+)"', text).group(1)

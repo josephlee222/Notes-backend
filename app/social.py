@@ -98,16 +98,24 @@ def _in_notebook(nb):
     )
 
 
+def hidden(note, **then):
+    """Whether something keeps a note out of public notebooks whatever its labels are: the rest of _in_notebook. then:
+    archived, is_template or deleted, as they are going to be."""
+    held = {"archived": note.archived, "is_template": note.is_template, "deleted": note.deleted_at is not None, **then}
+    return bool(note.purged or note.encrypted or note.locked or any(held.values()))
+
+
 def _notebook_notes(nb):
     return _in_notebook(nb).order_by(Note.pinned.desc(), Note.edited_at.desc()).all()
 
 
-def public_places(user, tags):
-    """The public notebooks a note of the user's with these labels is in: [{"id", "label", "title", "url"}]."""
+def public_places(user, tags=None):
+    """The public notebooks a note of the user's with these labels is in, unless it is hidden(). All of them without tags.
+    [{"id", "label", "title", "url"}]"""
     if not modules_enabled(user, "notebooks"):  # then their pages are gone
         return []
     return [{"id": nb.id, "label": nb.label, "title": nb.title, "url": _notebook_url(user, nb)}
-            for nb in user.notebooks if has_label(tags, nb.label)]
+            for nb in user.notebooks if tags is None or has_label(tags, nb.label)]
 
 
 def _nb_dict(nb, count=None):

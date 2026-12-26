@@ -247,6 +247,16 @@ const checks = {
     assert.deepEqual(calls, ['2027-02-10T01:30:00.000Z', '2026-12-28T02:00:00Z', '2026-12-29T00:00:00.000Z']);
   },
 
+  async 'a reminder moves on a note they can only view, unless the app may not change anything'({ show }) {
+    for (const can_write of [true, false]) {
+      const notes = { n1: ref('Trip', { shared: { by: 'Ana', can_edit: false }, can_edit: false }) };
+      const f = await show('agenda', () => agendaCard('2026-12-25T16:00:00Z', '2027-01-01T16:00:00Z',
+        [{ note_id: 'n1', at: '2026-12-26T09:00:00Z' }], { notes, can_write }), { now: '2026-12-26T02:00:00Z' });
+      await f.getByRole('button', { name: 'Trip' }).waitFor();
+      assert.equal(await f.getByRole('button', { name: 'Change reminder' }).count(), can_write ? 1 : 0);
+    }
+  },
+
   async 'days keep their names, whatever time zone the app reports'({ show }) {
     for (const [timezoneId, timeZone] of [['Asia/Singapore', 'UTC'], ['America/Los_Angeles', 'Asia/Tokyo'], ['Pacific/Kiritimati', 'Pacific/Niue'], ['UTC', 'America/New_York']]) {
       // A week that starts at the person's own midnight.

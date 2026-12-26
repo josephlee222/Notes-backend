@@ -339,7 +339,8 @@ collaborator's PUT/PATCH/bulk changes to these fields change only theirs (and do
 `updated_at`), and their `?since` sync picks up the note when they change. Label lists, label rename/delete, label limits of
 AI apps, the graph, search by label, `?tag=`/`?archived=` filters, what is listed first because it is pinned, the calendar
 and reminder notifications use each person's own values. Template, lock
-and encryption remain the owner's: collaborators' values are ignored (sync) or refused with 403 (AI apps).
+and encryption remain the owner's: collaborators' values are ignored (sync) or refused with 403 (AI apps). View access is
+enough for these, for AI apps too (`set_note_properties`, `update_notes_matching`, `set_reminder`).
 
 ### Live editing
 
@@ -412,7 +413,8 @@ In the graph, public notebooks and shared links, a note's `updated_at` is its `e
 
 A notebook publishes the owner's notes tagged with its label or a nested `label/...`, excluding deleted,
 archived, locked and encrypted notes and templates. Of a note's labels it shows only its own label and the ones under it.
-`social.public_places(user, tags)` tells which notebooks a note with these labels is in. Public endpoints allow any origin, are cached for 60 s and are limited to
+`social.public_places(user, tags)` tells which notebooks a note with these labels is in, and `social.hidden(note)` whether
+something keeps it out all the same. Public endpoints allow any origin, are cached for 60 s and are limited to
 `PUBLIC_MAX_PER_MINUTE` (120) requests per IP; link-preview pages use a separate `OG_MAX_PER_MINUTE` (600) bucket. Content is raw Markdown: render it sanitized.
 
 Comment = `{id, note_id, user_id, username, display_name, body, anchor, resolved, created_at, updated_at, mine, can_edit, can_delete, can_resolve}`.
@@ -582,15 +584,34 @@ address that failed isn't asked again for a minute. Personal access tokens (`ntp
 
 **Scopes.** `notes:read` (always), `notes:write`, `notes:trash`, `notes:share`, plus `offline_access`. There
 is no tool for permanent deletion, emptying the trash, lock/unlock, account or admin actions. Publishing a
-notebook or a marketplace template needs `notes:share`. Locked notes are never readable. Every AI edit saves a
-version first (`note_versions.source` names the app), and trash, label renames, version restores, sharing,
+notebook or a marketplace template needs `notes:share`, and so does everything else that puts a note where anyone can read
+it (see Public notes). Locked notes are never readable, not even their title. Every AI edit saves a
+version first (`note_versions.source` names the app), and old versions are for the same people as in the app (see
+Version history). Trash, label renames, version restores, sharing,
 comment deletion, bulk changes and publishing return a preview plus a `confirm_token` that must be sent back
 after the user agrees. The preview makes every check first (does that user exist, is the notebook's address free), so
 nobody agrees to something that then fails. A token works once, for 5 minutes, and only for the notes that were shown:
-when a bulk change would by then reach other notes, a new preview comes back.
+when a bulk change or a rename would by then do something else, a new preview comes back.
+
+**Public notes.** `mcp_server/public.py` knows when a tool puts a note under a label that is a public notebook, or takes
+one that is there out of the archive, the templates or the trash:
+
+- Without `notes:share` that is refused, by `create_note`, `set_note_properties`, `update_notes_matching`, `rename_label`,
+  `install_template` and `restore_from_trash`, and nothing is changed. A public label is refused for a note that is
+  archived or a template as well: it would be public the day the user takes it out. Notes that have the label already can
+  still be edited and organised.
+- With it, `set_note_properties`, `update_notes_matching` and `rename_label` say in a preview which notes anyone will be
+  able to read, and where. `set_note_properties` asks for confirmation only then.
+- The answer always says it: "This note is now public at <address>." Edits to the text of a public note say "(this note is
+  public)".
+
+**Renames.** `rename_label` says on how many notes a label is, whether the new one exists already (the two are merged then,
+which can't be undone), which public notebooks and AI connections go along, which notebooks are left without a note, and
+which connections lose sight of the notes (`services/notes.py: plan_rename`, `label_uses.py`). A connection limited to some
+labels can only rename a label under them to another one under them.
 
 **Tools.** Read: `search_notes`, `list_notes`, `get_note`, `get_notes` (up to 20), `find_note` (by title),
-`list_labels`, `get_backlinks`, `note_links`, `graph_overview`, `agenda` (what is overdue, then reminders, tasks and
+`list_labels` (each with the notes of labels nested under it), `get_backlinks`, `note_links`, `graph_overview`, `agenda` (what is overdue, then reminders, tasks and
 edited notes of some days), `list_tasks` (checklist items across notes, grouped like the Tasks page, without archived
 notes; parser in `app/tasks.py`), `list_reminders`, `list_versions`, `get_version`, `list_comments`, `list_templates`,
 `list_trash`, `list_notebooks`, `browse_marketplace`, `get_marketplace_template`. Write: `create_note`,
@@ -615,8 +636,9 @@ What the tools keep to, so that an AI app never works from half an answer or a g
 
 **Label limits.** A connection (OAuth app or access token) can be limited to some labels
 (`mcp_grants.label_limit`). It then only sees notes carrying one of those labels or a label nested under one;
-other notes answer "not found", new notes get the first allowed label, and edits can't remove the last one. On a note
-someone shared, the connected person's own labels decide. The consent page asks for the limit before the app gets its
+other notes answer "not found", new notes get the first allowed label, and an edit that would remove the last one is
+refused. On a note someone shared, the connected person's own labels decide. A limit that can't be read any more
+(`label_limit` is `[]` then) lets it see nothing. The consent page asks for the limit before the app gets its
 first token, filled in with what the app had when it was last connected (an app that registers anew each time is
 recognised by its name and redirect address).
 
@@ -625,8 +647,11 @@ recognised by its name and redirect address).
 Each audit row records `duration_ms`.
 
 **Users and admins.** Each user turns on "Allow AI apps" (the AI apps module, see Feature modules); changing the password or
-signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit` (ids and counts, never
-note text).
+signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit`: ids (the first 50 notes) and counts,
+never a title, text, label or username. The web app looks the titles up from the ids, so nothing is left of a note that is gone.
+An error is logged as it is said; one that quotes something is a `Refused` (`mcp_server/guard.py`), with a neutral reason
+for the log. `tests/test_mcp_private.py` calls every tool with a marker word and looks for it in the log. The web app
+translates some of the reasons (`REASONS` in its `aiActivity.js`), so keep their words the same on both sides.
 
 | Endpoint | Purpose |
 |---|---|

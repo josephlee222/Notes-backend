@@ -801,7 +801,8 @@ class McpGrant(db.Model):
     last_ip = db.Column(db.String(64), nullable=True)
     expires_at = db.Column(db.DateTime, nullable=True)  # access tokens' hard expiry (PATs)
     revoked_at = db.Column(db.DateTime, nullable=True)
-    # JSON list of labels. When set, this connection only sees notes carrying one of them (or a nested child).
+    # JSON list of labels. When set, this connection only sees notes carrying one of them (or a nested child). Read it
+    # as label_limit.
     label_limit_json = db.Column(db.Text, nullable=True)
     # Interactive cards: the user's switch for this app, and what the app said about itself when it connected
     # (ui_capable: it can show MCP Apps cards; None until it has said either way).
@@ -818,11 +819,15 @@ class McpGrant(db.Model):
 
     @property
     def label_limit(self):
-        try:
-            value = json.loads(self.label_limit_json) if self.label_limit_json else None
-        except ValueError:
+        """The labels this connection is limited to, None for every note. [] when there is a limit that can't be read: it
+        sees nothing then, since what it was meant to see is unknown."""
+        if not self.label_limit_json:
             return None
-        return [str(v) for v in value] if value else None
+        try:
+            value = json.loads(self.label_limit_json)
+        except ValueError:
+            return []
+        return value if isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value) else []
 
     @label_limit.setter
     def label_limit(self, labels):
@@ -855,7 +860,7 @@ class McpToken(db.Model):
 
 
 class McpAudit(db.Model):
-    """One row per MCP tool call. Holds ids and counts, never note text."""
+    """One row per MCP tool call. Holds ids and counts, never a title, text, label or name (see guard.Refused)."""
     __tablename__ = "mcp_audit"
     __table_args__ = (db.Index("ix_mcp_audit_grant_created", "grant_id", "created_at"),)
 
