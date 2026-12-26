@@ -63,7 +63,7 @@ def test_anything_else_stays(text):
 def test_no_letter_is_ever_lost(monkeypatch):
     """Whatever goes wrong in the clean-up: the note stays as it was."""
     from app.services import clean_text
-    monkeypatch.setattr(clean_text, "_once", lambda content: content.replace("milk", ""))
+    monkeypatch.setattr(clean_text, "_once", lambda content, _effort: content.replace("milk", ""))
     assert clean("Buy milk&#x20;") == "Buy milk&#x20;"
 
 
@@ -74,6 +74,18 @@ def test_odd_text_is_quick():
                  "[&#x20;", "| &#x20;", "`&#x20;"):
         clean((part * n)[:n] + "&#x20;")
     assert time.process_time() - start < 60  # (10 s here)
+
+
+def test_many_odd_lines_share_the_effort(monkeypatch):
+    """One line may take a few seconds when its codes have to be tried one by one, but not each of a thousand."""
+    from app.services import clean_text
+    read_again, same = [], clean_text._same
+    monkeypatch.setattr(clean_text, "_EFFORT", 20_000)
+    monkeypatch.setattr(clean_text, "_same", lambda old, new: read_again.append(len(old)) or same(old, new))
+    odd = "_&#xA;" * 40
+    text = clean("\n\n".join([odd] * 100 + ["**Note:&#x20;**&#x74;ext"]))
+    assert text.endswith("**Note:** text")  # what can go at once still goes
+    assert sum(read_again) < 20_000 + 5 * len(odd) * 101  # (at least two tries for each line, each time through)
 
 
 # ---- all stored notes ----------------------------------------------------------

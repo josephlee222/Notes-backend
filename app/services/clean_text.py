@@ -15,7 +15,7 @@ from .plain import TOKENS, Run, beside, letter, pairs, read, without_front_matte
 
 CODE = re.compile(r"&#x([0-9A-F]{1,6});")  # (people write &#x5fc5; or &#24517;, too: those stay)
 _STRAY = re.compile(r"^[ >]*\\\r?$", re.M)  # a line break at the end of a paragraph: a \ on a line of its own
-_EFFORT = 1_000_000  # letters to read again for one line, at most, to find out which codes can go when not all can
+_EFFORT = 1_000_000  # letters to read again in one note, at most, to find out which codes can go when not all can
 _DEEPEST = 100  # quotes and lists in each other
 
 
@@ -26,10 +26,10 @@ def codes_in(content):
 
 def clean(content):
     """The text of a note without the editor's codes: the same text when it has none, or none that surely can go."""
-    new = content
+    new, effort = content, [_EFFORT]
     for _ in range(5):  # (where a line break was a code, there is a new line to look at)
         before = new
-        new = _once(new) if codes_in(new) else new
+        new = _once(new, effort) if codes_in(new) else new
         if new == before:
             break
     # Whatever may be wrong in here: every letter is still there, or the note stays as it was.
@@ -44,7 +44,8 @@ def _decoded(text):
     return CODE.sub(lambda m: letter(int(m[1], 16)), text)
 
 
-def _once(content):
+def _once(content, effort):
+    """effort: how much of it is left, for all lines together (it goes down)."""
     # A line keeps its own end: a note from Windows has \n only where the editor wrote a paragraph or a list again.
     if re.search(r"\r(?!\n)", content):
         return content  # (as on the first Macs)
@@ -53,10 +54,10 @@ def _once(content):
     lines = [line.rstrip("\r") for line in lines]
     for kind, places in _blocks(lines):
         if kind == "text":
-            _clean_paragraph(lines, places, ends)
+            _clean_paragraph(lines, places, ends, effort)
         else:
             [(i, at)] = places
-            lines[i] = lines[i][:at] + (_clean_row if kind == "row" else _clean_heading)(lines[i][at:])
+            lines[i] = lines[i][:at] + (_clean_row if kind == "row" else _clean_heading)(lines[i][at:], effort)
     *kept, (last, _) = [(line, end) for line, end in zip(lines, ends) if line is not None]
     return "".join(line + end for line, end in kept) + last
 
@@ -190,7 +191,7 @@ def _blocks(lines):
 _LAST_BREAK = re.compile(r"(?<=[^\\\s])(?:[ \t]*&#xA;){1,99}$")
 
 
-def _clean_paragraph(lines, places, ends):
+def _clean_paragraph(lines, places, ends, effort):
     first, start = places[0]
     before, after = lines[first - 1] if first else "", lines[places[-1][0] + 1:]
     alone = not after or _blank(after[0])
@@ -200,7 +201,7 @@ def _clean_paragraph(lines, places, ends):
     shorter = _LAST_BREAK.sub("", text)
     if over and not _BLOCK.match(shorter.rpartition("\n")[2]):
         text = shorter
-    texts = _clean_inline(text, "indent").split("\n")
+    texts = _clean_inline(text, effort, "indent").split("\n")
     # What had only a space on it is an empty line, and those are written as a \ (nothing at all would be the end of the
     # paragraph). At the end of the paragraph nobody sees one: there it goes.
     said = max((k for k, text in enumerate(texts) if text.strip(" \\")), default=-1)
@@ -217,17 +218,17 @@ def _clean_paragraph(lines, places, ends):
             lines[i] = None if k else ""
 
 
-def _clean_heading(text):
-    new = _clean_inline(text)
+def _clean_heading(text, effort):
+    new = _clean_inline(text, effort)
     return text if new.endswith("#") else new  # (which wouldn't be shown)
 
 
-def _clean_row(row):
+def _clean_row(row, effort):
     cells = re.split(r"(?<!\\)(\|)", row)
     for k, cell in enumerate(cells):
         text = cell.strip(" \t\r")
         if text:
-            cells[k] = cell.replace(text, _clean_inline(text), 1)
+            cells[k] = cell.replace(text, _clean_inline(text, effort), 1)
     return "".join(cells)
 
 
@@ -333,7 +334,7 @@ def _same(old, new):
     return True
 
 
-def _clean_inline(text, edges="none"):
+def _clean_inline(text, effort, edges="none"):
     """The text of a paragraph, heading, cell or link. edges: what a space at the start or end of a line is there: "none"
     at all, an "indent" when there are several at the start, or "some", like any other."""
     if not CODE.search(text) or _BREAK in text:
@@ -341,30 +342,31 @@ def _clean_inline(text, edges="none"):
     parts = _parts(text)
     for part in parts:
         if part[0] == "link" and CODE.search(part[2]):
-            part[1:] = ["[" + (inner := _clean_inline(part[2], "some")) + part[1][len(part[2]) + 1:], inner]
+            part[1:] = ["[" + (inner := _clean_inline(part[2], effort, "some")) + part[1][len(part[2]) + 1:], inner]
     # Line by line, except where a mark goes on in the next one.
     out, here, on = [], [], 0
     for part in parts + [["line", "", None]]:
         on += (part[0] == "open") - (part[0] == "close")
         if part[0] == "line" and not on:
-            out += (_clean_line(here, edges), part[1])
+            out += (_clean_line(here, edges, effort), part[1])
             here = []
         else:
             here.append(part)
     return "".join(out) + "".join(p[1] for p in here)
 
 
-def _clean_line(parts, edges):
+def _clean_line(parts, edges, effort):
     old = "".join(p[1] for p in parts)
     todo = _editors(parts, edges)
     if not todo or "<!--" in old or any(kind == "text" and more and src[0] == "`" for kind, src, more in parts):
         return old  # (a ` without another one: this may be code that began in another line)
 
-    best, done, turned, tries = old, set(), set(), max(2, _EFFORT // len(old))
+    best, done, turned, tries = old, set(), set(), max(2, effort[0] // len(old))
 
     def attempt(codes, stars):
         nonlocal best, done, turned, tries
         tries -= 1
+        effort[0] -= len(old)
         new = _without(parts, done | codes, turned | stars, edges)
         if not _same(old, new):
             return False
