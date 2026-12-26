@@ -1,6 +1,8 @@
 import base64
+import threading
 import uuid
 
+import pytest
 from pycrdt import Doc, Text
 
 from app.extensions import db
@@ -195,3 +197,33 @@ def test_one_version_per_live_session(client, user_h):
         b.poll()
     vs = client.get(f"/api/notes/{nid}/versions", headers=user_h).get_json()["versions"]
     assert len(vs) == 1 and vs[0]["content"] == "start" and vs[0]["source"] == "Live: alice, bob"
+
+
+@pytest.mark.parametrize("during", ["_session_doc", "_clean_cursor"])
+def test_two_people_typing_at_the_same_moment(client, user_h, monkeypatch, during):
+    """What one saves while the other's request has begun is neither undone nor missing from the note."""
+    from app import live
+
+    bob_h = _reg(client, "bob")
+    nid = _note(client, user_h)
+    client.post(f"/api/notes/{nid}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    a, b = Ed(client, user_h, nid), Ed(client, bob_h, nid)
+    a.poll()
+    b.poll()
+    a.type(5, " world")
+    b.type(0, ">> ")
+    original = getattr(live, during)
+
+    def meanwhile(*args, **kw):
+        monkeypatch.setattr(live, during, original)
+        t = threading.Thread(target=a.poll)  # (b's request has read the note, or the note and its live document)
+        t.start()
+        t.join()
+        return original(*args, **kw)
+
+    monkeypatch.setattr(live, during, meanwhile)
+    b.poll()
+    assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["content"] == ">> hello world"
+    a.poll()
+    b.poll()
+    assert a.text == b.text == ">> hello world"

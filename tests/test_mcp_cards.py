@@ -67,6 +67,7 @@ def test_helpers():
     assert changed_lines("a\nb\nc", "a\nX\nc") == [1, 1]
     assert changed_lines("same", "same") is None
     assert plain_snippet("## Day 1\n- [ ] Buy [card](http://x)\n![i](http://u)\n```\ncode\n```") == "Day 1 · Buy card"
+    assert plain_snippet("- [ ] Pay rent 📅 2026-07-02, then call Tom") == "Pay rent, then call Tom"
 
 
 def test_card_links_only_for_people_who_get_cards(app, client, admin_h, user_h, cards):

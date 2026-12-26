@@ -171,8 +171,10 @@ def note_view(user, n, full, reminders=None):
 
 
 # (Every repeat has an end, so a note made of thousands of "[" can't keep the server busy.)
-_IMAGE = re.compile(r"!\[[^\[\]\n]{0,500}\]\([ \t]{0,9}<?([^\s()<>]++)[^()\n]{0,500}\)")
-_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\([^()\n]{0,2000}\)")
+# (An address may have brackets of its own, as in ".../Mercury_(planet)".)
+_IMAGE = re.compile(r"!\[[^\[\]\n]{0,500}\]\([ \t]{0,9}<?((?:[^\s()<>]|\([^\s()<>]{0,500}\))++)"
+                    r"(?:[^()\n]|\([^()\n]{0,500}\)){0,500}\)")
+_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\((?:[^()\n]|\([^()\n]{0,500}\)){0,2000}\)")
 _WIKI = re.compile(r"\[\[(?:[^\[\]|]{0,500}\|)?([^\[\]]{0,500})\]\]")
 _MARKER = re.compile(r"^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+)?")
 _RULE = re.compile(r"^\s*(?:\|\s*)?(?::?-{3,}|[*_]{3,}\s*$)")

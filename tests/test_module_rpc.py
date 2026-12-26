@@ -309,7 +309,7 @@ def test_odd_text_does_not_hold_up_the_server(app):
 
     n = 100_000
     texts = ["[" * n, "![" * n, "[[" * n, " " * n + "x", "- [ ] a" + " " * n + "b", "![x](https://e.com/" + "a" * n, "|" * n, "*" * n + "x",
-             "[a](" * n, "- [ ] " + "due: " * n]
+             "[a](" * n, "- [ ] " + "due: " * n, "[a](" + "(" * n, "[a](" + "(b)" * n, "![a](" + "(b)" * n, "![a](" + "(" * n, "![a](x (" * n]
     start = time.perf_counter()
     with app.test_request_context():
         for t in texts:
@@ -317,4 +317,7 @@ def test_odd_text_does_not_hold_up_the_server(app):
     assert time.perf_counter() - start < 5
     assert cover('![A](https://e.com/a.png "t") ') == "https://e.com/a.png" and cover("![A]( <https://e.com/a.png> )") == "https://e.com/a.png"
     assert excerpt("[x](https://e.com/a_b) y") == "x y"
+    assert excerpt("See [Mercury](https://e.com/Mercury_(planet)) tonight") == "See Mercury tonight"
+    assert cover('![Beach](https://e.com/a.png "Beach (2024)")') == "https://e.com/a.png"
+    assert cover("![map](https://e.com/Map_(old).png) hi") == "https://e.com/Map_(old).png" and excerpt("![map](https://e.com/Map_(old).png) hi") == "hi"
     assert tasks.parse_due("Call Tom   📅 2026-07-02 now") == ("2026-07-02", "Call Tom now")
