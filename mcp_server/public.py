@@ -83,10 +83,24 @@ def by_address(published):
     return out
 
 
+def one_way(call, changes):
+    """The notes a change (as in newly_public) takes off a public page and this connection can't put back there, because it
+    may not share."""
+    if call.allows("notes:share"):
+        return []
+    notebooks = public_places(call.user)
+    return [note for note, tags, then in changes if places(note, notebooks).keys() - places(note, notebooks, tags, **then).keys()]
+
+
+def _sees(limit, tags):
+    return any(has_label(tags, label) for label in limit)
+
+
 def rename_effects(call, plan):
     """What renaming a label (plan_rename) does besides: {"published": see newly_public, "notebooks": titles of the public
-    notebooks that go by the new name then, "emptied": of those left without a note, "apps", "apps_left": names of the AI
-    connections whose limit goes along, or stays behind without these notes}."""
+    notebooks that go by the new name then, "leaving": [(title of a notebook, how many of its notes won't be in it any
+    more, whether that is all of them)], "apps": names of the AI connections whose limit goes along, "apps_more",
+    "apps_fewer": [(name, how many notes)] of those that start or stop seeing some}."""
     from app.label_uses import uses
     merges = bool(plan.others)
 
@@ -97,18 +111,20 @@ def rename_effects(call, plan):
     own = [(target, tags, {}) for target, tags in plan.changes if isinstance(target, Note)]
     published = newly_public(call, own, [{**nb, "label": then(nb["label"])} for nb in notebooks])
     shown = [(note.tags, tags) for note, tags, _ in own if not hidden(note)]
-    emptied = []
+    leaving = []
     for nb in notebooks:
-        leaving = sum(has_label(was, nb["label"]) and not has_label(tags, then(nb["label"])) for was, tags in shown)
-        if leaving and leaving == _in_notebook(own_notebook(call.user, nb["id"])).count():
-            emptied.append(nb["title"])
-    apps, apps_left = [], []
+        n = sum(has_label(was, nb["label"]) and not has_label(tags, then(nb["label"])) for was, tags in shown)
+        if n:
+            leaving.append((nb["title"], n, n == _in_notebook(own_notebook(call.user, nb["id"])).count()))
+    apps, more, fewer = [], [], []
     for app in uses(call.user)["apps"]:
         limit = [then(label) for label in app["labels"]]
         name = "this connection" if app["id"] == call.grant.id else app["name"]
         if limit != app["labels"]:
             apps.append(name)
-        elif has_label(limit, plan.old) and not any(has_label([plan.new], label) for label in limit):
-            apps_left.append(name)
-    return {"published": published, "emptied": emptied, "apps": apps, "apps_left": apps_left,
+        seen = [(_sees(app["labels"], target.tags), _sees(limit, tags)) for target, tags in plan.changes]  # (now, then)
+        more.append((name, seen.count((False, True))))
+        fewer.append((name, seen.count((True, False))))
+    return {"published": published, "leaving": leaving, "apps": apps, "apps_more": [a for a in more if a[1]],
+            "apps_fewer": [a for a in fewer if a[1]],
             "notebooks": [nb["title"] for nb in notebooks if then(nb["label"]) != nb["label"]]}

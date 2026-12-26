@@ -32,6 +32,9 @@ from .views import Cards, initialize_info, remember_initialize
 
 log = logging.getLogger("notes.mcp")
 access = logging.getLogger("notes.mcp.access")
+# The SDK writes a line for every refused call with the whole message, which may quote a title, a text, a label or a name.
+# guard.py writes its own, with the reason alone.
+logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
 METHOD_RE = re.compile(rb'"method"\s*:\s*"([A-Za-z0-9_/.\-]{1,64})"')
 TOOL_RE = re.compile(rb'"name"\s*:\s*"([A-Za-z0-9_\-]{1,64})"')
 
