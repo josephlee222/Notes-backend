@@ -10,9 +10,10 @@ from .http_body import whole_text
 from .labels import MAX_LABEL
 from .locked import check_edit, ciphertext, text_hash
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NoteLiveDoc, NotePresence, NoteVersion,
-                     User, iso, utcnow)
+                     TemplateListing, User, iso, utcnow)
 from .note_rows import note_dicts
 from .modules import requires_module
+from .search_index import contains
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("notes", __name__, url_prefix="/api")
@@ -767,6 +768,18 @@ def purge_expired_trash(now=None):
     if expired:
         db.session.commit()
     return len(expired)
+
+
+def tidy_after_update():
+    """While an update rolls out, the version before it goes on saving for about a minute. From before Dec 2026 that
+    leaves notes without an edited_at, which sort behind all others, and labels as \\u codes, which a search for their
+    text doesn't find."""
+    write_lock()
+    Note.query.filter(Note.edited_at.is_(None)).update({"edited_at": Note.updated_at}, synchronize_session=False)
+    for model in (Note, NoteCollaborator, TemplateListing):
+        for row in model.query.filter(contains(model.tags_json, "\\u")):
+            row.tags = whole_text(row.tags)
+    db.session.commit()
 
 
 @bp.get("/trash")

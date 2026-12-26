@@ -1,6 +1,6 @@
 """Background workers.
 
-- "main": reminders (every REMINDER_POLL_SECONDS), hourly trash purge and auth-attempt pruning. A thread of its own
+- "main": reminders (every REMINDER_POLL_SECONDS), hourly trash purge and other tidying up. A thread of its own
   sends custom modules' webhooks, so slow receivers never delay reminders.
 - "slow": OCR of new images and backups, so long jobs never delay reminders.
 - "mcp": not a worker loop; the MCP server process (mcp_server/) writes this heartbeat while it runs.
@@ -56,7 +56,7 @@ def worker_status():
 
 
 def _main_iteration(state):
-    from .notes import purge_expired_trash
+    from .notes import purge_expired_trash, tidy_after_update
     from .push import send_due_reminders
     from .utils import prune_attempts
 
@@ -66,6 +66,7 @@ def _main_iteration(state):
         log.info("Sent %d reminder(s)", n)
     if time.time() - state["last_hourly"] > 3600:
         purge_expired_trash()
+        tidy_after_update()
         prune_attempts(utcnow())
         from .mcp_auth import prune as prune_mcp
         prune_mcp(utcnow())

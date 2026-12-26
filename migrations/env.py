@@ -2,6 +2,7 @@ import logging
 from logging.config import fileConfig
 
 from flask import current_app
+from sqlalchemy import event
 
 from alembic import context
 
@@ -102,6 +103,9 @@ def run_migrations_online():
             # Batch migrations recreate tables; FK enforcement would block DROP TABLE.
             connection.exec_driver_sql('PRAGMA foreign_keys=OFF')
             connection.commit()
+            # Python opens no transaction for ALTER TABLE by itself: a migration that was interrupted would leave its
+            # first steps behind, and every start after it would stop at them ("duplicate column name").
+            event.listen(connection, 'begin', lambda conn: conn.exec_driver_sql('BEGIN IMMEDIATE'))
         context.configure(
             connection=connection,
             target_metadata=get_metadata(),
