@@ -17,6 +17,7 @@ Methods (host API 1):
   notes.update notes.write  {id, updated_at?, title?, content?, tags?, color?, pinned?, archived?} -> {note};
                with updated_at, a note changed since gives 409 code conflict (and the note as it is now)
   labels.list  labels.read  {} -> {labels: [{name, count}]}
+  storage.*    storage      small JSON values the module keeps for this person (storage.py)
 Locked notes are listed without their text and can't be read or changed by modules.
 """
 import json
@@ -32,6 +33,8 @@ from ...extensions import db
 from ...models import ModuleAudit, ModuleGrant, iso, utcnow
 from ...services import notes as svc
 from ...utils import APIError, admin_required, login_required, parse_dt
+from . import storage, webhooks
+from .errors import RpcError
 
 bp = Blueprint("module_rpc", __name__, url_prefix="/api")
 
@@ -39,13 +42,6 @@ NOTE_FIELDS = ("title", "content", "tags", "color", "pinned", "archived")
 MAX_LIST = 50
 _mutex = threading.Lock()
 _recent = defaultdict(deque)
-
-
-class RpcError(APIError):
-    def __init__(self, message, status=400, code=None, **extra):
-        super().__init__(message, status)
-        self.code = code
-        self.extra = extra
 
 
 # ---- Grants -----------------------------------------------------------------------------------------------------------
@@ -128,7 +124,8 @@ def prune(now=None):
 
 # ---- Methods ----------------------------------------------------------------------------------------------------------
 
-def _note(user, n, full):
+def note_view(user, n, full):
+    """A note as modules see it: all of it, or with an excerpt. A locked one has neither title nor text."""
     m = n.settings_for(user) or n
     out = {"id": n.id, "updated_at": iso(n.updated_at), "created_at": iso(n.created_at), "tags": m.tags,
            "pinned": bool(m.pinned), "archived": bool(m.archived), "color": m.color,
@@ -197,13 +194,13 @@ def m_notes_list(user, p, ctx):
     notes, total = svc.search(user, text=_text(p, "query", 200) or None, label=_text(p, "label", 200) or None,
                               archived=archived, limit=limit, offset=offset)
     ctx["count"] = len(notes)
-    return {"notes": [_note(user, n, False) for n in notes], "total": total}
+    return {"notes": [note_view(user, n, False) for n in notes], "total": total}
 
 
 def m_notes_get(user, p, ctx):
     n = _readable(user, p.get("id"))
     ctx["note_id"] = n.id
-    return {"note": _note(user, n, True)}
+    return {"note": note_view(user, n, True)}
 
 
 def m_notes_create(user, p, ctx):
@@ -211,7 +208,7 @@ def m_notes_create(user, p, ctx):
     data.pop("archived", None)
     n = svc.create(user, data, source=ctx["source"], app_name=ctx["source"])
     ctx["note_id"] = n.id
-    return {"note": _note(user, n, True)}
+    return {"note": note_view(user, n, True)}
 
 
 def m_notes_update(user, p, ctx):
@@ -222,12 +219,12 @@ def m_notes_update(user, p, ctx):
     if "updated_at" in p:
         expected = parse_dt(p.get("updated_at"), "updated_at")
         if expected is None or abs((n.updated_at - expected).total_seconds()) > 0.001:
-            raise RpcError("The note changed since you read it", 409, code="conflict", note=_note(user, n, True))
+            raise RpcError("The note changed since you read it", 409, code="conflict", note=note_view(user, n, True))
     data = _fields(p)
     if not data:
         raise RpcError("Send at least one of: " + ", ".join(NOTE_FIELDS))
     svc.edit(user, n, data, source=ctx["source"])
-    return {"note": _note(user, n, True)}
+    return {"note": note_view(user, n, True)}
 
 
 def m_labels_list(user, p, ctx):
@@ -236,13 +233,14 @@ def m_labels_list(user, p, ctx):
     return {"labels": [{"name": name, "count": count} for name, count in rows]}
 
 
-# method: (handler, permission, kind)
+# method: (handler, permission, kind). kind: read, write (notes; limited per day) or store (the module's own data).
 METHODS = {
     "notes.list": (m_notes_list, "notes.read", "read"),
     "notes.get": (m_notes_get, "notes.read", "read"),
     "notes.create": (m_notes_create, "notes.write", "write"),
     "notes.update": (m_notes_update, "notes.write", "write"),
     "labels.list": (m_labels_list, "labels.read", "read"),
+    **storage.METHODS,
 }
 
 
@@ -283,7 +281,7 @@ def rpc(user, module_id):
     if why:
         _audit(user, module_id, row.version, method, kind, "limited")
         raise RpcError(why, 429, code="rate_limited")
-    ctx = {"source": f"{row.name} (module)", "note_id": None, "count": 0}
+    ctx = {"module_id": module_id, "source": f"{row.name} (module)", "note_id": None, "count": 0}
     try:
         result = handler(user, params, ctx)
     except APIError as e:
@@ -299,7 +297,7 @@ def rpc(user, module_id):
 def consent(user, module_id):
     """Agree to what the module's active version asks for ({"allow": true}), or take it back ({"allow": false})."""
     from .. import as_list
-    from . import active_packages
+    from . import active_packages, asks
 
     row = active_packages().get(module_id)
     if row is None:
@@ -308,11 +306,53 @@ def consent(user, module_id):
     if not isinstance(allow, bool):
         raise RpcError("Send {\"allow\": true|false}")
     if allow:
-        grant(user, module_id, row.manifest["permissions"], row.version)
+        grant(user, module_id, asks(row.manifest), row.version)
     else:
         ModuleGrant.query.filter_by(user_id=user.id, module_id=module_id).delete()
         db.session.commit()
     return jsonify(as_list(user))
+
+
+@bp.delete("/modules/<module_id>/data")
+@login_required
+def delete_data(user, module_id):
+    """Delete what the module kept for the signed-in person."""
+    from .. import as_list
+
+    storage.clear(user.id, module_id)
+    return jsonify(as_list(user))
+
+
+def _hook_manifest(module_id):
+    from . import active_packages
+
+    row = active_packages().get(module_id)
+    if row is None or not row.manifest.get("webhook"):
+        raise RpcError("This module has no webhook", 404)
+    return row.manifest
+
+
+@bp.get("/admin/modules/<module_id>/webhook")
+@admin_required
+def admin_webhook(admin, module_id):
+    """The module's webhook with its signing secret, for setting up the server that receives it."""
+    return jsonify(webhooks.summary(module_id, _hook_manifest(module_id), secret=True))
+
+
+@bp.post("/admin/modules/<module_id>/webhook/secret")
+@admin_required
+def admin_webhook_secret(admin, module_id):
+    """Replace the signing secret; the old one stops working at once."""
+    manifest = _hook_manifest(module_id)
+    webhooks.renew_secret(module_id)
+    return jsonify(webhooks.summary(module_id, manifest, secret=True))
+
+
+@bp.post("/admin/modules/<module_id>/webhook/test")
+@admin_required
+def admin_webhook_test(admin, module_id):
+    """Send a test message (type "webhook.test") and say how the receiver answered: {ok, error}."""
+    return jsonify(webhooks.send_test(module_id, _hook_manifest(module_id)))
 
 
 @bp.get("/admin/modules/<module_id>/audit")

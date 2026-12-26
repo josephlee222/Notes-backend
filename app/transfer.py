@@ -1,5 +1,6 @@
 """Export all notes as a zip of Markdown files, and import them back."""
 import io
+import json
 import os
 import re
 import uuid
@@ -52,6 +53,10 @@ def export_notes(user):
             path = os.path.join(upload_dir, img.filename)
             if os.path.exists(path):
                 zf.write(path, f"images/{img.filename}")
+        # What custom modules keep for this person ({key: value} per module; not read back by an import).
+        from .modules.custom import storage
+        for module_id, data in storage.export(user.id).items():
+            zf.writestr(f"modules/{module_id}.json", json.dumps(data, ensure_ascii=False, indent=2))
     buf.seek(0)
     stamp = utcnow().strftime("%Y%m%d-%H%M")
     return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=f"notes-export-{stamp}.zip")

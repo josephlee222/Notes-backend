@@ -35,6 +35,9 @@ class Config:
     FRONTEND_URL = os.environ.get("FRONTEND_URL", "https://notes.cat2.link").rstrip("/")
     # Default image quota for new users in MB; empty or 0 means unlimited.
     DEFAULT_STORAGE_QUOTA_MB = float(os.environ.get("DEFAULT_STORAGE_QUOTA_MB", "100") or 0)
+    # A sync also looks this many seconds further back than it was asked to: a note being saved during the last one
+    # has a time from before it, but wasn't there to be seen yet.
+    SYNC_OVERLAP = float(os.environ.get("SYNC_OVERLAP", "10"))
     TRASH_RETENTION_DAYS = int(os.environ.get("TRASH_RETENTION_DAYS", "30"))
     VERSION_INTERVAL_SECONDS = int(os.environ.get("VERSION_INTERVAL_SECONDS", "300"))
     MAX_VERSIONS_PER_NOTE = int(os.environ.get("MAX_VERSIONS_PER_NOTE", "50"))
@@ -131,6 +134,14 @@ class Config:
     MODULE_CALLS_PER_MINUTE = int(os.environ.get("MODULE_CALLS_PER_MINUTE", "240"))
     MODULE_WRITES_PER_MINUTE = int(os.environ.get("MODULE_WRITES_PER_MINUTE", "30"))
     MODULE_WRITES_PER_DAY = int(os.environ.get("MODULE_WRITES_PER_DAY", "1000"))
+    # What a module may keep on the server for each person (app/modules/custom/storage.py).
+    MODULE_STORAGE_KB = int(os.environ.get("MODULE_STORAGE_KB", "1024"))
+    # Webhooks (app/modules/custom/webhooks.py): a note's change is sent this long after the last edit, but at most
+    # MODULE_WEBHOOK_MAX_WAIT seconds after the first one.
+    MODULE_WEBHOOK_DELAY = float(os.environ.get("MODULE_WEBHOOK_DELAY", "10"))
+    MODULE_WEBHOOK_MAX_WAIT = float(os.environ.get("MODULE_WEBHOOK_MAX_WAIT", "60"))
+    # Tests set this to allow http:// and local addresses; never in production.
+    MODULE_WEBHOOK_ALLOW_PRIVATE = _bool("MODULE_WEBHOOK_ALLOW_PRIVATE", False)
 
     ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
     ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")

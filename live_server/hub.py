@@ -48,6 +48,8 @@ from app.models import Note, NoteLiveClient, NoteLiveDoc, NoteLiveUpdate, User, 
 from app.modules import enabled_by_id
 from app.utils import APIError, user_from_token
 
+from .events import EventHub
+
 log = logging.getLogger("live_server")
 
 AUTH_TIMEOUT = 10        # seconds to send the auth message
@@ -398,17 +400,52 @@ def _peers_sig(peers):
 def build(flask_app=None):
     flask_app = flask_app or create_app()
     hub = Hub(flask_app)
+    events = hub.events = EventHub(hub._db)
 
-    async def socket(ws: WebSocket):
-        note_id = ws.path_params["note_id"]
+    async def hello(ws):
+        """Accept a socket and read its first message; None when it was turned away."""
         await ws.accept()
         if hub.count >= MAX_CONNECTIONS:
             await ws.close(code=1013)
-            return
+            return None
         try:
-            first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=AUTH_TIMEOUT))
+            return json.loads(await asyncio.wait_for(ws.receive_text(), timeout=AUTH_TIMEOUT))
         except (asyncio.TimeoutError, ValueError, WebSocketDisconnect, KeyError, RuntimeError):
             await _close(ws, 4401)
+            return None
+
+    async def event_socket(ws: WebSocket):
+        first = await hello(ws)
+        if first is None:
+            return
+        if not isinstance(first, dict) or first.get("type") != "auth":
+            await _close(ws, 4400)
+            return
+        user = await hub._db(_auth, first.get("token"))
+        if user is None:
+            await _close(ws, 4401)
+            return
+        events.add(ws, user)
+        hub.count += 1
+        try:
+            await ws.send_text('{"type":"ready"}')
+            while True:
+                if json.loads(await ws.receive_text()) != {"type": "ping"}:
+                    await _close(ws, 4400)
+                    break
+                await ws.send_text('{"type":"pong"}')
+        except ValueError:
+            await _close(ws, 4400)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            hub.count -= 1
+            events.remove(ws, user.id)
+
+    async def socket(ws: WebSocket):
+        note_id = ws.path_params["note_id"]
+        first = await hello(ws)
+        if first is None:
             return
         client = first.get("client") if isinstance(first, dict) else None
         if not isinstance(first, dict) or first.get("type") != "auth" or not isinstance(client, str) \
@@ -458,7 +495,7 @@ def build(flask_app=None):
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
-        hub.task = asyncio.create_task(hub.loop())
+        hub.task = asyncio.gather(hub.loop(), events.loop())
         transport, wake_file = await _listen_for_wakes(hub)
         try:
             yield
@@ -473,6 +510,7 @@ def build(flask_app=None):
 
     app = Starlette(routes=[
         WebSocketRoute("/api/notes/{note_id}/live/ws", socket),
+        WebSocketRoute("/api/events/ws", event_socket),
         Route("/healthz", health),
     ], lifespan=lifespan)
     app.state.hub = hub
@@ -485,9 +523,12 @@ class _WakeProtocol(asyncio.DatagramProtocol):
         self.own = live_wake.own_sender_port()  # this process already poked itself
 
     def datagram_received(self, data, addr):
+        note_id = data.decode(errors="ignore")
+        if ":" in note_id:  # some notes changed (events.py), here or in another process
+            self.hub.events.heard(note_id)
+            return
         if addr[1] == self.own:
             return
-        note_id = data.decode(errors="ignore")
         if note_id in self.hub.rooms:
             self.hub.poke(note_id)
 

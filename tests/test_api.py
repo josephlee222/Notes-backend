@@ -124,3 +124,21 @@ def test_cors(client):
     assert r.headers.get("Access-Control-Allow-Origin") == "https://notes.cat2.link"
     r = client.get("/api/health", headers={"Origin": "https://evil.example"})
     assert "Access-Control-Allow-Origin" not in r.headers
+
+
+def test_sync_finds_a_note_that_was_being_saved_during_the_last_one(app, client, user_h):
+    from datetime import timedelta
+
+    from app.extensions import db
+    from app.models import Note, utcnow
+
+    app.config["SYNC_OVERLAP"] = 10
+    n = client.post("/api/notes", headers=user_h, json={"title": "Slow", "content": ""}).get_json()
+    old = client.post("/api/notes", headers=user_h, json={"title": "Old", "content": ""}).get_json()
+    since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+    with app.app_context():  # stamped just before that sync, visible just after it
+        db.session.get(Note, n["id"]).synced_at = utcnow() - timedelta(seconds=2)
+        db.session.get(Note, old["id"]).synced_at = utcnow() - timedelta(seconds=30)
+        db.session.commit()
+    got = client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]
+    assert [x["title"] for x in got] == ["Slow"]

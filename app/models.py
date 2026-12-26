@@ -654,11 +654,55 @@ class ModuleAudit(db.Model):
     module_id = db.Column(db.String(40), nullable=False)
     version = db.Column(db.String(40), nullable=True)
     method = db.Column(db.String(40), nullable=False)
-    kind = db.Column(db.String(8), nullable=False)  # read | write
+    kind = db.Column(db.String(8), nullable=False)  # read | write (notes) | store (its own data) | hook (webhooks)
     outcome = db.Column(db.String(16), nullable=False)  # ok | denied | limited | error | conflict
     note_id = db.Column(db.String(36), nullable=True)
     count = db.Column(db.Integer, nullable=False, default=0)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+
+class ModuleData(db.Model):
+    """What a custom module keeps for one person: a JSON value by key (app/modules/custom/storage.py)."""
+    __tablename__ = "module_data"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    module_id = db.Column(db.String(40), primary_key=True, index=True)
+    key = db.Column(db.String(128), primary_key=True)
+    value_json = db.Column("value", db.Text, nullable=False)
+    size = db.Column(db.Integer, nullable=False)  # bytes: key + value
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class ModuleHook(db.Model):
+    """A custom module's webhook: its signing secret and how the last deliveries went. The address and what is sent
+    are in the package's module.json. Kept (inactive) when a version without a webhook is installed."""
+    __tablename__ = "module_hooks"
+
+    module_id = db.Column(db.String(40), primary_key=True)
+    active = db.Column(db.Boolean, nullable=False, default=True)
+    secret = db.Column(db.String(80), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    last_ok_at = db.Column(db.DateTime, nullable=True)
+    last_error = db.Column(db.String(200), nullable=True)  # cleared by the next success
+    last_error_at = db.Column(db.DateTime, nullable=True)
+
+
+class ModuleDelivery(db.Model):
+    """A note change waiting to be sent to a module's webhook. One row per person and note: further changes join it."""
+    __tablename__ = "module_deliveries"
+    __table_args__ = (db.UniqueConstraint("module_id", "user_id", "note_id", name="uq_module_delivery"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    module_id = db.Column(db.String(40), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    note_id = db.Column(db.String(36), nullable=False)
+    kind = db.Column(db.String(8), nullable=False)  # created | updated | deleted
+    uid = db.Column(db.String(32), nullable=False)  # with rev, the message id
+    rev = db.Column(db.Integer, nullable=False, default=1)  # goes up with every change that joins
+    changed_at = db.Column(db.DateTime, nullable=False)
+    due_at = db.Column(db.DateTime, nullable=False, index=True)
+    latest_at = db.Column(db.DateTime, nullable=False)  # further changes can't put it off beyond this
+    attempts = db.Column(db.Integer, nullable=False, default=0)
 
 
 class OAuthClient(db.Model):
