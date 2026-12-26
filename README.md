@@ -560,6 +560,8 @@ notebook chapter.
 **Label limits.** A connection (OAuth app or access token) can be limited to some labels
 (`mcp_grants.label_limit`). It then only sees notes carrying one of those labels or a label nested under one;
 other notes answer "not found", new notes get the first allowed label, and edits can't remove the last one.
+The consent page asks for it before the app gets its first token, filled in with what the app had when it was last
+connected (an app that registers anew each time is recognised by its name and redirect address).
 
 **Limits.** Per-minute call limits are counted in memory in the MCP process; change limits are checked against
 `mcp_audit` (indexed by grant and time) while holding a per-connection lock, so parallel calls can't slip past.
@@ -574,10 +576,10 @@ note text).
 | `GET/PUT /api/mcp/settings` | `{enabled, views_enabled}` switches, server URL, scopes; `views_available` says if cards are on for this account |
 | `GET /api/mcp/apps` | Connected OAuth apps |
 | `GET /api/mcp/grants/<id>/activity` | Last 50 calls for one app or token |
-| `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name, views_enabled}`: limit an app or token to some labels (max 20), or rename it |
+| `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name, views_enabled}`: limit an app or token to some labels (1 to 20; `null`: every note), or rename it |
 | `DELETE /api/mcp/grants/<id>` | Disconnect an app or revoke a token |
 | `GET/POST /api/mcp/tokens` | List / create personal access tokens (`{name, scopes, days: 30|90|365, label_limit?}`; the token is shown once). Apps and tokens include `label_limit`. |
-| `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page |
+| `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page: what the app asks for and the `label_limit` it had before; the answer is `{request, approve, scopes, enable_ai, label_limit?}` (without `label_limit` the connection keeps the one it has) |
 | `GET/PUT /api/admin/mcp` | Usage overview and the global switch; also `errors_24h`, `limited_24h`, `denied_24h`, `tools_24h` (`[{tool, calls, errors, avg_ms, max_ms}]`) and `recent_errors` (last 20), `cards` (mode, bundle hash and size, 7-day shown/actions/errors); PUT accepts `cards_mode`: `off`, `admins` or `everyone` |
 | `DELETE /api/admin/users/<id>/mcp` | Disconnect all of a user's AI apps (`?disable=true` also turns their switch off) |
 

@@ -78,12 +78,13 @@ def issue_oauth_tokens(grant):
     return out
 
 
-def create_pat(user, name, scopes, days):
+def create_pat(user, name, scopes, days, label_limit=None):
     if days not in PAT_DAYS:
         raise ValueError("expiry")
     now = utcnow()
     grant = McpGrant(user_id=user.id, kind="pat", name=name, scopes=" ".join(clean_scopes(scopes, False)),
                      token_version=user.token_version or 0, created_at=now, expires_at=now + timedelta(days=days))
+    grant.label_limit = label_limit
     db.session.add(grant)
     db.session.flush()
     raw = PAT_PREFIX + secrets.token_urlsafe(30)
