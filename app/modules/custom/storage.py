@@ -12,6 +12,7 @@ Sizes are in bytes: the key plus the value as JSON text.
 import json
 
 from flask import current_app
+from sqlalchemy.exc import IntegrityError
 
 from ...extensions import db
 from ...models import ModuleData, iso, utcnow
@@ -95,7 +96,13 @@ def m_set(user, p, ctx):
         row = ModuleData(user_id=user.id, module_id=mid, key=key)
         db.session.add(row)
     row.value_json, row.size, row.updated_at = text, size, utcnow()
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:  # two pages kept the first value under this key at the same moment: the last one wins
+        db.session.rollback()
+        if db.session.get(ModuleData, (user.id, mid, key)) is None:
+            raise
+        return m_set(user, p, ctx)
     return {"updated_at": iso(row.updated_at), "used": used, "limit": limit}
 
 
