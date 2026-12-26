@@ -129,7 +129,7 @@ def new_listing(user, data):
         color=_color(data["color"]) if "color" in data else (note.color if note else None),
         category=_category(data.get("category")),
     )
-    item.tags = clean_tags(data["tags"]) if "tags" in data else (note.tags if note else [])
+    item.tags = clean_tags(data.get("tags"))  # never the note's own: how people organise their notes is private
     return item
 
 
@@ -153,7 +153,6 @@ def update_listing(user, listing_id):
         note = db.session.get(Note, item.source_note_id)
         if note and note.user_id == user.id and not note.encrypted and not note.purged:
             item.title, item.content, item.color = note.title or item.title, note.content, note.color
-            item.tags = note.tags
     if "title" in data:
         title = str(data["title"] or "").strip()[:255]
         if not title:

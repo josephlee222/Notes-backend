@@ -3,7 +3,9 @@
 - notes.edited_at (when the title or text last changed, what lists show) and notes.settings_at (when a pin, label,
   colour or reminder last changed), so that organising a note no longer makes it look edited.
 - Labels are stored as they are written (\u4ed5\u4e8b, not its \\u codes), so they can be found and compared.
-- Notes that were deleted forever lose what was still kept of them: text read from their pictures, comments.
+- Notes that were deleted forever lose what was still kept of them: the encrypted text of locked ones, text read from
+  their pictures, comments.
+- Templates on the marketplace lose their labels: they were copied from the author's note without saying so.
 - The AI activity log loses the summaries that could hold a title or a task: it promises ids and counts only.
 - notebooks.label has room for a nested label.
 
@@ -52,11 +54,13 @@ def upgrade():
     op.execute("UPDATE notes SET edited_at = updated_at")
     op.drop_index('ix_notes_user_updated', table_name='notes')
     op.create_index('ix_notes_user_edited', 'notes', ['user_id', 'edited_at'])
+    op.execute("UPDATE template_listings SET tags = '[]' WHERE tags <> '[]'")
     _rewrite_labels(conn, readable=True)
-    op.execute("UPDATE notes SET ocr_text = NULL, image_sizes = NULL, created_by_app = NULL, reminder_sent_at = NULL "
-               "WHERE purged AND (ocr_text IS NOT NULL OR image_sizes IS NOT NULL OR created_by_app IS NOT NULL "
-               "OR reminder_sent_at IS NOT NULL)")
-    for table in ('note_comments', 'note_presence'):
+    op.execute("UPDATE notes SET encrypted = NULL, ocr_text = NULL, image_sizes = NULL, created_by_app = NULL, "
+               "reminder_sent_at = NULL WHERE purged AND (encrypted IS NOT NULL OR ocr_text IS NOT NULL "
+               "OR image_sizes IS NOT NULL OR created_by_app IS NOT NULL OR reminder_sent_at IS NOT NULL)")
+    for table in ('note_versions', 'note_live_docs', 'note_live_updates', 'note_live_clients', 'note_comments',
+                  'note_presence'):
         op.execute(f"DELETE FROM {table} WHERE note_id IN (SELECT id FROM notes WHERE purged)")
     op.execute("UPDATE mcp_audit SET summary = NULL WHERE summary IS NOT NULL AND outcome NOT IN ('denied', 'limited')")
     with op.batch_alter_table('notebooks') as batch:

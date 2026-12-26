@@ -132,7 +132,8 @@ the existing ones). The existing branches start with an empty revision that adop
 earlier, so no data moved. Switching a module on or off never changes the schema: every table always exists.
 
 The container runs `flask db upgrade heads` (every branch) on every start; plain `flask db upgrade` stops with
-"multiple heads". To undo one branch: `flask db downgrade <id>@-1`.
+"multiple heads". Each revision is one transaction (`migrations/env.py`): one that is interrupted leaves nothing behind and
+runs again at the next start. To undo one branch: `flask db downgrade <id>@-1`.
 
 An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, make a
 backup, run the downgrade in the running **new** container (`flask db downgrade <the older image's newest core revision>`)
@@ -292,7 +293,8 @@ show up in the next `?since`.
 ### Template marketplace
 
 Template = `{id, title, description, content, tags, color, category, author_id, author_name, installs, created_at, updated_at, mine, hidden}`.
-Categories: `work`, `personal`, `study`, `planning`, `other`.
+Categories: `work`, `personal`, `study`, `planning`, `other`. Everyone on the server sees a template, so the labels of its
+note stay out of it: `tags` are only those sent on purpose.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
