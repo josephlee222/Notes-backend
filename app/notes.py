@@ -117,24 +117,34 @@ def _touch(note, now):
     note.synced_at = now
 
 
+def _far_shorter(before, after):
+    """Whether a text of before characters lost a lot (or everything) when it became one of after characters."""
+    gone = before - after
+    return before > 0 and (after == 0 or (gone > 200 and gone > 0.3 * before))
+
+
 def loses_text(old, new):
-    """Whether going from old to new takes a lot away (or everything): History keeps what was there."""
-    gone = len(old) - len(new)
-    return bool(old.strip()) and (not new.strip() or (gone > 200 and gone > 0.3 * len(old)))
+    """Whether going from old to new takes a lot away: History keeps what was there."""
+    return _far_shorter(len(old) if old.strip() else 0, len(new) if new.strip() else 0)
 
 
 def _thin_versions(note, limit):
     """Bring the note back to limit versions. Dropping the oldest would let one busy evening push out last
     week's text, so the one that goes is the one whose neighbours are closest together for its age: versions
-    stay close together near now and get further apart the older they are. The newest and oldest stay."""
-    rows = db.session.query(NoteVersion.id, NoteVersion.created_at).filter(
+    stay close together near now and get further apart the older they are. One with a lot of text that was deleted
+    right after it is the last to have it, and counts for five. The newest and oldest stay."""
+    size = db.func.length(NoteVersion.content).label("size")
+    rows = db.session.query(NoteVersion.id, NoteVersion.created_at, size).filter(
         NoteVersion.note_id == note.id).order_by(NoteVersion.created_at.desc(), NoteVersion.id.desc()).all()
     drop = []
+
+    def room(i):
+        newer, it, older = rows[i - 1:i + 2]
+        room = (newer.created_at - older.created_at) / (rows[0].created_at - it.created_at + timedelta(minutes=10))
+        return room * 5 if _far_shorter(it.size, newer.size) else room
+
     while len(rows) > max(limit, 2):
-        now = rows[0].created_at
-        i = min(range(1, len(rows) - 1), key=lambda i: (rows[i - 1].created_at - rows[i + 1].created_at).total_seconds()
-                / ((now - rows[i].created_at).total_seconds() + 600))
-        drop.append(rows.pop(i).id)
+        drop.append(rows.pop(min(range(1, len(rows) - 1), key=room)).id)
     if drop:
         NoteVersion.query.filter(NoteVersion.id.in_(drop)).delete()
 
@@ -603,8 +613,12 @@ def restore_note(user, note_id):
 @bp.get("/notes/<note_id>/versions")
 @login_required
 def list_versions(user, note_id):
-    note = _get_note(user, note_id)
-    return jsonify({"versions": [v.to_dict() for v in note.versions.all()]})
+    """?brief=1 gives only how a version with content begins (preview): fifty versions of a long note are megabytes."""
+    versions = [v.to_dict() for v in _get_note(user, note_id).versions.all()]
+    if request.args.get("brief", "").lower() in ("1", "true"):
+        for v in filter(lambda v: v["content"], versions):
+            v["preview"] = v.pop("content")[:200]
+    return jsonify({"versions": versions})
 
 
 def _get_version(note, version_id):

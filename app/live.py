@@ -264,8 +264,8 @@ LIVE_VERSION_SECONDS = 600
 
 def _live_snapshot(note, ld, user, now, snapshot, new_content):
     """The history of a live session: the text from before it, then what it held every LIVE_VERSION_SECONDS and
-    before a lot is deleted. Each version is named after everyone who typed since the one before it ("Live: Alice,
-    Joseph")."""
+    before a lot is deleted. Each version is named after everyone who typed after it, up to the next one ("Live:
+    Alice, Joseph")."""
     from .notes import loses_text
     name = (user.display_name or user.username)[:40]
     latest = note.versions.first()

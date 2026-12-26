@@ -38,6 +38,15 @@ def test_history_keeps_what_was_there_before_a_lot_went(client, user_h):
     save(client, user_h, nid, content=long)
     save(client, user_h, nid, content=long[:700])
     assert versions(client, user_h, nid)[0] == long
+    # The list without the texts, and one of them.
+    first = client.get(f"/api/notes/{nid}/versions?brief=1", headers=user_h).get_json()["versions"][0]
+    assert first["preview"] == long[:200] and "content" not in first and first["size"] == len(long)
+    assert client.get(f"/api/notes/{nid}/versions/{first['id']}", headers=user_h).get_json()["content"] == long
+    # One with only a title has nothing more to load: it comes as it is.
+    nid = client.post("/api/notes", json={"title": "only a title"}, headers=user_h).get_json()["id"]
+    save(client, user_h, nid, title="another")
+    [only] = client.get(f"/api/notes/{nid}/versions?brief=1", headers=user_h).get_json()["versions"]
+    assert (only["title"], only["content"]) == ("only a title", "") and "preview" not in only
 
 
 def test_history_of_a_live_session(client, user_h, monkeypatch):
@@ -84,6 +93,21 @@ def test_old_versions_get_further_apart_instead_of_going(app, client, user_h):
     evening = [int(c.split()[1]) for c in left[:-4]]
     gaps = [a - b for a, b in zip(evening, evening[1:])]
     assert evening[0] == 199 and max(gaps[:3]) <= 4 and evening[-1] < 60, evening  # wider apart further back
+
+
+def test_deleted_text_stays_in_history_through_a_long_evening(app, client, user_h):
+    nid = make(client, user_h, "text")
+    with app.app_context():
+        note, now = db.session.get(Note, nid), utcnow()
+        for i in range(120):  # ten hours; after the first, two pages are deleted a minute after they were written
+            if i == 12:
+                note.content = "two pages of text " * 50
+                snapshot(note, now + timedelta(minutes=i * 5 - 4), new_content="")
+            note.content = f"evening {i}"
+            snapshot(note, now + timedelta(minutes=i * 5))
+        db.session.commit()
+        left = [v.content for v in note.versions]
+    assert len(left) == 50 and "two pages of text " * 50 in left
 
 
 # ---- erasing a note --------------------------------------------------------

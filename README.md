@@ -330,7 +330,7 @@ The server copies the merged text into the note (so `?since` sync, search and hi
 leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
 the Android app, an AI app) are merged into the live document with a three-way merge against the text they
 started from; where they overlap live edits, both are kept (the outside edit's lines are added, nothing is
-dropped). History keeps the text from before a live session, then one version every 10 minutes and before a lot is deleted, named `Live: alice, bob` after who typed. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
+dropped). History keeps the text from before a live session, then one version every 10 minutes and before a lot is deleted, named `Live: alice, bob` after who typed next. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
 `/presence` still works for clients without live editing.
 
@@ -407,11 +407,11 @@ The old `/api/folders/...` routes are aliases of the tag routes.
 The server saves the previous title/content when a note's text changes, at most once per 5 minutes per note, and
 always when a lot of text goes (everything, or more than 200 characters and 30%). It keeps 50 versions per note:
 beyond that the one closest to its neighbours for its age goes, so versions stay close together near now and get
-further apart the older they are.
+further apart the older they are. One from just before a lot was deleted stays longer.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, encrypted, created_at, size}]}` newest first |
+| GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, encrypted, created_at, size}]}` newest first; with `?brief=1` `preview` (the first 200 characters) instead of a `content` that isn't empty |
 | GET | `/api/notes/<id>/versions/<vid>` | version |
 | POST | `/api/notes/<id>/versions/<vid>/restore` | note (current text is saved as a version first) |
 
