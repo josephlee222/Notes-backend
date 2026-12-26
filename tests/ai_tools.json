@@ -1,0 +1,10 @@
+[
+  "search_notes", "list_notes", "get_note", "get_notes", "find_note", "list_labels", "get_backlinks", "note_links",
+  "graph_overview", "agenda", "list_tasks", "list_reminders", "list_versions", "get_version", "list_comments",
+  "list_templates", "list_trash", "list_notebooks", "browse_marketplace", "get_marketplace_template",
+  "create_note", "append_to_note", "replace_in_note", "update_note", "set_note_properties", "update_notes_matching",
+  "set_reminder", "update_task", "rename_label", "add_comment", "resolve_comment", "delete_comment", "restore_version",
+  "restore_from_trash", "upload_image", "install_template", "trash_note", "share_note", "unshare_note",
+  "publish_notebook", "update_notebook", "unpublish_notebook", "publish_template", "read_resource", "ui_open_note",
+  "ui_list_notes", "ui_toggle_task", "ui_set_task_due", "ui_add_task", "ui_agenda", "ui_set_reminder"
+]

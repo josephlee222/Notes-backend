@@ -5,7 +5,7 @@ POST /api/notes/<id>/live with the updates it made since its last call. The serv
 document as a snapshot plus an append-only log of updates (so concurrent requests on different workers
 never overwrite each other), sends each editor the updates it hasn't seen, and copies the merged text
 into the note row so search, sync, history and other devices see it. Changes made to the note some other
-way (another device, the Android app, an AI app) are folded into the document as a server edit.
+way (another device, an AI app, a module) are folded into the document as a server edit.
 
 The web app prefers a WebSocket to the live server (live_server/), which runs this same exchange() and
 pushes new updates and presence as they happen; polling is its fallback and what other clients use.
@@ -382,14 +382,14 @@ def exchange(user, note_id, data, with_peers=True):
                 snapshot(note, now)
                 note.title, note.content = title, content
                 refresh_ocr_text(note)
-                note.updated_at = now
+                note.updated_at = note.edited_at = now
                 _touch(note, now)
     elif doc_hash != ld.synced_hash and doc_hash != note_hash:
         if _claim(ld, ld.synced_hash, doc_hash, title, content):
             _live_snapshot(note, ld, user, now, snapshot, content)
             note.title, note.content = title, content
             refresh_ocr_text(note)
-            note.updated_at = now
+            note.updated_at = note.edited_at = now
             _touch(note, now)
     elif doc_hash == note_hash and ld.synced_hash != doc_hash:
         _claim(ld, ld.synced_hash, doc_hash, title, content)

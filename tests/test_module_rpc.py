@@ -32,7 +32,9 @@ def call(client, h, method, mid="kanban", **params):
 
 
 def allow(client, h, mid="kanban", on=True):
-    r = client.post(f"/api/modules/{mid}/consent", headers=h, json={"allow": on})
+    """What the web app does when the person presses Allow (or takes it back)."""
+    shown = {"permissions": me_module(client, h, mid)["custom"]["permissions"]} if on else {}
+    r = client.post(f"/api/modules/{mid}/consent", headers=h, json={"allow": on, **shown})
     assert r.status_code == 200, r.get_json()
     return next(m for m in r.get_json() if m["id"] == mid)
 
@@ -57,6 +59,61 @@ def test_update_asking_for_more_needs_consent_again(client, admin_h, user_h, boa
     entry = me_module(client, user_h, "kanban")["custom"]
     assert "storage" in entry["permissions"] and "storage" not in entry["granted"]
     assert call(client, user_h, "notes.list").status_code == 200  # what was agreed still works
+
+
+def test_only_what_was_on_the_screen_is_granted(client, admin_h, user_h):
+    """The module is updated while someone looks at the question of the version before."""
+    def answer(**body):
+        r = client.post("/api/modules/kanban/consent", headers=user_h, json={"allow": True, **body})
+        return r, me_module(client, user_h, "kanban")["custom"]["granted"]
+
+    install(client, admin_h, package(manifest(permissions=["labels.read"])))
+    client.put("/api/admin/modules/kanban", headers=admin_h, json={"policy": "default_on"})
+    install(client, admin_h, package(manifest(version="1.1.0", permissions=["labels.read", "notes.read"])))
+    r, got = answer(permissions=["labels.read"])
+    assert r.status_code == 409 and r.get_json()["code"] == "consent_changed" and got == []
+    now = next(m for m in r.get_json()["modules"] if m["id"] == "kanban")["custom"]
+    assert now["permissions"] == ["labels.read", "notes.read"] and now["version"] == "1.1.0"
+    # A web app that doesn't say what it showed: the same, as long as the last update asked for more.
+    r, got = answer()
+    assert r.status_code == 409 and got == []
+    r, got = answer(permissions=["labels.read", "notes.read"])
+    assert r.status_code == 200 and got == ["labels.read", "notes.read"]
+    # An update that asks for one thing more shows only that; what was agreed before still counts.
+    install(client, admin_h, package(manifest(version="1.2.0", permissions=["labels.read", "notes.read", "storage"])))
+    r, got = answer(permissions=["storage"])
+    assert r.status_code == 200 and got == ["labels.read", "notes.read", "storage"]
+    # Taken back on another device while that question was open: what the screen showed isn't enough any more.
+    answer(allow=False)
+    r, got = answer(permissions=["storage"])
+    assert r.status_code == 409 and got == []
+    # One that asks for less: nothing on the screen goes further than it asks, and no more is kept than it asks.
+    install(client, admin_h, package(manifest(version="1.3.0", permissions=["notes.read"])))
+    r, got = answer(permissions=["labels.read", "notes.read", "storage", "made.up"])
+    assert r.status_code == 200 and got == ["notes.read"]
+    # Without a list, when the last update asked for nothing new: as it always was.
+    answer(allow=False)
+    r, got = answer()
+    assert r.status_code == 200 and got == ["notes.read"]
+    assert answer(permissions="notes.read")[0].status_code == 400
+
+
+def test_another_website_is_asked_about(client, admin_h, user_h, board):
+    allow(client, user_h)
+    sites = ["https://api.example.com", "https://files.example.com:8443", "https://api.example.com"]
+    install(client, admin_h, package(manifest(version="1.1.0", permissions=PERMS, network=sites[:1])))
+    entry = me_module(client, user_h, "kanban")["custom"]
+    assert entry["permissions"] == [*sorted(PERMS), "network:api.example.com"]
+    assert entry["granted"] == sorted(PERMS)
+    allow(client, user_h)
+    install(client, admin_h, package(manifest(version="1.2.0", permissions=PERMS, network=sites)))
+    entry = me_module(client, user_h, "kanban")["custom"]
+    assert [p for p in entry["permissions"] if p not in entry["granted"]] == ["network:files.example.com:8443"]
+    # An update without anything new asks nothing.
+    allow(client, user_h)
+    install(client, admin_h, package(manifest(version="1.2.1", permissions=PERMS, network=sites[:2])))
+    entry = me_module(client, user_h, "kanban")["custom"]
+    assert set(entry["permissions"]) == set(entry["granted"])
 
 
 def test_undeclared_permission_and_unknown_method(client, admin_h, user_h):

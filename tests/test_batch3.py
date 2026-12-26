@@ -118,6 +118,20 @@ def test_calendar(client, user_h):
     assert [n["title"] for n in r["reminders"]] == ["far"] and r["notes"] == []
 
 
+def test_publishing_a_template_keeps_its_labels_private(client, user_h):
+    tpl = _note(client, user_h, title="Letter", content="Dear", is_template=True, tags=["Divorce lawyer"])
+    item = client.post("/api/marketplace", headers=user_h, json={"note_id": tpl["id"]}).get_json()
+    assert item["tags"] == []
+    url = f"/api/marketplace/{item['id']}"
+    client.put(f"/api/notes/{tpl['id']}", headers=user_h, json={"content": "Dear all"})
+    synced = client.put(url, headers=user_h, json={"resync": True}).get_json()
+    assert synced["content"] == "Dear all" and synced["tags"] == []
+    assert client.get("/api/marketplace?q=divorce", headers=user_h).get_json()["total"] == 0
+    # Labels chosen for the template itself are published, and stay when the note is copied again.
+    client.put(url, headers=user_h, json={"tags": ["letters"]})
+    assert client.put(url, headers=user_h, json={"resync": True}).get_json()["tags"] == ["letters"]
+
+
 def test_marketplace(client, user_h, admin_h):
     bob_h = _reg(client, "bob")
     r = client.post("/api/marketplace", headers=user_h, json={

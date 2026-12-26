@@ -3,7 +3,11 @@
 Coolify routes every domain of the app to gunicorn, so requests for that host arrive here like the API's (the same
 way as mcp_proxy.py). Paths are /<module id>/<version>/<file>; only installed versions exist on disk. A separate
 origin keeps a module away from the app's storage and its sign-in token; the headers keep each module to its own
-files and the hosts its module.json declares, and let only the app frame it.
+files, pictures uploaded to Notes and the hosts its module.json declares, and let only the app frame it.
+
+That holds back mistakes and nosy libraries, not a module that means harm: one that may read notes can still pass them
+on (browsers don't let a page switch WebRTC off yet, and a picture's address can be written into a note). So the apps
+tell people to use only modules they trust; don't promise more anywhere.
 """
 import json
 import os
@@ -28,33 +32,36 @@ COMMON = {
 }
 
 
-def module_csp(origin, module_id, version, network, frame_ancestors):
-    """The policy for one module's pages: its own files only (by path), plus the hosts it declared."""
+def module_csp(origin, module_id, version, network, uploads, frame_ancestors):
+    """The policy for one module's pages: its own files only (by path), plus the hosts it declared and, for pictures,
+    the ones uploaded to Notes (`uploads`, the address they are under)."""
     own = f"{origin}/{module_id}/{version}/"
-    hosts = " ".join(network)
+    hosts = "".join(f" {host}" for host in network)
     return "; ".join([
         "default-src 'none'",
         f"script-src {own}",
         f"style-src {own} 'unsafe-inline'",
-        f"img-src {own} data: blob: https:",
+        f"img-src {own} data: blob: {uploads}{hosts}",
         f"font-src {own} data:",
         f"media-src {own} blob:",
-        f"connect-src {own} {hosts}".rstrip(),
+        f"connect-src {own}{hosts}",
         f"worker-src {own}",
         "frame-src 'none'",
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",
+        "webrtc 'block'",  # in the standard; browsers that don't know it yet pass it over
         f"frame-ancestors {' '.join(frame_ancestors) or chr(39) + 'none' + chr(39)}",
     ])
 
 
 class ExtHost:
-    def __init__(self, app, host, origin, modules_dir, frame_ancestors):
+    def __init__(self, app, host, origin, modules_dir, uploads, frame_ancestors):
         self.app = app
         self.host = host
         self.origin = origin
         self.modules_dir = modules_dir
+        self.uploads = uploads
         self.frame_ancestors = frame_ancestors
         self._manifests = {}
 
@@ -100,8 +107,8 @@ class ExtHost:
         headers = {**COMMON, "Content-Type": FILE_TYPES[ext],
                    # A version's files never change (an update is a new version path).
                    "Cache-Control": "public, max-age=31536000, immutable",
-                   "Content-Security-Policy": module_csp(self.origin, module_id, version,
-                                                         manifest.get("network", []), self.frame_ancestors)}
+                   "Content-Security-Policy": module_csp(self.origin, module_id, version, manifest.get("network", []),
+                                                         self.uploads, self.frame_ancestors)}
         if ext in (".html",):
             # Kept for a few minutes in the browser only, so a note with many of a module's code blocks asks once
             # (a removed module is gone from the app at once either way). no-transform keeps Cloudflare
@@ -126,4 +133,5 @@ def wrap(flask_app):
     # The app's own address, and other https origins it is served from; not the http dev origins CORS allows.
     frame_ancestors = [cfg.get("FRONTEND_URL") or "", *[o for o in cfg.get("CORS_ORIGINS", []) if o.startswith("https://")]]
     frame_ancestors = list(dict.fromkeys(o.rstrip("/") for o in frame_ancestors if o))
-    flask_app.wsgi_app = ExtHost(flask_app.wsgi_app, host, origin, cfg["MODULES_DIR"], frame_ancestors)
+    uploads = (cfg.get("PUBLIC_URL") or cfg["OAUTH_ISSUER"]).rstrip("/") + "/uploads/"
+    flask_app.wsgi_app = ExtHost(flask_app.wsgi_app, host, origin, cfg["MODULES_DIR"], uploads, frame_ancestors)

@@ -68,7 +68,6 @@ pip install pytest && pytest -q
 | `MCP_REQUEST_TIMEOUT_SECONDS` / `MCP_SLOW_REQUEST_MS` | `120` / `2000` | MCP requests longer than the first are cut off with a 504; longer than the second are logged as warnings. Each MCP log line names the JSON-RPC method and tool. |
 | `MCP_ACCESS_LOG` | `true` | One log line per MCP request and per tool call (tool, outcome, time taken; never note text or tokens). |
 | `MCP_APPS_ENABLED` | `true` | Interactive cards (MCP Apps) in AI apps that can show them. `false` hides them everywhere, whatever the admin setting says. |
-| `MCP_UI_BUNDLE` | `mcp_server/ui/dist/app.html` | The built card app. If the file is missing, cards stay off and tools answer with text only. |
 | `MCP_UI_IMAGE_ORIGIN` | `PUBLIC_URL` | The only origin cards may load images from (uploads). |
 
 The container runs two supervised background workers (restarted automatically if they exit):
@@ -133,7 +132,8 @@ the existing ones). The existing branches start with an empty revision that adop
 earlier, so no data moved. Switching a module on or off never changes the schema: every table always exists.
 
 The container runs `flask db upgrade heads` (every branch) on every start; plain `flask db upgrade` stops with
-"multiple heads". To undo one branch: `flask db downgrade <id>@-1`.
+"multiple heads". Each revision is one transaction (`migrations/env.py`): one that is interrupted leaves nothing behind and
+runs again at the next start. To undo one branch: `flask db downgrade <id>@-1`.
 
 An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, make a
 backup, run the downgrade in the running **new** container (`flask db downgrade <the older image's newest core revision>`)
@@ -170,7 +170,10 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
   "archived": false, "color": "amber", "is_template": false, "locked": false,
   "owner_id": 1, "owner_name": "alice", "permission": "owner", "collaborator_count": 0,
   "encrypted": null, "ocr_text": null, "created_by_app": null,
-  "created_at": "...", "updated_at": "...", "deleted": false, "deleted_at": null }
+  "created_at": "...", "updated_at": "...", "edited_at": "...", "deleted": false, "deleted_at": null }
+// updated_at is the note's version: it moves on with every change and is only for syncing and conflict checks.
+// edited_at is when its title or text was last written in: what people see and lists sort by. Pins, labels, colours,
+// reminders, archive, trash, restoring from Trash, sharing, locking and unlocking never move it.
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
 // /api/auth/me and login/register also return "lock" (opaque client JSON) and "old_locks" (the last five that were
 // removed). PUT /api/auth/me {lock, replaces, same_key}: replaces is the lock the device knows (null: none), else 409
@@ -186,11 +189,12 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 | POST | `/api/auth/register` | `{username, password, display_name?}` | 201 `{token, user}` |
 | POST | `/api/auth/login` | `{username, password}` | `{token, user}` |
 | GET | `/uploads/<filename>` | | image file (public, immutable cache); `?w=320` or `?w=960` gives a resized WebP copy |
-| GET | `/api/shared/<share_id>` | | `{title, content, tags, updated_at, author_name}`; 404 if unshared/deleted |
+| GET | `/api/shared/<share_id>` | | `{title, content, updated_at, author_name}`; 404 if unshared/deleted. `tags` is always empty: labels are the owner's own business |
 | GET | `/api/push/vapid-public-key` | | `{key, public_key, enabled}` |
 | POST | `/api/csp-report` | browser CSP violation report (either format) | 204; logs one `csp-violation directive=… blocked=<scheme://host> page=<path>` line; 30/min per IP, 16 KB max |
 
-Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwords: at least 8 chars.
+Usernames: 3-64 chars (2 are enough outside the Latin alphabet: 山田), letters/digits/`._-`, unique whatever their case, in
+every language. New passwords: at least 8 chars.
 
 ### Account
 
@@ -198,7 +202,7 @@ Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwo
 |---|---|---|---|
 | GET | `/api/auth/me` | | `user` |
 | PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?, push_endpoint?}` | `user` |
-| DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data |
+| DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data. People its notes were shared with get `revoked: true` for them at their next sync (the same when an admin deletes it) |
 | POST | `/api/auth/logout-all` | `{keep_current?: true, push_endpoint?}` | `{ok, token?}`: signs out every other device |
 
 Changing the password via `PUT /api/auth/me` signs out all other devices and returns a new `token` for this
@@ -214,32 +218,51 @@ subscription is forgotten.
 |---|---|---|---|
 | GET | `/api/notes` | | `{notes, server_time}`: non-deleted notes (`?include_deleted=true` for all) |
 | GET | `/api/notes?since=<server_time>` | | `{notes, server_time}`: every note changed on the server after `since`, **including tombstones**. It looks `SYNC_OVERLAP` (10) seconds further back, for notes that were being saved during the last sync, so a note can come twice |
-| PUT | `/api/notes/<uuid>` | `{title?, content?, pinned?, deleted?, created_at?, updated_at?}` | 201 created / 200 stored note |
+| PUT | `/api/notes/<uuid>` | `{title?, content?, pinned?, deleted?, created_at?, updated_at?, edited_at?, base_...}` | 201 created / 200 stored note; 404 for an unknown id without a title or text |
 | POST | `/api/notes` | same, plus optional `id` | 201 / 200 |
 | PATCH | `/api/notes/<uuid>` | partial fields | 200 |
 | GET | `/api/notes/<uuid>` | | note |
 | DELETE | `/api/notes/<uuid>` | | soft-deleted note (`deleted: true`) |
+| POST | `/api/notes/settings` | `{items: [{id, <the changed settings>, base_settings, settings_at?}]}`, up to 500 | `{notes: [{id, updated_at, edited_at, deleted_at, reminder_sent, <the settings>}], errors: [{id, status, error}]}` |
 
 Sync model:
 
 - Clients generate note ids (UUIDv4) so notes can be created offline; `PUT` is an upsert.
-- Last write wins on `updated_at`: if the client sends an `updated_at` older than the stored one, the server keeps
-  its copy and returns it with 200. **Always replace the local copy with the response body.**
-  What the owner set in the last minute (trash, labels, a pin...) still counts while others type in the note in live
-  editing: every letter makes the note newer, but not its settings.
-  Client timestamps in the future are clamped to server time.
+- An edit says what it was made from, and the server works what was changed on the device into the note as it is now:
+  the text by `base_title` / `base_content` (see "Offline edits" below), the settings by `base_settings`. **Always replace
+  the local copy with the response body.** Client timestamps in the future are clamped to server time.
+- **Settings and `base_settings`.** `pinned`, `archived`, `color`, `tags`, `reminder_at`, `is_template` and `deleted` are a
+  note's settings (someone it is shared with has only the first five, their own). `base_settings` holds them as the client
+  last got them from the server. Only one that differs from its base counts as changed, whatever the clocks say, so a
+  device that hasn't heard of a new pin or label never takes it away:
+  - pinned, archived, template and trash take the value that was sent;
+  - labels are added, removed and respelled one by one, on the ones the note has now;
+  - a colour or reminder that was changed on two devices is the later one's, by `settings_at` (when one of
+    these two was last changed on the device; the other settings don't move it).
+
+  If anything of the note changed, `updated_at` becomes the server's time; if nothing did, the note stays as it is and
+  nobody hears of it. `POST /api/notes/settings` does the same for many notes at once, without their text: locked notes
+  are fine too, and view access is enough for your own five. Errors are per note: 404 (unknown, or not shared with you:
+  send the whole note), 403 (a template or the trash, for someone else's note), 410 (deleted forever).
+- `edited_at` in a `PUT` is when the text was last changed on the device. It counts only when the text really changes, and
+  never moves the note's back or into the future. A client that sends none has its `updated_at` taken for it.
+- Without `base_settings` (web apps from before Dec 2026) last write wins on `updated_at`: if it is older than the stored
+  one, the server keeps its settings. What the owner set in the last minute (trash, labels, a pin...) still counts while
+  others type in the note in live editing: every letter makes the note newer, but not its settings.
 - `since` is compared against a server-side change time, not the client's `updated_at`, so edits made offline with
   older timestamps are still picked up by other devices. Store the `server_time` from each `GET /api/notes`
   response and pass it as the next `since`.
 - Deletes are soft (tombstones) so other devices learn about them. `PUT` with `deleted: false` restores.
 
 Notes also accept `tags` (string array) and `reminder_at` (ISO or null). Labels can nest with `/`
-(e.g. `Work/Projects`) and are deduplicated case-insensitively (first spelling wins).
+(e.g. `Work/Projects`), have up to 255 characters with everything above them and are deduplicated case-insensitively
+(first spelling wins). A label always stands for itself and everything nested under it, whatever the case, in every language
+(`app/labels.py`): in filters, public notebooks, label limits of AI apps and renames.
 **Folders were merged into labels:** `folder` is always `null` now. If an old client sends a folder it is added
 to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
 Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
-`?q=words` (case-insensitive, every word must match title, content or tags). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+`?q=words` (case-insensitive, every word must match title, content, tags or the text in its pictures). Checklists are plain Markdown (`- [ ]` / `- [x]`).
 
 `created_by_app` is the name of the AI app (MCP connection or access token) that created the note, or `null`.
 It is set once when the note is created over MCP and can't be changed through the API.
@@ -249,12 +272,12 @@ It is set once when the note is created over MCP and can't be changed through th
 | Method | Path | Body | Response |
 |---|---|---|---|
 | POST | `/api/notes/bulk` | `{ids, action, value?}` | `{notes: [updated], errors: [{id, error, status}]}` |
-| GET | `/api/notes/<id>/backlinks` | | `{notes: [{id, title, updated_at}]}` |
-| GET | `/api/notes/resolve?title=X` | | note (by case-insensitive title or id), 404 if none |
-| GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/updated in range]}` (default ±31 days) |
+| GET | `/api/notes/<id>/backlinks` | | `{notes: [{id, title, updated_at, edited_at}]}`, last edited first |
+| GET | `/api/notes/resolve?title=X` | | note (by case-insensitive title or id; the last edited of several), 404 if none |
+| GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/edited in range]}` (default ±31 days) |
 
 Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags` / `remove_tags` (value: string[]),
-`set_folder` (value, now adds it as a label), `delete`, `restore`, `purge` (the last three need ownership). Up to 500 ids.
+`set_folder` (value, now adds it as a label), `delete`, `restore`, `purge` (the last four need ownership). Up to 500 ids.
 
 Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
 
@@ -270,7 +293,8 @@ show up in the next `?since`.
 ### Template marketplace
 
 Template = `{id, title, description, content, tags, color, category, author_id, author_name, installs, created_at, updated_at, mine, hidden}`.
-Categories: `work`, `personal`, `study`, `planning`, `other`.
+Categories: `work`, `personal`, `study`, `planning`, `other`. Everyone on the server sees a template, so the labels of its
+note stay out of it: `tags` are only those sent on purpose.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
@@ -314,9 +338,11 @@ collaborators. When someone loses access, their next `?since` includes `{id, del
 **Personal settings.** Pin, archive, colour, labels and reminder are each person's own: the owner's are stored on
 the note, a collaborator's on their collaborator row. Every note response shows the caller's values; a
 collaborator's PUT/PATCH/bulk changes to these fields change only theirs (and don't change the note's
-`updated_at`), and their `?since` sync picks up the note when they change. Labels lists, label rename/delete,
-`?tag=`/`?archived=` filters, the calendar and reminder notifications use each person's own values. Template, lock
-and encryption remain the owner's: collaborators' values are ignored (sync) or refused with 403 (AI apps).
+`updated_at`), and their `?since` sync picks up the note when they change. Label lists, label rename/delete, label limits of
+AI apps, the graph, search by label, `?tag=`/`?archived=` filters, what is listed first because it is pinned, the calendar
+and reminder notifications use each person's own values. Template, lock
+and encryption remain the owner's: collaborators' values are ignored (sync) or refused with 403 (AI apps). View access is
+enough for these, for AI apps too (`set_note_properties`, `update_notes_matching`, `set_reminder`).
 
 ### Live editing
 
@@ -336,7 +362,7 @@ One update can be up to 2 MB.
 
 The server copies the merged text into the note (so `?since` sync, search and history see it), so a live editor
 leaves `title`/`content` out of its own `PUT`s. Edits that reach the note another way (a device that was offline,
-the Android app, an AI app) are merged into the live document with a three-way merge against the text they
+an AI app, a module) are merged into the live document with a three-way merge against the text they
 started from; where they overlap live edits, both are kept (the outside edit's lines are added, nothing is
 dropped). History keeps the text from before a live session, then one version every 10 minutes and before a lot is deleted, named `Live: alice, bob` after who typed next. `view` collaborators can follow along but get 403 when sending updates; locked and deleted
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
@@ -359,7 +385,7 @@ and `content` are always empty. The server can't merge two edits of one, so it r
 it holds: `409` with `code: "note_conflict"` and `note` (the note as it is); the device merges the two and sends the result.
 An edit names what it was made from with `base_encrypted` (the SHA-256 hex digest of the ciphertext) or, for the edit that
 locks a note, `base_title` / `base_content`; `sent_hashes` works for ciphertexts too. An edit made from what the server holds
-is taken even when its `updated_at` is older (its pin, labels and so on aren't then). Text from a device that hasn't heard
+is taken even when its `updated_at` is older (its pin, labels and so on only with `base_settings`). Text from a device that hasn't heard
 of a lock gets the same `409`, while a pin or label from there goes in. Locking deletes the note's readable history, its live
 session and its sharing; from then on History keeps encrypted versions (`encrypted` in a version). Without a
 base (earlier versions of the web app) an edit is taken as it comes and what it replaces is kept as a version.
@@ -370,7 +396,7 @@ base (earlier versions of the web app) an edit is taken as it comes and what it 
 |---|---|---|---|
 | GET | `/api/graph?label=&include_archived=false` | | `{nodes: [{id, title, tags, color, updated_at, links_out, links_in}], edges: [{source, target}], unresolved: [{source, title}]}` |
 | GET | `/api/notebooks` | | `{notebooks: [{id, label, slug, title, description, url, note_count, published_at, updated_at}]}` |
-| POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook (slug defaults from the label; 409 if taken) |
+| POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook. Without a slug the next free one made from the label (`cafe`, `cafe-2`; `notebook` when it has no Latin letters). 409 `slug_taken` for a slug you gave that is taken, or the same label again |
 | PATCH | `/api/notebooks/<id>` | `{title?, description?, slug?}` | notebook |
 | DELETE | `/api/notebooks/<id>` | | `{ok}` (unpublish) |
 | GET | `/api/public/u/<username>` | | `{user, notebooks}` (no auth); each notebook adds `chapters`: up to 8 top-level sub-label names, naturally sorted |
@@ -385,8 +411,12 @@ base (earlier versions of the web app) an edit is taken as it comes and what it 
 
 Public notebook notes also include `preview`: the raw Markdown cut to 10 lines / 600 characters.
 
+In the graph, public notebooks and shared links, a note's `updated_at` is its `edited_at`.
+
 A notebook publishes the owner's notes tagged with its label or a nested `label/...`, excluding deleted,
-archived, locked and encrypted notes. Public endpoints allow any origin, are cached for 60 s and are limited to
+archived, locked and encrypted notes and templates. Of a note's labels it shows only its own label and the ones under it.
+`social.public_places(user, tags)` tells which notebooks a note with these labels is in, and `social.hidden(note)` whether
+something keeps it out all the same. Public endpoints allow any origin, are cached for 60 s and are limited to
 `PUBLIC_MAX_PER_MINUTE` (120) requests per IP; link-preview pages use a separate `OG_MAX_PER_MINUTE` (600) bucket. Content is raw Markdown: render it sanitized.
 
 Comment = `{id, note_id, user_id, username, display_name, body, anchor, resolved, created_at, updated_at, mine, can_edit, can_delete, can_resolve}`.
@@ -399,10 +429,21 @@ or deleting a comment bumps the note in `?since`.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/tags` | | `{tags: [{name, count}], folders: []}` |
-| POST | `/api/tags/rename` | `{from, to}` | `{updated}`: case-insensitive; also renames nested `from/...` labels |
+| POST | `/api/tags/rename` | `{from, to}` | `{updated, merged, notebooks, apps}`: case-insensitive; also renames nested `from/...` labels, and their pins and colours |
 | DELETE | `/api/tags/<name>[?recursive=true]` | | `{updated}`: removes the label (and nested ones with `recursive`) |
+| GET | `/api/labels/uses` | | `{notebooks: [{id, label, title, slug, url}], apps: [{id, name, labels}]}`: what else names a label |
+| POST | `/api/labels/moved` | `{from, to, notebooks, apps, recursive?}` or `{undo}` | `{notebooks, apps, undo}` |
 
 The old `/api/folders/...` routes are aliases of the tag routes.
+
+Public notebooks and AI connections limited to labels name a label too. The rename above takes them along (`notebooks`,
+`apps`: how many) unless other notes had the new name already (`merged`: how many), because then the two labels become one
+and following would publish those notes or show them to the app. Deleting a label never unpublishes anything.
+The web app changes labels note by note, offline too, and then calls `/api/labels/moved`: `notebooks: true` and `apps: true`
+say what goes along, for the label and everything nested under it. `to: null` means deleted: `notebooks: true` unpublishes
+the notebook of the label (with `recursive: true` also the ones of labels nested under it), and limits stay, since an app
+without a label in its limit would see every note. Sending the answer's `undo` back restores exactly that; a notebook whose
+address was taken meanwhile comes back at the next free one.
 
 ### Sharing
 
@@ -417,6 +458,9 @@ The server saves the previous title/content when a note's text changes, at most 
 always when a lot of text goes (everything, or more than 200 characters and 30%). It keeps 50 versions per note:
 beyond that the one closest to its neighbours for its age goes, so versions stay close together near now and get
 further apart the older they are. One from just before a lot was deleted stays longer.
+
+Versions take edit rights (403 with view access). Someone a note is shared with sees and restores only the versions from
+after they were added: what the owner took out before sharing it is not theirs to see.
 
 | Method | Path | Response |
 |---|---|---|
@@ -433,20 +477,27 @@ further apart the older they are. One from just before a lot was deleted stays l
 | DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note. A note that isn't in Trash and has text, history or collaborators goes to Trash instead (`deleted`, not `purged`), unless `?trashed=1` says the person deleted it from Trash |
 | DELETE | `/api/trash` | `{purged: n}` |
 
-A purged note stays as a tombstone (`deleted: true, purged: true`, content wiped) so other devices sync the
-removal. Writes to a purged note are ignored.
+A note that is written in while it is in Trash, on a device that hadn't heard of that, stays there with the new words. Its
+`deleted_at` becomes now, so they are kept for the full `TRASH_RETENTION_DAYS`, and so does its `edited_at`: when the two
+are the same, the last words went in while it was there, and the web app says so. A note that was put there with them has a
+later `deleted_at`.
+
+A purged note stays as a tombstone (`deleted: true, purged: true`) so other devices sync the removal: its id and dates.
+Everything else is wiped: title and text, labels and settings, the encrypted text, versions, live editing's copy, comments,
+the text and sizes of its pictures. Writes to a purged note are ignored.
 
 ### Export and import
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/export` | | zip: `notes/[folder/]<title>.md` with YAML front matter, plus `images/` |
+| GET | `/api/export` | | zip: `notes/[folder/]<title>.md` with YAML front matter (title, tags, pinned, reminder, `created_at`, `edited_at`, `updated_at`), plus `images/` |
 | POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names]}` |
 
-Imports always create new notes. Images in an export zip are re-uploaded, by the same rules as `/api/uploads?kind=file`,
-and links rewritten. Notes are saved 50 at a time, so others can save in between. A zip may hold 20,000 files and unpack
-to 300 MB and 200 times its own size (413); a note may have 2,000,000 characters and a file `MAX_UPLOAD_MB`. Files that
-are too large, damaged or don't fit in the person's storage are left out and named in `skipped`.
+Imports always create new notes, dated as they were last edited (`edited_at`, or `updated_at` in older exports). Images
+in an export zip are re-uploaded, by the same rules as `/api/uploads?kind=file`, and links rewritten. Notes are saved 50
+at a time, so others can save in between. A zip may hold 20,000 files and unpack to 300 MB and 200 times its own size
+(413); a note may have 2,000,000 characters and a file `MAX_UPLOAD_MB`. Files that are too large, damaged or don't fit in
+the person's storage are left out and named in `skipped`.
 
 ### Reminders (Web Push)
 
@@ -473,7 +524,7 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/uploads` | multipart, field `file` (jpeg/png/gif/webp, max 10 MB; 413 over quota) | 201 `{id, url, filename, original_name, mime_type, size, created_at}` |
+| POST | `/api/uploads` | multipart, field `file` (jpeg/png/gif/webp, max `MAX_UPLOAD_MB`, 25; 413 over quota) | 201 `{id, url, filename, original_name, mime_type, size, created_at}` |
 | GET | `/api/uploads` | | `{images: [...]}` for the current user |
 | DELETE | `/api/uploads/<id>` | | `{ok: true}` |
 
@@ -540,44 +591,91 @@ address that failed isn't asked again for a minute. Personal access tokens (`ntp
 
 **Scopes.** `notes:read` (always), `notes:write`, `notes:trash`, `notes:share`, plus `offline_access`. There
 is no tool for permanent deletion, emptying the trash, lock/unlock, account or admin actions. Publishing a
-notebook or a marketplace template needs `notes:share`. Locked notes are never readable. Every AI edit saves a
-version first (`note_versions.source` names the app), and trash, label renames, version restores, sharing,
+notebook or a marketplace template needs `notes:share`, and so does everything else that puts a note where anyone can read
+it (see Public notes). Locked notes are never readable, not even their title. Every AI edit saves a
+version first (`note_versions.source` names the app), and old versions are for the same people as in the app (see
+Version history). Trash, label renames, version restores, sharing,
 comment deletion, bulk changes and publishing return a preview plus a `confirm_token` that must be sent back
-after the user agrees.
+after the user agrees. The preview makes every check first (does that user exist, is the notebook's address free), so
+nobody agrees to something that then fails. A token works once, for 5 minutes, and only for the notes that were shown:
+when a bulk change, a rename or publishing would by then do something else, or a template's text has changed, a new preview
+comes back.
+
+**Public notes.** `mcp_server/public.py` knows when a tool puts a note under a label that is a public notebook, or takes
+one that is there out of the archive, the templates or the trash:
+
+- Without `notes:share` that is refused, by `create_note`, `set_note_properties`, `update_notes_matching`, `rename_label`,
+  `install_template` and `restore_from_trash`, and nothing is changed. A public label is refused for a note that is
+  archived or a template as well: it would be public the day the user takes it out. Notes that have the label already can
+  still be edited and organised. Taking a note off a public page (archive, trash, template, labels) is allowed, but such a
+  connection can't put it back, so the answer says that only the user can undo it (`one_way`).
+- With it, `set_note_properties`, `update_notes_matching` and `rename_label` say in a preview which notes anyone will be
+  able to read, and where. `set_note_properties` asks for confirmation only then.
+- The answer always says it: "This note is now public at <address>." Edits to the text of a public note say "(this note is
+  public)".
+
+**Renames.** `rename_label` says on how many notes a label is, whether the new one exists already (the two are merged then,
+which can't be undone), which public notebooks and AI connections go along, how many notes leave a public notebook, and
+which other connections will see more or fewer notes (`public.py: rename_effects`, `services/notes.py: plan_rename`,
+`label_uses.py`). A connection limited to some labels can only rename a label under them to another one under them.
 
 **Tools.** Read: `search_notes`, `list_notes`, `get_note`, `get_notes` (up to 20), `find_note` (by title),
-`list_labels`, `get_backlinks`, `note_links`, `graph_overview`, `agenda`, `list_tasks` (checklist items across
-notes, grouped like the Tasks page; parser in `app/tasks.py`), `list_reminders`, `list_versions`,
-`get_version`, `list_comments`, `list_templates`, `list_trash`, `list_notebooks`, `browse_marketplace`,
-`get_marketplace_template`. Write: `create_note`, `append_to_note`, `replace_in_note`, `update_note`,
-`set_note_properties` (up to 20 ids), `update_notes_matching` (by query/label, up to 200), `set_reminder`,
-`rename_label`, `add_comment`, `resolve_comment`, `delete_comment`, `restore_version`, `restore_from_trash`,
-`upload_image`, `install_template`. Trash: `trash_note`. Share: `share_note`, `unshare_note`,
-`publish_notebook`, `update_notebook`, `unpublish_notebook`, `publish_template`. Prompts: summarise a label,
-weekly review, daily plan, checklist from a note, meeting notes from a template, tidy my labels, draft a
-notebook chapter.
+`list_labels` (each with the notes of labels nested under it), `get_backlinks`, `note_links`, `graph_overview`, `agenda` (what is overdue, then reminders, tasks and
+edited notes of some days), `list_tasks` (checklist items across notes, grouped like the Tasks page, without archived
+notes; parser in `app/tasks.py`), `list_reminders`, `list_versions`, `get_version`, `list_comments`, `list_templates`,
+`list_trash`, `list_notebooks`, `browse_marketplace`, `get_marketplace_template`. Write: `create_note`,
+`append_to_note`, `replace_in_note`, `update_note`, `update_task` (tick or date one checklist item),
+`set_note_properties` (up to 20 ids, all or none), `update_notes_matching` (by query/label, up to 200),
+`set_reminder`, `rename_label`, `add_comment`, `resolve_comment`, `delete_comment`, `restore_version`,
+`restore_from_trash`, `upload_image`, `install_template`. Trash: `trash_note`. Share: `share_note`, `unshare_note`,
+`publish_notebook`, `update_notebook`, `unpublish_notebook`, `publish_template`. Prompts: summarise a label, weekly
+review, daily plan, checklist from a note, meeting notes from a template, tidy my labels, draft a notebook chapter.
+
+What the tools keep to, so that an AI app never works from half an answer or a guess:
+
+- An argument a tool doesn't have is refused with the names it does have (the MCP SDK would drop it); names starting
+  with `_` are ignored, and so is anything sent to a tool without arguments. `tests/test_mcp_tools.py` calls every
+  tool with wrong arguments, so a new tool needs a line there.
+- An answer that leaves something out says how much, and how to get it: `cursor` for lists, `offset` for long texts.
+- Notes doesn't know the user's time zone. A reminder without a UTC offset is refused; `agenda` and `list_reminders`
+  take the days from `time_zone` ("Europe/Berlin", right also when the clocks change in between) or else from the
+  offset of `start` or `end`, and `agenda` and `list_tasks` take the user's date as `today`.
+- `update_task` doesn't guess between items that read the same: when `line` doesn't settle it, it asks, naming their
+  lines and what differs. It says so when there was nothing to change.
+- Dates people see ("edited") are `edited_at`; `updated_at` is only the version `update_note` asks for.
+- Colours are the app's seven note colours; other common names go to the nearest one and the answer says so.
+- `get_note` tells the owner who can see the note, and adds the text recognised in its pictures (marked as not part of
+  the note).
 
 **Label limits.** A connection (OAuth app or access token) can be limited to some labels
 (`mcp_grants.label_limit`). It then only sees notes carrying one of those labels or a label nested under one;
-other notes answer "not found", new notes get the first allowed label, and edits can't remove the last one.
+other notes answer "not found", and an edit that would remove the last one is refused. A new note without one of them gets
+the first that isn't a public notebook, and the answer says so; when all of them are public, the app has to name one. On a note someone shared, the connected person's own labels decide. A limit that can't be read any more
+(`label_limit` is `[]` then) lets it see nothing. The consent page asks for the limit before the app gets its
+first token, filled in with what the app had when it was last connected (an app that registers anew each time is
+recognised by its name and redirect address).
 
 **Limits.** Per-minute call limits are counted in memory in the MCP process; change limits are checked against
 `mcp_audit` (indexed by grant and time) while holding a per-connection lock, so parallel calls can't slip past.
 Each audit row records `duration_ms`.
 
 **Users and admins.** Each user turns on "Allow AI apps" (the AI apps module, see Feature modules); changing the password or
-signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit` (ids and counts, never
-note text).
+signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit`: ids (the first 50 notes) and counts,
+never a title, text, label or username. The web app looks the titles up from the ids, so nothing is left of a note that is gone.
+An error is logged as it is said; one that quotes something is a `Refused` (`mcp_server/guard.py`), with a neutral reason
+for the log. The server's own log has the same reason; the MCP SDK's line with the whole message is switched off (`app.py`).
+`tests/test_mcp_private.py` calls every tool with a marker word and looks for it in both. The web app
+translates some of the reasons (`REASONS` in its `aiActivity.js`), so keep their words the same on both sides.
 
 | Endpoint | Purpose |
 |---|---|
 | `GET/PUT /api/mcp/settings` | `{enabled, views_enabled}` switches, server URL, scopes; `views_available` says if cards are on for this account |
 | `GET /api/mcp/apps` | Connected OAuth apps |
 | `GET /api/mcp/grants/<id>/activity` | Last 50 calls for one app or token |
-| `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name, views_enabled}`: limit an app or token to some labels (max 20), or rename it |
+| `PATCH /api/mcp/grants/<id>` | `{label_limit: ["work", ...] | null, name, views_enabled}`: limit an app or token to some labels (1 to 20; `null`: every note), or rename it |
 | `DELETE /api/mcp/grants/<id>` | Disconnect an app or revoke a token |
 | `GET/POST /api/mcp/tokens` | List / create personal access tokens (`{name, scopes, days: 30|90|365, label_limit?}`; the token is shown once). Apps and tokens include `label_limit`. |
-| `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page |
+| `GET /api/oauth/request`, `POST /api/oauth/consent` | Used by the consent page: what the app asks for, with the switches (`default`) and `label_limit` as they were when it was last connected; the answer is `{request, approve, scopes, enable_ai, label_limit?}` (without `label_limit` the connection keeps the one it has) |
 | `GET/PUT /api/admin/mcp` | Usage overview and the global switch; also `errors_24h`, `limited_24h`, `denied_24h`, `tools_24h` (`[{tool, calls, errors, avg_ms, max_ms}]`) and `recent_errors` (last 20), `cards` (mode, bundle hash and size, 7-day shown/actions/errors); PUT accepts `cards_mode`: `off`, `admins` or `everyone` |
 | `DELETE /api/admin/users/<id>/mcp` | Disconnect all of a user's AI apps (`?disable=true` also turns their switch off) |
 
@@ -586,9 +684,16 @@ note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list
 `append_to_note`, `replace_in_note`, `update_note`), `list_tasks` and the date tools (`agenda`, `list_reminders`,
 `set_reminder`) also return `structuredContent` that a small card app renders: the note with its changed lines
 highlighted and tickable checklists; a list of notes that opens in place; tasks grouped by due date with tick and
-undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip, reminders you can move
-or clear, tasks due and notes edited each day. The card app lives in `mcp_server/ui` (Preact, built to one HTML file by `npm run build`, 60 KB gzip
-budget; the Dockerfile builds it) and is served as one `ui://notes/app-<hash>.html` resource whose CSP allows
+undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip (a day the answer didn't cover is
+loaded when it is chosen), reminders you can move or clear, tasks due and notes edited each day, and what is overdue above
+today (the oldest 30 reminders and 30 tasks, like in the text; `more_late` says how many more there are). `[[Links]]` in a note open the other note in the same card: the
+payload's `links` gives `{what stands in the link: note id}` for the notes this connection may open, never for a
+locked one, and a link without an id is plain text. Notes carry `edited_at` (shown as "Edited ...") beside
+`updated_at` (the version, for conflict checks). Days and times are in the device's own time zone, like in the web
+app. Light or dark is the chat app's theme when it says one, else the device's. AI apps may show cards in a
+frame that allows scripts but no forms, so cards don't use `<form>`.
+The card app lives in `mcp_server/ui` (Preact, built to one HTML file by `npm run build`, 60 KB gzip
+budget; the Dockerfile builds it; without `dist/app.html` cards stay off and tools answer with text only) and is served as one `ui://notes/app-<hash>.html` resource whose CSP allows
 images from `MCP_UI_IMAGE_ORIGIN` only. Cards call app-only tools, hidden from the model:
 `ui_open_note`, `ui_list_notes`, `ui_toggle_task`, `ui_set_task_due`, `ui_add_task`, `ui_agenda` and
 `ui_set_reminder`; they go through the same scopes, limits and audit log
@@ -601,7 +706,10 @@ app can show cards is read from its `initialize` request and kept on the grant (
 To add a card: build a payload in `mcp_server/views.py`, return it with `card_result(call, text, payload)`
 from a tool registered with `card=True`, and add a component to `mcp_server/ui/src/cards/index.js`. To try
 cards locally, open `mcp_server/ui/dev/host.html` (a tiny MCP Apps host) or run `node dev/preview.mjs` for
-Playwright screenshots (`BROWSER=chromium|firefox|webkit`: cards must work in all three engines); `npm run check-tokens` checks colours still match the web app.
+Playwright screenshots (`BROWSER=chromium|firefox|webkit`: cards must work in all three engines). `npm run check`
+clicks through the built cards against a made-up server in all three engines (or the one in `BROWSER`): adding tasks,
+quick ticks, links, reminders, overdue items, time zones, themes. `npm run check-tokens` checks colours still
+match the web app.
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add
@@ -610,17 +718,19 @@ From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.
 
 ## Label preferences
 
-Pinned labels, label colours and the label sort order follow the user across devices.
+Pinned labels, label colours, the label sort order and labels without a note follow the user across devices.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/me/label-prefs` | | `{pinned: [label, ...], colors: {"lowercased/full path": colour}, sort: "az"|"used"|"recent"}` |
-| PUT | `/api/me/label-prefs` | the whole object (missing keys reset to defaults) | the saved object |
+| GET | `/api/me/label-prefs?extra=1` | | `{pinned: [label, ...], colors: {"lowercased/full path": colour}, sort: "az"|"used"|"recent", extra: [label, ...]}` |
+| PUT | `/api/me/label-prefs` | the whole object (missing keys reset to defaults, except `extra`, which stays) | the saved object |
 
 Colours are one of red, orange, amber, green, teal, blue, purple, pink, grey. Pins are de-duplicated ignoring
-case; at most 500 pins and colours in all. Renaming a label (`POST /api/tags/rename` or the MCP `rename_label`
-tool) moves its pin and colour, and those of nested labels, along with it. Public notebook and public note
-responses include `label_colors` for the notebook's label and labels nested under it.
+case; at most 500 pins and colours in all. `extra` holds labels that aren't on a note yet, at most 500; web apps from before
+Dec 2026 keep those on the device. They would send an outdated list back, so it is only in the answer with `?extra=1`.
+Renaming a label (`POST /api/tags/rename` or the MCP `rename_label` tool) moves its pin, colour and empty labels, and those
+of nested labels, along with it. Public notebook and public note responses include `label_colors` for the notebook's label
+and labels nested under it.
 
 
 ## Feature modules
@@ -662,9 +772,11 @@ AI apps (`ai`) is the old "Allow AI apps" setting: its default policy is `availa
 apps or connects an app), the admin's server-wide AI switch is its `off` policy, and `user.mcp_enabled` is now a
 property over the person's choice. Migration `c5e1a7d3f9b0` copied the old values (`users.mcp_enabled`, the
 `mcp_enabled` app setting) and dropped them. Interactive cards keep their own switches inside it.
-For AI apps, the module's MCP tools disappear from the tool list and refuse calls (audited as `denied`), `agenda`
+For AI apps, the module's MCP tools disappear from the tool list and refuse calls (audited as `denied`), prompts that
+need the module (`PROMPT_MODULE` in `mcp_server/tools.py`) aren't offered, `agenda`
 leaves out tasks while Tasks is off and reminders while Reminders is off, `set_reminder` shows no agenda card while
-Calendar is off, `set_note_properties` refuses `is_template` while Templates is off, and `create_note` refuses `template_id` while Templates is off. Templates
+Calendar is off, `set_note_properties` refuses `is_template` while Templates is off, and `create_note` refuses `template_id` while Templates is off
+and `reminder_at` while Reminders is off. Templates
 themselves are ordinary notes, so they keep syncing.
 
 ### Custom modules
@@ -684,10 +796,12 @@ blocks), `panel` and `note_action` (with a `title`); `settings` and `command` ar
 
 `app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
 `https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<file>`, each page with a CSP that allows
-only that module's own path and its declared `network` hosts, `frame-ancestors` = the web app (`FRONTEND_URL` and
-the https `CORS_ORIGINS`), `nosniff`, `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so
-their own scripts load cross-origin), no cookies. `module.json`, unknown paths and the API answer 404 on that host.
-Unset, packages install but aren't served.
+only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
+`frame-ancestors` = the web app (`FRONTEND_URL` and the https `CORS_ORIGINS`), `nosniff`,
+`Access-Control-Allow-Origin: *` (the app frames modules without an origin, so their own scripts load cross-origin), no
+cookies. That keeps a module's mistakes in, not one that means harm: a module that may read notes can still pass them on
+(over WebRTC for one; the policy's `webrtc 'block'` does nothing in today's browsers), so install only trusted ones.
+`module.json`, unknown paths and the API answer 404 on that host. Unset, packages install but aren't served.
 
 Modules never hold the person's token. They ask the app (postMessage), and the app forwards to
 `POST /api/ext/<id>/rpc` `{"method", "params"}` (`app/modules/custom/rpc.py`): `notes.list`, `notes.get`,
@@ -696,12 +810,18 @@ Modules never hold the person's token. They ask the app (postMessage), and the a
 and `nested` in `notes.list` (a label with the ones under it). Lists carry an excerpt, checklist counts, the next due date,
 the reminder (while Reminders is on) and the first picture instead of the text. How a note is organised is each person's
 own, so that can change on notes shared to view as well. The server refuses with 403
-`consent_needed` until the person agreed (`POST /api/modules/<id>/consent` `{"allow": true|false}`; `/me` shows
-`custom.granted`), `not_declared` for permissions the manifest didn't list, `module_disabled` when it is off, `locked`
-for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
+`consent_needed` until the person agreed, `not_declared` for permissions the manifest didn't list, `module_disabled` when
+it is off, `locked` for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
 `MODULE_WRITES_PER_DAY` (1000). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
 `GET /api/admin/modules/<id>/audit` returns the newest 200, a 7-day summary and `kept_days` (Admin › Features ›
 Activity). Text changes save a version named "<module> (module)".
+
+People agree with `POST /api/modules/<id>/consent` `{"allow": true, "permissions": [...]}`: what the question on their
+screen listed, and only that is kept (`custom.granted` in `/me`). They are asked for `custom.permissions`: the ones in the
+manifest, where the webhook's notes go, and `network:<host>` for each host, so a version that adds a host asks again. If
+the module wants more than was listed (it was updated while they read), nothing is kept and the answer is 409
+`consent_changed` with the fresh `modules`; web apps from before that send no `permissions`, and get it only when the last
+update changed what is asked. `{"allow": false}` takes it all back.
 
 **Saved data** (`storage.py`, permission `storage`): `storage.get`, `storage.list`, `storage.set` and `storage.delete` keep
 small JSON values by key in `module_data`, per person and module: 1,000 keys and `MODULE_STORAGE_KB` (1024) in all, then

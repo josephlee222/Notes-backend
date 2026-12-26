@@ -16,3 +16,4 @@ uvicorn==0.56.0
 pycrdt==0.14.13
 pydantic==2.14.4
 websockets==17.4
+tzdata==2026.6

@@ -10,10 +10,7 @@ const root = document.documentElement;
 
 export function applyHostContext(patch = {}) {
   ctx = { ...ctx, ...patch, styles: patch.styles || ctx.styles };
-  if (patch.theme) {
-    root.dataset.theme = patch.theme;
-    root.style.colorScheme = patch.theme;
-  }
+  if (patch.theme) root.dataset.theme = patch.theme; // its colours: tokens.css
   const vars = patch.styles?.variables;
   if (vars) for (const [k, v] of Object.entries(vars)) if (k.startsWith('--') && v) root.style.setProperty(k, v);
   const fonts = patch.styles?.css?.fonts;

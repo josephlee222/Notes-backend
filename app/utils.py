@@ -4,6 +4,7 @@ from functools import wraps
 import ipaddress
 import os
 import shutil
+import unicodedata
 
 from datetime import timedelta
 
@@ -113,11 +114,20 @@ def admin_required(fn):
     return wrapper
 
 
+def find_user(name):
+    """The account of this name, whatever its case; of two that differ only in case (possible with accented letters until
+    Dec 2026) the one spelled exactly like this."""
+    found = User.query.filter(db.func.lower(User.username) == name.lower()).order_by(User.id).all()
+    return next((u for u in found if u.username == name), found[0] if found else None)
+
+
 def validate_username(username):
     if not isinstance(username, str):
         raise APIError("Username is required")
     username = username.strip()
-    if not (3 <= len(username) <= 64):
+    # Two characters are a whole name in Chinese, Japanese or Korean (山田). In Latin letters they are more likely a slip.
+    short = len(username) == 2 and all(c.isalpha() and "LATIN" not in unicodedata.name(c, "") for c in username)
+    if not (3 <= len(username) <= 64 or short):
         raise APIError("Username must be 3-64 characters")
     if not all(c.isalnum() or c in "._-" for c in username):
         raise APIError("Username may only contain letters, numbers, '.', '_' and '-'")
@@ -169,17 +179,6 @@ def write_upload(stream, path):
         if os.path.exists(part):
             os.remove(part)
         raise
-
-
-def delete_user_files(user):
-    """Remove a user's uploaded files and their resized copies from disk (the rows go with the user)."""
-    from .thumbs import remove_all
-    folder = current_app.config["UPLOAD_FOLDER"]
-    for img in user.images:
-        path = os.path.join(folder, img.filename)
-        if os.path.exists(path):
-            os.remove(path)
-        remove_all(img)
 
 
 def client_ip():

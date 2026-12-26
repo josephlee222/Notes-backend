@@ -2,9 +2,9 @@
 // checklists, open it in Notes or hand it to the chat; more pages load in the card.
 import { useEffect, useState } from 'preact/hooks';
 import { callTool, can, openLink, sendMessage, tellModel } from '../bridge';
-import { ago, plural } from '../format';
+import { ago, editedAt, plural } from '../format';
 import { Button, Icon, LabelChip, Lines, Reveal, useSnackbar } from '../kit';
-import { NoteBody } from './NoteBody';
+import { NoteBody, newer } from './NoteBody';
 
 const FIRST = 6;
 const PAGE = 10;
@@ -66,7 +66,7 @@ function Item({ item, index, labelColors, open, onToggle, showSnack }) {
           </span>
         </span>
         <span class="row-side">
-          <span class="time">{ago(item.updated_at)}</span>
+          <span class="time">{ago(editedAt(item))}</span>
           {!item.locked && <Icon name="expand" size={20} className={`chev${open ? ' flip' : ''}`} />}
           {item.locked && <Icon name="openInNew" size={18} className="chev" />}
         </span>
@@ -80,7 +80,7 @@ function Item({ item, index, labelColors, open, onToggle, showSnack }) {
               <>
                 <div class="preview-body">
                   <NoteBody note={full.note} canEdit={full.can_edit} imageOrigin={full.image_origin}
-                    onSaved={(n) => setFull((f) => ({ ...f, note: n }))} onError={(m) => showSnack(m)} />
+                    onSaved={(n) => setFull((f) => ({ ...f, note: newer(f.note, n) }))} onError={(m) => showSnack(m)} />
                 </div>
                 {full.note.truncated && <p class="truncated">Open the note to read the rest.</p>}
               </>

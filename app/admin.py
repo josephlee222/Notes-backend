@@ -1,12 +1,13 @@
 from flask import Blueprint, jsonify, request
 
+from .accounts import delete_account
 from .extensions import db
 from datetime import timedelta
 
 from .models import Image, Note, TemplateListing, User, iso, utcnow
 from .push import drop_subscriptions
-from .utils import (KNOWN, NAME_MAX, APIError, admin_required, clear_attempts, default_quota, delete_user_files, parse_quota,
-                    text_field, validate_password, validate_username)
+from .utils import (NAME_MAX, APIError, admin_required, default_quota, find_user, parse_quota, text_field,
+                    validate_password, validate_username)
 
 bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
@@ -45,7 +46,7 @@ def create_user(admin):
     data = request.get_json(silent=True) or {}
     username = validate_username(data.get("username"))
     password = validate_password(data.get("password"))
-    if User.query.filter(db.func.lower(User.username) == username.lower()).first():
+    if find_user(username):
         raise APIError("Username already taken", 409)
     user = User(
         username=username,
@@ -75,7 +76,7 @@ def update_user(admin, user_id):
     if "username" in data:
         username = validate_username(data["username"])
         clash = User.query.filter(db.func.lower(User.username) == username.lower(), User.id != user.id).first()
-        if clash:
+        if clash and username != user.username:
             raise APIError("Username already taken", 409)
         user.username = username
     if "display_name" in data:
@@ -106,10 +107,7 @@ def delete_user(admin, user_id):
         raise APIError("You cannot delete your own account", 400)
     if user.is_admin and _other_admins(user) == 0:
         raise APIError("Cannot delete the last active admin", 400)
-    delete_user_files(user)
-    clear_attempts(KNOWN, user.username)
-    db.session.delete(user)
-    db.session.commit()
+    delete_account(user)
     return jsonify({"ok": True})
 
 

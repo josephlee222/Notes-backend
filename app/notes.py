@@ -1,22 +1,25 @@
 import json
 import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db, write_lock
+from .http_body import whole_text
+from .labels import MAX_LABEL
 from .locked import check_edit, ciphertext, text_hash
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NoteLiveDoc, NotePresence, NoteVersion,
-                     User, iso, utcnow)
+                     TemplateListing, User, iso, utcnow)
 from .note_rows import note_dicts
 from .modules import requires_module
+from .search_index import contains
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("notes", __name__, url_prefix="/api")
 
 MAX_TAGS = 50
-MAX_TAG = 255  # a label with everything it is nested under ("work/clients/acme")
+MAX_TAG = MAX_LABEL
 
 
 def _valid_id(note_id):
@@ -93,7 +96,7 @@ def clean_tags(value):
     for t in value:
         if not isinstance(t, str):
             raise APIError("tags must be an array of strings")
-        t = t.strip()[:MAX_TAG]
+        t = whole_text(t).strip()[:MAX_TAG]
         if t and len(out) < MAX_TAGS:
             out.setdefault(t.lower(), t)
     return list(out.values())
@@ -189,6 +192,7 @@ def _forget_text(note):
 
 
 def purge(note, now):
+    """Erase a note for good: only an empty row stays, so that other devices hear that it is gone."""
     note.title = ""
     note.content = ""
     note.tags = []
@@ -203,7 +207,11 @@ def purge(note, now):
     note.is_template = False
     note.locked = False
     note.encrypted = None
+    note.ocr_text = note.image_sizes_json = note.created_by_app = None
+    note.reminder_sent_at = note.settings_at = None
     _forget_text(note)
+    note.comments.delete(synchronize_session=False)
+    NotePresence.query.filter_by(note_id=note.id).delete()
     revoke_all_collaborators(note, now)
     note.updated_at = now
     _touch(note, now)
@@ -233,13 +241,14 @@ def delete_for_good(note, now):
 SAVES_KEPT = 20
 
 
-def _merge_base(note, data, new_title, new_content, is_new):
+def _merge_base(note, data, new_title, new_content, no_text):
     """A client that says which text its edit started from (base_title / base_content) gets a three-way
     merge instead of last-write-wins, so edits made offline don't wipe what others wrote meanwhile.
 
     sent_hashes: hashes of the texts it sent since that base without getting an answer (the connection dropped).
     When the note holds one of those, the new text was typed on from it: it isn't someone else's edit. A save that comes
-    a second time, because its answer got lost, is in the note already (note.saves_json)."""
+    a second time, because its answer got lost, is in the note already (note.saves_json).
+    no_text: the note has none that could be merged, as it is new or was encrypted until now."""
     from .merge import merge3
     base_c, base_t = data.get("base_content"), data.get("base_title")
     if "content" in data and isinstance(base_c, str):
@@ -248,13 +257,13 @@ def _merge_base(note, data, new_title, new_content, is_new):
         this = at and text_hash(f"{at}\0{base_c}\0{new_content}")[:16]
         if this in saves:
             new_content = note.content
-        elif not is_new and note.content != base_c:
+        elif not no_text and note.content != base_c:
             sent = data.get("sent_hashes")
             if not (isinstance(sent, list) and sent and text_hash(note.content) in sent):
                 new_content = merge3(base_c, note.content, new_content)
         if this:
             note.saves_json = json.dumps([x for x in saves if x != this][1 - SAVES_KEPT:] + [this])
-    if is_new:
+    if no_text:
         return new_title, new_content
     if "title" in data and isinstance(base_t, str) and note.title != base_t and new_title == base_t[:255]:
         new_title = note.title  # only the other side changed the title
@@ -268,6 +277,9 @@ def _merge_base(note, data, new_title, new_content, is_new):
 # (MCP, services.notes.edit) are refused.
 PERSONAL_FIELDS = ("pinned", "archived", "color", "tags", "reminder_at")
 OWNER_FIELDS = ("folder", "is_template", "locked", "encrypted")
+# The settings of a note that a client says it had before (base_settings), so that what it changed can be told from
+# what it only didn't know yet.
+SETTINGS = (*PERSONAL_FIELDS, "is_template", "deleted")
 # A new note whose reminder is from before its last edit comes from an import: the reminder stays on it but has had its
 # turn. One made offline still rings when it arrives late, since its reminder was ahead when it was written.
 PAST_REMINDER = timedelta(minutes=5)
@@ -275,29 +287,89 @@ PAST_REMINDER = timedelta(minutes=5)
 LOCKED_TEXT = ("title", "content", "locked", "encrypted", "base_title", "base_content", "base_encrypted", "sent_hashes")
 
 
-def apply_personal(target, data, now):
-    """Write the PERSONAL_FIELDS present in data to target (a Note or a NoteCollaborator). True if any changed."""
-    before = (target.pinned, target.archived, target.color, target.tags_json, target.reminder_at)
-    if "pinned" in data:
-        target.pinned = bool(data.get("pinned"))
-    if "archived" in data:
-        target.archived = bool(data.get("archived"))
-    if "color" in data:
-        c = data.get("color")
-        if c is not None and not isinstance(c, str):
+def _clean_setting(name, value, held):
+    """A setting as a client sends it, as the note keeps it. held: what the note has now."""
+    if name == "tags":
+        return clean_tags(value)
+    if name == "reminder_at":  # (one from before years were checked is fine as long as nobody changes it)
+        return held if value == iso(held) else parse_dt(value, "reminder_at")
+    if name == "color":
+        if value is not None and not isinstance(value, str):
             raise APIError("color must be a string or null")
-        target.color = (c or "").strip()[:COLORS_MAX] or None
-    if "tags" in data:
-        target.tags = clean_tags(data.get("tags"))
-    if "reminder_at" in data and data["reminder_at"] != iso(target.reminder_at):
-        new_rem = parse_dt(data.get("reminder_at"), "reminder_at")
-        if new_rem != target.reminder_at:
-            target.reminder_at = new_rem
+        return (value or "").strip()[:COLORS_MAX] or None
+    return bool(value)
+
+
+def _write_settings(target, values, now, at=None):
+    """Write clean SETTINGS that are new to target (a Note, or a NoteCollaborator with its PERSONAL_FIELDS).
+    at: when they were changed on the person's device; default now."""
+    for name, value in values.items():
+        if name == "deleted":
+            target.deleted_at = now if value else None
+        else:
+            setattr(target, name, value)
+        if name == "reminder_at":
             target.reminder_sent_at = None
-    changed = before != (target.pinned, target.archived, target.color, target.tags_json, target.reminder_at)
-    if changed and isinstance(target, NoteCollaborator):
-        target.settings_at = now
-    return changed
+    if values and isinstance(target, NoteCollaborator):
+        target.settings_at = now  # the server's time: their ?since sync goes by it
+    elif "color" in values or "reminder_at" in values:  # (only these are ever compared by it, see changed_settings)
+        target.settings_at = max(at or now, target.settings_at or datetime.min)
+
+
+def apply_personal(target, data, now, at=None):
+    """Write the PERSONAL_FIELDS present in data to target (a Note or a NoteCollaborator). True if any changed."""
+    held = {k: getattr(target, k) for k in PERSONAL_FIELDS if k in data}
+    values = {k: v for k in held if (v := _clean_setting(k, data[k], held[k])) != held[k]}
+    _write_settings(target, values, now, at)
+    return bool(values)
+
+
+def _merge_tags(held, was, sent):
+    """The labels a note has now, with what was done to them elsewhere (was -> sent): added, removed, or spelled with
+    other capitals."""
+    if held == was:
+        return sent
+    before, after = ({t.lower(): t for t in tags} for tags in (was, sent))
+    out = []
+    for t in held:
+        k = t.lower()
+        if k in before and k not in after:
+            continue
+        out.append(after[k] if k in before and after[k] != before[k] else t)
+    return clean_tags(out + [t for k, t in after.items() if k not in before])
+
+
+def changed_settings(note, target, data, at):
+    """The SETTINGS a client changed, worked into the ones the note has now: {name: new value} of what that changes.
+
+    data["base_settings"] is what the client last got from the server. Only a value that differs from it was set there,
+    whatever the clocks say, so a device that hasn't heard of a new pin or label never takes it away. A colour or
+    reminder that was changed on two sides is the later one's (at, against settings_at). target: see settings_for()."""
+    base, out = data.get("base_settings"), {}
+    base = base if isinstance(base, dict) else {}
+    for name in SETTINGS:
+        if name not in data or (name in base and data[name] == base[name]):
+            continue
+        held = note.deleted_at is not None if name == "deleted" else getattr(
+            target if name in PERSONAL_FIELDS else note, name)
+        new = _clean_setting(name, data[name], held)
+        try:
+            was = _clean_setting(name, base[name], held)
+        except (KeyError, APIError):  # it doesn't say, or nothing that makes sense: then what was sent counts
+            was = held
+        if new == was:
+            continue
+        if name == "tags":
+            new = _merge_tags(held, was, new)
+        elif held != was and at < (target.settings_at or at):  # (a pin has two values: then both sides chose the same)
+            continue
+        if new == held:
+            continue
+        if target is not note and name not in PERSONAL_FIELDS:
+            raise APIError("Only the owner can delete or restore this note" if name == "deleted"
+                           else "Only the owner can make this note a template", 403)
+        out[name] = new
+    return out
 
 
 def owner_fields_changed(note, data):
@@ -317,23 +389,31 @@ def owner_fields_changed(note, data):
     return out
 
 
-def _apply(note, data, now, is_new=False, owner=True, mine=None):
-    """Apply a client's note fields. owner: the writer owns the note. mine: a collaborator writer's
-    NoteCollaborator row, which receives their PERSONAL_FIELDS (dropped when it's None)."""
-    if note.purged:
-        return
-    if not owner:
-        if mine is not None:
-            apply_personal(mine, data, now)
-        data = {k: v for k, v in data.items() if k not in OWNER_FIELDS and k not in PERSONAL_FIELDS}
-    if not owner and "deleted" in data and bool(data.get("deleted")) != (note.deleted_at is not None):
-        raise APIError("Only the owner can delete or restore this note", 403)
-    if not owner and not (("title" in data and str(data.get("title") or "")[:255] != note.title)
-                          or ("content" in data and str(data.get("content") or "") != note.content)):
-        return  # nothing of the shared note itself changed: leave its times alone for everyone else
-    for flag in ("is_template", "locked"):
-        if flag in data:
-            setattr(note, flag, bool(data.get(flag)))
+def _edited(note, data, now, relocked):
+    """Its title or text was just written: note when. The client says when that was (one from before Dec 2026 only
+    when it changed anything at all). relocked: the text only went into the lock or out of it, or was encrypted anew;
+    whether something was typed as well, only a client that sends edited_at can say."""
+    at = parse_dt(data.get("edited_at"), "edited_at")
+    if at is None:
+        if relocked:
+            return
+        at = parse_dt(data.get("updated_at"), "updated_at") or now
+    at = min(at, now)
+    was = note.edited_at or note.updated_at or at
+    if note.deleted_at and (at > was or not relocked):
+        # Written in where it wasn't known to be in Trash: the new words get their full time there. That both times are
+        # the same tells the device that they went in there, also when it has to send them again (sync.js, send()).
+        note.edited_at = note.deleted_at = now
+    else:
+        note.edited_at = max(at, was)
+
+
+def _apply_text(note, data, now, is_new=False, owner=True):
+    """Write the text a client sends (LOCKED_TEXT), with what others wrote since the text it was made from. Being locked
+    or not is part of it. True if the note is another one now."""
+    before = (note.title, note.content, note.encrypted, note.locked)
+    if "locked" in data:
+        note.locked = bool(data.get("locked"))
     if "encrypted" in data:
         enc = ciphertext(data.get("encrypted"))
         if enc and not note.encrypted:
@@ -361,16 +441,38 @@ def _apply(note, data, now, is_new=False, owner=True, mine=None):
         note.locked = True
         new_title, new_content = (note.title, note.content) if was_locked else ("", "")
     else:
-        new_title, new_content = _merge_base(note, data, new_title, new_content, is_new)
+        new_title, new_content = _merge_base(note, data, new_title, new_content, is_new or was_locked)
     content_changed = new_content != note.content
     if not is_new and not was_locked and not note.encrypted and (new_title != note.title or content_changed):
         snapshot(note, now, new_content=new_content)
     note.title = new_title
     note.content = new_content
+    if is_new or (note.title, note.content, note.encrypted) != before[:3]:
+        _edited(note, data, now, relocked=not is_new and bool(was_locked or note.encrypted))
     if content_changed or is_new or "encrypted" in data:
         refresh_ocr_text(note)
+    return before != (note.title, note.content, note.encrypted, note.locked)
+
+
+def _apply(note, data, now, is_new=False, owner=True, mine=None):
+    """Apply a client's note fields. owner: the writer owns the note. mine: a collaborator writer's
+    NoteCollaborator row, which receives their PERSONAL_FIELDS (dropped when it's None)."""
+    if note.purged:
+        return
+    if not owner:
+        if mine is not None:
+            apply_personal(mine, data, now)
+        data = {k: v for k, v in data.items() if k not in OWNER_FIELDS and k not in PERSONAL_FIELDS}
+        if "deleted" in data and bool(data.get("deleted")) != (note.deleted_at is not None):
+            raise APIError("Only the owner can delete or restore this note", 403)
+    if not _apply_text(note, data, now, is_new, owner) and not owner:
+        return  # nothing of the shared note itself changed: leave its times alone for everyone else
+    if "is_template" in data:
+        note.is_template = bool(data.get("is_template"))
     if owner:
-        apply_personal(note, data, now)
+        apply_personal(note, data, now, _settings_time(data, now))
+        if is_new:
+            note.settings_at = None  # nobody has changed them since: whoever does is later, also on a slow clock
     if "folder" in data or note.folder:
         # Folders are now labels. Old clients may still send one: keep it as a tag.
         incoming = clean_folder(data.get("folder")) if "folder" in data else None
@@ -387,6 +489,11 @@ def _apply(note, data, now, is_new=False, owner=True, mine=None):
     client_updated = parse_dt(data.get("updated_at"), "updated_at")
     note.updated_at = min(client_updated, now) if client_updated else now
     _touch(note, now)
+
+
+def _settings_time(data, now):
+    """When the client's settings were last changed on its device."""
+    return min(parse_dt(data.get("settings_at"), "settings_at") or now, now)
 
 
 # ---- notes -----------------------------------------------------------------
@@ -412,9 +519,9 @@ def list_notes(user):
     from .services.notes import filter_notes
 
     flags = {f: request.args[f].lower() in ("1", "true") for f in ("archived", "is_template") if f in request.args}
-    q = filter_notes(q, label=request.args.get("tag") or None, folder=request.args.get("folder") or None,
-                     text=request.args.get("q") or None, viewer=user, **flags)
-    out = note_dicts(q.order_by(Note.pinned.desc(), Note.updated_at.desc()), user)
+    q = filter_notes(q, user, label=request.args.get("tag"), folder=request.args.get("folder"),
+                     text=request.args.get("q"), **flags)
+    out = note_dicts(q.order_by(mine_col(user, "pinned").desc(), Note.edited_at.desc()), user)
     seen = {n["id"] for n in out}
     for nid in dict.fromkeys(revoked):
         if nid in seen:
@@ -424,11 +531,6 @@ def list_notes(user):
             out.append({"id": nid, "deleted": True, "purged": True, "revoked": True, "title": "",
                         "content": "", "tags": [], "permission": None})
     return jsonify({"notes": out, "server_time": iso(now)})
-
-
-def _json_str(s):
-    import json
-    return json.dumps(s).replace("%", r"\%")
 
 
 @bp.post("/notes")
@@ -463,6 +565,10 @@ def put_note(user, note_id):
     note = db.session.get(Note, note_id)
     if note is not None:
         note = _get_note(user, note_id, "edit")
+    elif not ("title" in data or "content" in data or data.get("encrypted")) or AccessRevocation.query.filter_by(
+            note_id=note_id, user_id=user.id).first():
+        # Only settings: there is nothing to make a note of. Or it was someone else's, and went with their account.
+        raise APIError("Note not found", 404)
     return _upsert(user, note, data, note_id=note_id)
 
 
@@ -493,6 +599,62 @@ def patch_mine(user, note_id):
     return jsonify(note.to_dict())
 
 
+MAX_NOTES = 500  # in one request
+
+
+@bp.post("/notes/settings")
+@login_required
+def save_settings(user):
+    """The settings changed on a device, for many notes in one save: {"items": [{id, the changed SETTINGS,
+    base_settings, settings_at}]}. View access is enough for your own (PERSONAL_FIELDS)."""
+    items = (request.get_json(silent=True) or {}).get("items")
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise APIError("items must be an array of objects")
+    if len(items) > MAX_NOTES:
+        raise APIError(f"At most {MAX_NOTES} notes per request", 413)
+    ids = [str(i.get("id")).strip().lower() for i in items]
+    write_lock()
+    now = utcnow()
+    notes = {n.id: n for n in _accessible_query(user).filter(Note.id.in_(ids))}
+    mine = {c.note_id: c for c in NoteCollaborator.query.filter(
+        NoteCollaborator.user_id == user.id, NoteCollaborator.note_id.in_(ids))}
+    done, errors = {}, []
+    for note_id, item in zip(ids, items):
+        try:
+            note = notes.get(note_id)
+            if note is None:
+                raise APIError("Note not found", 404)
+            if note.purged:
+                raise APIError("Note was permanently deleted", 410)
+            target = mine.get(note_id, note)
+            _change_settings(note, target, item, now)
+            done[note_id] = _settings_dict(note, target)
+        except APIError as e:
+            errors.append({"id": item.get("id"), "status": e.status, "error": e.message})
+    db.session.commit()
+    return jsonify({"notes": list(done.values()), "errors": errors})
+
+
+def _change_settings(note, target, data, now, text_changed=False):
+    """Write the settings a client changed. The note moves on when its text changed or its own settings did: a
+    collaborator's are theirs alone. When nothing changed, nobody hears of it."""
+    at = _settings_time(data, now)
+    values = changed_settings(note, target, data, at)
+    _write_settings(target, values, now, at)
+    if text_changed or (values and target is note):
+        note.updated_at = max(now, note.updated_at)
+        _touch(note, now)
+
+
+def _settings_dict(note, target):
+    """A note without its text: its times and settings, as to_dict() has them."""
+    return {"id": note.id, "updated_at": iso(note.updated_at), "edited_at": iso(note.edited_at or note.updated_at),
+            "deleted_at": iso(note.deleted_at), "reminder_sent": target.reminder_sent_at is not None,
+            **{k: getattr(target, k) for k in ("pinned", "archived", "color", "tags")},
+            "reminder_at": iso(target.reminder_at), "is_template": note.is_template,
+            "deleted": note.deleted_at is not None}
+
+
 JUST_SET = timedelta(minutes=1)
 
 
@@ -500,6 +662,23 @@ def _typed_in(note):
     """Whether the newest change of the note came from live editing."""
     live = db.session.get(NoteLiveDoc, note.id)
     return live is not None and live.updated_at == note.updated_at
+
+
+def _late_text(note, data, now):
+    """What still counts of the text in an edit made before the note's last change: text the client changed from a base
+    it names. That is merged in, so an older offline edit isn't dropped."""
+    if note.encrypted:
+        if data.get("encrypted"):
+            # (An earlier version of the web app: the text it replaces with ours is still in History.)
+            _add_version(note, now, "", "", ciphertext(data["encrypted"]))
+        return {}
+    base_c, base_t = data.get("base_content"), data.get("base_title")
+    if not isinstance(base_c, str) or "content" not in data:
+        return {}
+    renamed = "title" in data and note.title == base_t and str(data["title"] or "") != base_t
+    if str(data.get("content") or "") == base_c and not renamed:
+        return {}
+    return {k: data[k] for k in ("title", "content", "base_title", "base_content", "sent_hashes") if k in data}
 
 
 def _upsert(user, note, data, note_id=None):
@@ -515,41 +694,37 @@ def _upsert(user, note, data, note_id=None):
         db.session.add(note)
         db.session.commit()
         return jsonify(note.to_dict()), 201
+    if note.purged:
+        return jsonify(note.to_dict()), 200
     owner = note.user_id == user.id
+    mine = None if owner else note.settings_for(user)
     client_updated = parse_dt(data.get("updated_at"), "updated_at")
     older = bool(client_updated and client_updated < note.updated_at)
-    if owner and not note.purged:
+    made_from_this = False
+    if owner:
         data, made_from_this = check_edit(note, data)
-        if made_from_this and older:
-            # Its text counts whatever the clocks say; the note's settings were changed since.
-            data, older = {k: data[k] for k in LOCKED_TEXT if k in data}, False
-    if note.purged or older:
-        # Server copy is newer (or permanently deleted): keep it and return it, except for
-        # - text the client changed from a base it names: merged in, so an older offline edit isn't dropped;
-        # - what the owner has just set (the trash, a label...) while people type in the note: every letter makes the
-        #   note newer, and says nothing about its settings. (A lock names its base: see check_edit.)
-        base_c = data.get("base_content")
-        fields = ()
-        if not note.purged and note.encrypted and data.get("encrypted"):
-            # (An earlier version of the web app: the text it replaces with ours is still in History.)
-            _add_version(note, now, "", "", ciphertext(data["encrypted"]))
-            db.session.commit()
-        if (not note.purged and not note.encrypted and isinstance(base_c, str) and "content" in data
-                and str(data.get("content") or "") != base_c and note.permission_for(user) in ("owner", "edit")):
-            fields += ("title", "content", "base_title", "base_content", "sent_hashes")
-        if not note.purged and owner and client_updated > now - JUST_SET and _typed_in(note):
-            fields += (*PERSONAL_FIELDS, "is_template", "deleted")
-        if fields:
-            _apply(note, {k: data[k] for k in fields if k in data}, now, owner=owner)
-            note.updated_at = max(note.updated_at, now)
-            db.session.commit()
-        if not note.purged and not owner:
+    if older and not made_from_this:
+        text = _late_text(note, data, now)
+    else:
+        text = {k: data[k] for k in LOCKED_TEXT if k in data and (owner or k not in OWNER_FIELDS)}
+    times = {k: data[k] for k in ("updated_at", "edited_at") if k in data}
+    if isinstance(data.get("base_settings"), dict):
+        text_changed = _apply_text(note, {**text, **times}, now, owner=owner)
+        _change_settings(note, mine or note, data, now, text_changed)
+    elif not older:
+        _apply(note, data, now, owner=owner, mine=mine)
+    else:
+        # A web app from before Dec 2026, which doesn't say what its settings were made from. The server's are newer,
+        # so they stay, except for what the owner has just set (the trash, a label...) while people type in the note:
+        # every letter makes the note newer, and says nothing about its settings.
+        if owner and client_updated > now - JUST_SET and _typed_in(note):
+            text.update({k: data[k] for k in SETTINGS if k in data})
+        if text:
+            _apply(note, {**text, **times}, now, owner=owner)
+            note.updated_at = now
+        if mine is not None:
             # A collaborator's own settings are theirs alone, so the note's age doesn't decide them.
-            mine = note.settings_for(user)
-            if mine is not None and apply_personal(mine, data, now):
-                db.session.commit()
-        return jsonify(note.to_dict()), 200
-    _apply(note, data, now, owner=owner, mine=None if owner else note.settings_for(user))
+            apply_personal(mine, data, now)
     db.session.commit()
     return jsonify(note.to_dict()), 200
 
@@ -602,6 +777,19 @@ def purge_expired_trash(now=None):
     return len(expired)
 
 
+def tidy_after_update():
+    """While an update rolls out, the version before it goes on saving for about a minute. From before Dec 2026 that
+    leaves notes without an edited_at, which sort behind all others, and labels as \\u codes, which a search for their
+    text doesn't find. (A note it only wrote in keeps its older edited_at until its text changes again: nothing stored
+    tells such an edit from a new pin.)"""
+    write_lock()
+    Note.query.filter(Note.edited_at.is_(None)).update({"edited_at": Note.updated_at}, synchronize_session=False)
+    for model in (Note, NoteCollaborator, TemplateListing):
+        for row in model.query.filter(contains(model.tags_json, "\\u")):
+            row.tags = whole_text(row.tags)
+    db.session.commit()
+
+
 @bp.get("/trash")
 @login_required
 def list_trash(user):
@@ -643,25 +831,21 @@ def restore_note(user, note_id):
 @login_required
 def list_versions(user, note_id):
     """?brief=1 gives only how a version with content begins (preview): fifty versions of a long note are megabytes."""
-    versions = [v.to_dict() for v in _get_note(user, note_id).versions.all()]
+    from .services.notes import versions_for
+
+    versions = [v.to_dict() for v in versions_for(user, _get_note(user, note_id))]
     if request.args.get("brief", "").lower() in ("1", "true"):
         for v in filter(lambda v: v["content"], versions):
             v["preview"] = v.pop("content")[:200]
     return jsonify({"versions": versions})
 
 
-def _get_version(note, version_id):
-    v = db.session.get(NoteVersion, version_id)
-    if v is None or v.note_id != note.id:
-        raise APIError("Version not found", 404)
-    return v
-
-
 @bp.get("/notes/<note_id>/versions/<int:version_id>")
 @login_required
 def get_version(user, note_id, version_id):
-    note = _get_note(user, note_id)
-    return jsonify(_get_version(note, version_id).to_dict())
+    from .services.notes import version_for
+
+    return jsonify(version_for(user, _get_note(user, note_id), version_id).to_dict())
 
 
 @bp.post("/notes/<note_id>/versions/<int:version_id>/restore")
@@ -707,8 +891,8 @@ def get_shared(share_id):
         "title": note.title,
         "content": note.content,
         "image_sizes": note.image_sizes,
-        "tags": note.tags,
-        "updated_at": iso(note.updated_at),
+        "tags": [],  # the owner's own business; web apps from before Dec 2026 expect a list
+        "updated_at": iso(note.edited_at or note.updated_at),
         "author_name": note.user.display_name or note.user.username,
         "author": note.user.display_name or note.user.username,
     })
@@ -716,38 +900,13 @@ def get_shared(share_id):
 
 # ---- tags & folders --------------------------------------------------------
 
-def _live_notes(user):
-    return Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None)).all()
-
-
 @bp.get("/tags")
 @bp.get("/folders")
 @login_required
 def list_tags(user):
-    tags, folders = {}, {}
-    for n in _live_notes(user):
-        for t in n.tags:
-            tags[t] = tags.get(t, 0) + 1
-    for c in _my_collaborations(user):
-        for t in c.tags:
-            tags[t] = tags.get(t, 0) + 1
-    return jsonify({
-        "tags": [{"name": k, "count": v} for k, v in sorted(tags.items(), key=lambda x: x[0].lower())],
-        "folders": [{"name": k, "count": v} for k, v in sorted(folders.items(), key=lambda x: x[0].lower())],
-    })
+    from .services.notes import labels
 
-
-def _my_collaborations(user, live=True):
-    """The user's NoteCollaborator rows (their own settings for notes shared with them)."""
-    q = NoteCollaborator.query.join(Note, Note.id == NoteCollaborator.note_id).filter(
-        NoteCollaborator.user_id == user.id, Note.purged.is_(False))
-    if live:
-        q = q.filter(Note.deleted_at.is_(None))
-    return q.all()
-
-
-def _all_user_notes(user):
-    return Note.query.filter(Note.user_id == user.id, Note.purged.is_(False)).all()
+    return jsonify({"tags": [{"name": name, "count": count} for name, count in labels(user)], "folders": []})
 
 
 @bp.post("/tags/rename")
@@ -758,7 +917,8 @@ def rename_tag(user):
     from .services.notes import rename_label
 
     data = request.get_json(silent=True) or {}
-    return jsonify({"updated": rename_label(user, data.get("from"), data.get("to"))})
+    done = rename_label(user, data.get("from"), data.get("to"))
+    return jsonify({"updated": done.pop("notes"), **done})
 
 
 @bp.delete("/tags/<path:name>")
@@ -766,25 +926,9 @@ def rename_tag(user):
 @login_required
 def delete_tag(user, name):
     """Remove a label from all notes (case-insensitive). ?recursive=true also removes "name/..." labels."""
-    lo = name.strip().lower()
-    recursive = request.args.get("recursive", "").lower() in ("1", "true")
-    write_lock()
-    now, n_changed = utcnow(), 0
-    for n in _all_user_notes(user):
-        tags = [t for t in n.tags if t.lower() != lo and not (recursive and t.lower().startswith(lo + "/"))]
-        if tags != n.tags:
-            n.tags = tags
-            n.updated_at = now
-            _touch(n, now)
-            n_changed += 1
-    for c in _my_collaborations(user, live=False):
-        tags = [t for t in c.tags if t.lower() != lo and not (recursive and t.lower().startswith(lo + "/"))]
-        if tags != c.tags:
-            c.tags = tags
-            c.settings_at = now
-            n_changed += 1
-    db.session.commit()
-    return jsonify({"updated": n_changed})
+    from .services.notes import delete_label
+
+    return jsonify({"updated": delete_label(user, name, request.args.get("recursive", "").lower() in ("1", "true"))})
 
 
 # ---- collaboration ---------------------------------------------------------
@@ -873,8 +1017,8 @@ def bulk(user):
     ids, action, value = data.get("ids"), data.get("action"), data.get("value")
     if not isinstance(ids, list) or not ids:
         raise APIError("ids must be a non-empty array")
-    if len(ids) > 500:
-        raise APIError("At most 500 notes per request")
+    if len(ids) > MAX_NOTES:
+        raise APIError(f"At most {MAX_NOTES} notes per request")
     if action not in BULK_ACTIONS:
         raise APIError("Unknown action. Use one of: " + ", ".join(BULK_ACTIONS))
     if action in ("add_tags", "remove_tags"):
@@ -938,7 +1082,8 @@ def backlinks(user, note_id):
     from .services.notes import backlinks as find
 
     note = _get_note(user, note_id)
-    return jsonify({"notes": [{"id": n.id, "title": n.title, "updated_at": iso(n.updated_at)}
+    return jsonify({"notes": [{"id": n.id, "title": n.title, "updated_at": iso(n.updated_at),
+                               "edited_at": iso(n.edited_at or n.updated_at)}
                               for n in find(user, note)]})
 
 
@@ -956,7 +1101,7 @@ def resolve(user):
     except ValueError:
         pass
     n = _live_accessible(user).filter(db.func.lower(Note.title) == title.lower()) \
-        .order_by(Note.updated_at.desc()).first()
+        .order_by(Note.edited_at.desc()).first()
     if n is None:
         raise APIError("No note with that title", 404)
     return jsonify(n.to_dict())
@@ -969,8 +1114,8 @@ def calendar_queries(user, start, end):
     base = _accessible_query(user).filter(Note.deleted_at.is_(None))
     when = mine_col(user, "reminder_at")
     reminders = with_personal(base, user).filter(when >= start, when <= end).order_by(when)
-    notes = base.filter(db.or_(Note.created_at.between(start, end), Note.updated_at.between(start, end))) \
-        .order_by(Note.updated_at.desc()).limit(1000)
+    notes = base.filter(db.or_(Note.created_at.between(start, end), Note.edited_at.between(start, end))) \
+        .order_by(Note.edited_at.desc()).limit(1000)
     return reminders, notes
 
 

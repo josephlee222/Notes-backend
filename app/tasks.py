@@ -8,12 +8,14 @@ import re
 from datetime import date, timedelta
 
 from .extensions import db
-from .models import Note
+from .models import Note, prefetch_notes
 
 # Items may sit inside a quote ("> - [ ] ..."), which the web editor also ticks.
 TASK = re.compile(r"^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$")
 FENCE = re.compile(r"^\s*(?:>\s*)*(```|~~~)")
-DUE = re.compile(r"(?:📅\s*|\bdue:\s*)(\d{4}-\d{2}-\d{2})\b")
+# The edges are spelled out because \b is another thing here than in the web app: to Python に is a letter, and a date
+# with に right after it wouldn't count. (re.ASCII would lose the full-width space in "📅　2026-12-12".)
+DUE = re.compile(r"(?:📅\s*|(?<![A-Za-z0-9_])due:\s*)([0-9]{4}-[0-9]{2}-[0-9]{2})(?![A-Za-z0-9_])")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The note quick add writes to. The web app makes it with its title in the person's language (tasksNote in the
 # frontend's src/i18n/languages.js), so any of these is that note.
@@ -30,6 +32,7 @@ def parse_due(text):
     m = DUE.search(text)
     if not m:
         return None, text.strip()
+    # (the spaces before it aren't in the pattern: looking for them in a long run of spaces takes minutes)
     return m.group(1), (text[:m.start()].rstrip() + text[m.end():]).strip()
 
 
@@ -143,6 +146,21 @@ def set_due(content, line, expected, due):
     return _edit(content, line, expected, fn)
 
 
+def find_item(content, line, text):
+    """The items (as in tasks_in) that text can mean: one when it's clear, several when the caller has to ask. text is
+    the item as list_tasks shows it, or its whole line in the note; line is where it was then, or None."""
+    m = TASK.match(text)
+    due, want = parse_due(m.group(5) if m else text)
+    same = [t for t in tasks_in(content) if t["text"] == want]
+    # With the tick and date that text gives, if any.
+    exact = [t for t in same if due in (None, t["due"]) and (not m or t["done"] == (m.group(3) != " "))]
+    here = [t for t in same if t["line"] == line]
+    if here and (here[0] in exact or not exact):
+        return here
+    # Another item fits text better than the one on line: either that one was changed since, or it slid there.
+    return same if here else exact or same
+
+
 def item_line(text, due=None):
     text = " ".join((text or "").split())[:MAX_TEXT]
     return f"- [ ] {text}{f' 📅 {due}' if due else ''}"
@@ -168,7 +186,7 @@ def tasks_note(user):
     titles = [t.lower() for t in TASKS_NOTE_TITLES]
     rows = Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.archived.is_(False),
                              Note.is_template.is_(False), db.func.lower(db.func.trim(Note.title)).in_(titles)
-                             ).order_by(Note.updated_at.desc()).all()
+                             ).order_by(Note.edited_at.desc()).all()
     # "Tasks" first, whatever was edited last: another title may just be a note of that name.
     rows.sort(key=lambda n: titles.index(n.title.strip().lower()))
     return next((n for n in rows if not is_locked(n)), None)
@@ -176,13 +194,15 @@ def tasks_note(user):
 
 def collect(user, within_labels=None, label=None):
     """[(note, item)] for every checklist item in notes the user can open (own and shared), skipping the trash,
-    templates and locked notes, like the web app's Tasks page. Newest notes first."""
+    templates, locked notes and what this person archived, like the web app's Tasks page. Newest notes first."""
+    from .notes import mine_col, with_personal
     from .services import notes as svc
     q = svc.accessible_query(user).filter(Note.deleted_at.is_(None), Note.is_template.is_(False),
                                           Note.locked.is_(False), Note.encrypted.is_(None))
+    q = with_personal(q, user).filter(db.not_(mine_col(user, "archived")))
     out = []
-    for n in notes_with_tasks(q).order_by(Note.updated_at.desc()).all():
-        if not svc.in_labels(n, within_labels) or (label and not svc.has_label(n.tags or [], label)):
+    for n in prefetch_notes(notes_with_tasks(q).order_by(Note.edited_at.desc()).all(), user):
+        if not svc.in_labels(n, within_labels, user) or (label and not svc.in_labels(n, [label], user)):
             continue
         out.extend((n, t) for t in tasks_in(n.content))
     return out

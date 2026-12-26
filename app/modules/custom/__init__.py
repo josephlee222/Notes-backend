@@ -14,7 +14,7 @@ module.json:
              of note changes while open), webhooks ("ui" is implied)
   slots      where it shows, each {type, entry?}: page, panel and note_action (title), codeblock (language; title and
              template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
-  network    https origins it may connect to besides its own files (its frames' connect-src)
+  network    https origins it may connect to and load pictures from (ext_host.py); people are asked about each host
   webhook    with the webhooks permission: {url, events?, include?}, where note changes are sent (webhooks.py)
 """
 import hashlib
@@ -26,6 +26,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from urllib.parse import urlsplit
 
 from flask import current_app
 
@@ -200,8 +201,17 @@ def hook_permission(hook):
 
 
 def asks(manifest):
-    """The permissions people are asked for."""
-    return [hook_permission(manifest["webhook"]) if p == "webhooks" else p for p in manifest["permissions"]]
+    """What people are asked for: the permissions, and each host the module connects to ("network:<host>"), so that a
+    version which talks to another one asks them again."""
+    permissions = [hook_permission(manifest["webhook"]) if p == "webhooks" else p for p in manifest["permissions"]]
+    return permissions + list(dict.fromkeys(f"network:{urlsplit(o).netloc}" for o in manifest["network"]))
+
+
+def asked_before(module_id, manifest):
+    """What the version before the active one asked for (the active one's own list when there is none)."""
+    row = (ModulePackage.query.filter_by(module_id=module_id, active=False)
+           .order_by(ModulePackage.installed_at.desc()).first())
+    return asks(row.manifest if row else manifest)
 
 
 def _member_path(info):

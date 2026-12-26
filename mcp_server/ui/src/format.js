@@ -1,17 +1,22 @@
 import { hostContext } from './host';
 
 const locale = () => hostContext().locale || undefined;
-const timeZone = () => hostContext().timeZone || undefined;
 
+// Everything is in the device's own time, like in the web app: which day something falls on, the times shown and what
+// the date fields hold. A host may report another time zone (some always say UTC); mixing that in put the names of
+// days a day off.
 function fmt(opts) {
   try {
-    return new Intl.DateTimeFormat(locale(), { timeZone: timeZone(), ...opts });
+    return new Intl.DateTimeFormat(locale(), opts);
   } catch {
     return new Intl.DateTimeFormat(undefined, opts);
   }
 }
 
 const dayKey = (d) => fmt({ year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+
+/** When a note's text was last written in (cards from before Dec 2026 only have the version's time). */
+export const editedAt = (n) => n.edited_at || n.updated_at;
 
 /** "just now", "5 min ago", "3 h ago", "Yesterday", "12 Dec" or "12 Dec 2025". */
 export function ago(iso) {
@@ -61,8 +66,7 @@ export function dueLabel(ymd) {
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---- days -----------------------------------------------------------------------------------------
-// Tasks carry plain local days (YYYY-MM-DD) and the agenda groups by day, both in the person's own time (the
-// browser's), like the web app.
+// Tasks carry plain local days (YYYY-MM-DD) and the agenda groups by day.
 
 export const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const parseYmd = (s) => {
@@ -75,7 +79,9 @@ export const addDays = (s, n) => {
   return ymd(d);
 };
 export const today = () => ymd(new Date());
-export const dayOf = (iso) => ymd(new Date(iso));
+export const dayOf = (time) => ymd(new Date(time));
+/** The start of the week with day s, in weeks of seven days counted from a day that starts one. */
+export const weekWith = (s, from) => addDays(from, Math.floor(Math.round((parseYmd(s) - parseYmd(from)) / 864e5) / 7) * 7);
 
 /** Same groups as the web app's Tasks page. */
 export function taskGroup(due, done, t = today()) {

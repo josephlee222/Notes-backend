@@ -6,6 +6,7 @@ from flask import current_app
 from .config import DEV_SECRET
 from .extensions import db
 from .models import User
+from .utils import find_user
 
 
 def ensure_admin(username=None, password=None):
@@ -16,7 +17,7 @@ def ensure_admin(username=None, password=None):
         return False
     if User.query.filter_by(is_admin=True).first():
         return False
-    user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+    user = find_user(username)
     if user is None:
         user = User(username=username)
         db.session.add(user)
@@ -73,7 +74,7 @@ def register_cli(app):
     @click.password_option()
     def create_admin(username, password):
         """Create or promote USERNAME to admin with the given password."""
-        user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+        user = find_user(username)
         if user is None:
             user = User(username=username)
             db.session.add(user)

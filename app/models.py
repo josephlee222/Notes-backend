@@ -23,6 +23,12 @@ def new_id():
     return str(uuid.uuid4())
 
 
+def tags_text(tags):
+    """How a list of labels is stored: every letter as it is written (仕事, not \\u4ed5\\u4e8b), so that the database
+    can compare and search labels in every language."""
+    return json.dumps(tags or [], ensure_ascii=False)
+
+
 # Checking a password takes 32 MB of memory for a moment (scrypt), so a burst of sign-ins is worked off a few at a time.
 _hashing = threading.BoundedSemaphore(4)
 
@@ -78,7 +84,7 @@ class User(db.Model):
         else:
             row.enabled, row.updated_at = bool(on), utcnow()
 
-    # JSON {pinned, colors, sort}: label preferences synced across devices (app/label_prefs.py).
+    # JSON {pinned, colors, sort, extra}: label preferences synced across devices (app/label_prefs.py).
     label_prefs = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
@@ -129,7 +135,7 @@ class Note(db.Model):
     __tablename__ = "notes"
     __table_args__ = (
         db.Index("ix_notes_user_synced", "user_id", "synced_at"),    # sync: GET /api/notes?since=
-        db.Index("ix_notes_user_updated", "user_id", "updated_at"),  # lists, newest first
+        db.Index("ix_notes_user_edited", "user_id", "edited_at"),    # lists, newest first
     )
 
     id = db.Column(db.String(36), primary_key=True, default=new_id)
@@ -138,7 +144,12 @@ class Note(db.Model):
     content = db.Column(db.Text, nullable=False, default="")
     pinned = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # The note's version: moves on with every change, a new pin or label included. People see edited_at.
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    # When its title or text was last written in: what lists sort by and show.
+    edited_at = db.Column(db.DateTime, nullable=True, default=utcnow)
+    # When the colour or the reminder was last changed (the owner's; see NoteCollaborator.settings_at).
+    settings_at = db.Column(db.DateTime, nullable=True)
     deleted_at = db.Column(db.DateTime, nullable=True)
     # Server-side time of the last write; used for ?since= sync queries.
     synced_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
@@ -206,7 +217,7 @@ class Note(db.Model):
 
     @tags.setter
     def tags(self, value):
-        self.tags_json = json.dumps(value or [])
+        self.tags_json = tags_text(value)
 
     @property
     def image_sizes(self):
@@ -250,6 +261,7 @@ class Note(db.Model):
             "purged": self.purged,
             "created_at": iso(self.created_at),
             "updated_at": iso(self.updated_at),
+            "edited_at": iso(self.edited_at or self.updated_at),
             "deleted": self.deleted_at is not None,
             "deleted_at": iso(self.deleted_at),
         }
@@ -348,7 +360,7 @@ class NoteCollaborator(db.Model):
 
     @tags.setter
     def tags(self, value):
-        self.tags_json = json.dumps(value or [])
+        self.tags_json = tags_text(value)
 
     def to_dict(self):
         return {
@@ -451,7 +463,7 @@ class TemplateListing(db.Model):
 
     @tags.setter
     def tags(self, value):
-        self.tags_json = json.dumps(value or [])
+        self.tags_json = tags_text(value)
 
     def to_dict(self, viewer=None, admin=False):
         if viewer is None and has_request_context():
@@ -589,7 +601,7 @@ class Notebook(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    label = db.Column(db.String(64), nullable=False)
+    label = db.Column(db.String(255), nullable=False)
     slug = db.Column(db.String(80), nullable=False)
     title = db.Column(db.String(255), nullable=False)
     description = db.Column(db.Text, nullable=False, default="")
@@ -789,7 +801,8 @@ class McpGrant(db.Model):
     last_ip = db.Column(db.String(64), nullable=True)
     expires_at = db.Column(db.DateTime, nullable=True)  # access tokens' hard expiry (PATs)
     revoked_at = db.Column(db.DateTime, nullable=True)
-    # JSON list of labels. When set, this connection only sees notes carrying one of them (or a nested child).
+    # JSON list of labels. When set, this connection only sees notes carrying one of them (or a nested child). Read it
+    # as label_limit.
     label_limit_json = db.Column(db.Text, nullable=True)
     # Interactive cards: the user's switch for this app, and what the app said about itself when it connected
     # (ui_capable: it can show MCP Apps cards; None until it has said either way).
@@ -806,11 +819,15 @@ class McpGrant(db.Model):
 
     @property
     def label_limit(self):
-        try:
-            value = json.loads(self.label_limit_json) if self.label_limit_json else None
-        except ValueError:
+        """The labels this connection is limited to, None for every note. [] when there is a limit that can't be read: it
+        sees nothing then, since what it was meant to see is unknown."""
+        if not self.label_limit_json:
             return None
-        return [str(v) for v in value] if value else None
+        try:
+            value = json.loads(self.label_limit_json)
+        except ValueError:
+            return []
+        return value if isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value) else []
 
     @label_limit.setter
     def label_limit(self, labels):
@@ -843,7 +860,7 @@ class McpToken(db.Model):
 
 
 class McpAudit(db.Model):
-    """One row per MCP tool call. Holds ids and counts, never note text."""
+    """One row per MCP tool call. Holds ids and counts, never a title, text, label or name (see guard.Refused)."""
     __tablename__ = "mcp_audit"
     __table_args__ = (db.Index("ix_mcp_audit_grant_created", "grant_id", "created_at"),)
 

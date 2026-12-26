@@ -58,3 +58,7 @@
   --r-card: 16px;
   --r-chip: 8px;
 }
+/* The chat app's theme when it says one (host.js). In CSS, not as a style from the script: for older browsers the build
+   turns light-dark() into variables that only follow a color-scheme it can read here, else the device's. */
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
