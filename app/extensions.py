@@ -12,7 +12,7 @@ cors = CORS()
 from sqlalchemy import event  # noqa: E402
 from sqlalchemy.engine import Engine  # noqa: E402
 
-from . import write_queue  # noqa: E402,F401 (listens to every database connection)
+from . import labels, write_queue  # noqa: E402,F401 (write_queue listens to every database connection)
 
 
 @event.listens_for(Engine, "connect")
@@ -29,6 +29,10 @@ def _sqlite_pragmas(dbapi_conn, _record):
         cur.execute("PRAGMA mmap_size=134217728")  # read through a 128 MB memory map
         cur.execute("PRAGMA temp_store=MEMORY")
         cur.close()
+        # SQLite's own lower() only knows A-Z, so Émile and émile would be two different names. This one asks Python
+        # for every row (2,000 whole notes: 48 ms instead of 5), so searches in texts do without (search_index.contains).
+        dbapi_conn.create_function("lower", 1, lambda v: v if v is None else str(v).lower(), deterministic=True)
+        dbapi_conn.create_function("has_label", 3, labels.stored_has_label, deterministic=True)
 
 
 def write_lock(*rows):

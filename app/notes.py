@@ -6,6 +6,8 @@ from datetime import timedelta
 from flask import Blueprint, current_app, jsonify, request
 
 from .extensions import db, write_lock
+from .http_body import whole_text
+from .labels import MAX_LABEL
 from .locked import check_edit, ciphertext, text_hash
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NoteLiveDoc, NotePresence, NoteVersion,
                      User, iso, utcnow)
@@ -16,7 +18,7 @@ from .utils import APIError, login_required, parse_dt
 bp = Blueprint("notes", __name__, url_prefix="/api")
 
 MAX_TAGS = 50
-MAX_TAG = 255  # a label with everything it is nested under ("work/clients/acme")
+MAX_TAG = MAX_LABEL
 
 
 def _valid_id(note_id):
@@ -93,7 +95,7 @@ def clean_tags(value):
     for t in value:
         if not isinstance(t, str):
             raise APIError("tags must be an array of strings")
-        t = t.strip()[:MAX_TAG]
+        t = whole_text(t).strip()[:MAX_TAG]
         if t and len(out) < MAX_TAGS:
             out.setdefault(t.lower(), t)
     return list(out.values())
@@ -412,9 +414,9 @@ def list_notes(user):
     from .services.notes import filter_notes
 
     flags = {f: request.args[f].lower() in ("1", "true") for f in ("archived", "is_template") if f in request.args}
-    q = filter_notes(q, label=request.args.get("tag") or None, folder=request.args.get("folder") or None,
-                     text=request.args.get("q") or None, viewer=user, **flags)
-    out = note_dicts(q.order_by(Note.pinned.desc(), Note.updated_at.desc()), user)
+    q = filter_notes(q, user, label=request.args.get("tag"), folder=request.args.get("folder"),
+                     text=request.args.get("q"), **flags)
+    out = note_dicts(q.order_by(mine_col(user, "pinned").desc(), Note.updated_at.desc()), user)
     seen = {n["id"] for n in out}
     for nid in dict.fromkeys(revoked):
         if nid in seen:
@@ -424,11 +426,6 @@ def list_notes(user):
             out.append({"id": nid, "deleted": True, "purged": True, "revoked": True, "title": "",
                         "content": "", "tags": [], "permission": None})
     return jsonify({"notes": out, "server_time": iso(now)})
-
-
-def _json_str(s):
-    import json
-    return json.dumps(s).replace("%", r"\%")
 
 
 @bp.post("/notes")
@@ -707,7 +704,7 @@ def get_shared(share_id):
         "title": note.title,
         "content": note.content,
         "image_sizes": note.image_sizes,
-        "tags": note.tags,
+        "tags": [],  # the owner's own business; web apps from before Dec 2026 expect a list
         "updated_at": iso(note.updated_at),
         "author_name": note.user.display_name or note.user.username,
         "author": note.user.display_name or note.user.username,
@@ -716,38 +713,13 @@ def get_shared(share_id):
 
 # ---- tags & folders --------------------------------------------------------
 
-def _live_notes(user):
-    return Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None)).all()
-
-
 @bp.get("/tags")
 @bp.get("/folders")
 @login_required
 def list_tags(user):
-    tags, folders = {}, {}
-    for n in _live_notes(user):
-        for t in n.tags:
-            tags[t] = tags.get(t, 0) + 1
-    for c in _my_collaborations(user):
-        for t in c.tags:
-            tags[t] = tags.get(t, 0) + 1
-    return jsonify({
-        "tags": [{"name": k, "count": v} for k, v in sorted(tags.items(), key=lambda x: x[0].lower())],
-        "folders": [{"name": k, "count": v} for k, v in sorted(folders.items(), key=lambda x: x[0].lower())],
-    })
+    from .services.notes import labels
 
-
-def _my_collaborations(user, live=True):
-    """The user's NoteCollaborator rows (their own settings for notes shared with them)."""
-    q = NoteCollaborator.query.join(Note, Note.id == NoteCollaborator.note_id).filter(
-        NoteCollaborator.user_id == user.id, Note.purged.is_(False))
-    if live:
-        q = q.filter(Note.deleted_at.is_(None))
-    return q.all()
-
-
-def _all_user_notes(user):
-    return Note.query.filter(Note.user_id == user.id, Note.purged.is_(False)).all()
+    return jsonify({"tags": [{"name": name, "count": count} for name, count in labels(user)], "folders": []})
 
 
 @bp.post("/tags/rename")
@@ -758,7 +730,8 @@ def rename_tag(user):
     from .services.notes import rename_label
 
     data = request.get_json(silent=True) or {}
-    return jsonify({"updated": rename_label(user, data.get("from"), data.get("to"))})
+    done = rename_label(user, data.get("from"), data.get("to"))
+    return jsonify({"updated": done.pop("notes"), **done})
 
 
 @bp.delete("/tags/<path:name>")
@@ -766,25 +739,9 @@ def rename_tag(user):
 @login_required
 def delete_tag(user, name):
     """Remove a label from all notes (case-insensitive). ?recursive=true also removes "name/..." labels."""
-    lo = name.strip().lower()
-    recursive = request.args.get("recursive", "").lower() in ("1", "true")
-    write_lock()
-    now, n_changed = utcnow(), 0
-    for n in _all_user_notes(user):
-        tags = [t for t in n.tags if t.lower() != lo and not (recursive and t.lower().startswith(lo + "/"))]
-        if tags != n.tags:
-            n.tags = tags
-            n.updated_at = now
-            _touch(n, now)
-            n_changed += 1
-    for c in _my_collaborations(user, live=False):
-        tags = [t for t in c.tags if t.lower() != lo and not (recursive and t.lower().startswith(lo + "/"))]
-        if tags != c.tags:
-            c.tags = tags
-            c.settings_at = now
-            n_changed += 1
-    db.session.commit()
-    return jsonify({"updated": n_changed})
+    from .services.notes import delete_label
+
+    return jsonify({"updated": delete_label(user, name, request.args.get("recursive", "").lower() in ("1", "true"))})
 
 
 # ---- collaboration ---------------------------------------------------------

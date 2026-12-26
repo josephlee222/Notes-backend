@@ -137,7 +137,7 @@ OUT_OF_SCOPE = "Note not found"
 
 def _scope_note(call, n):
     """Hide notes outside the labels this connection is limited to, as if they didn't exist."""
-    if not svc.in_labels(n, call.labels):
+    if not svc.in_labels(n, call.labels, call.user):
         raise ToolError(OUT_OF_SCOPE)
     return n
 
@@ -297,8 +297,8 @@ def _agenda_rows(call, s, e):
     are the person's local days and the card sorts them into its own time zone)."""
     from app.notes import calendar_range
     reminders, notes = calendar_range(call.user, s, e)
-    reminders = [n for n in reminders if svc.in_labels(n, call.labels)] if call.module_on("reminders") else []
-    notes = [n for n in notes if svc.in_labels(n, call.labels) and not svc.is_locked(n)]
+    reminders = [n for n in reminders if svc.in_labels(n, call.labels, call.user)] if call.module_on("reminders") else []
+    notes = [n for n in notes if svc.in_labels(n, call.labels, call.user) and not svc.is_locked(n)]
     lo, hi = (s - timedelta(days=1)).date().isoformat(), (e + timedelta(days=1)).date().isoformat()
     tasks = sorted(((n, t) for n, t in _task_rows(call) if t["due"] and lo <= t["due"] <= hi),
                    key=lambda r: r[1]["due"]) if call.module_on("tasks") else []
@@ -393,7 +393,7 @@ def register(mcp, run, flask_app, cards=None):
         """Notes that link to this note with [[wiki links]]."""
         def fn(call):
             n = _readable(call, note_id)
-            found = [m for m in svc.backlinks(call.user, n) if svc.in_labels(m, call.labels)]
+            found = [m for m in svc.backlinks(call.user, n) if svc.in_labels(m, call.labels, call.user)]
             call.touched(n.id)
             return "\n".join(note_line(call, m) for m in found) or "No notes link here."
         return await run("get_backlinks", "read", fn)
@@ -467,7 +467,7 @@ def register(mcp, run, flask_app, cards=None):
             e = _when(end, "end") or now + timedelta(days=31)
             if e < s or e - s > timedelta(days=400):
                 raise ToolError("end must be after start, at most 400 days apart")
-            notes = [n for n in svc.reminders_between(call.user, s, e) if svc.in_labels(n, call.labels)]
+            notes = [n for n in svc.reminders_between(call.user, s, e) if svc.in_labels(n, call.labels, call.user)]
             call.count = len(notes)
             text = "\n".join(note_line(call, n) for n in notes) or "No reminders in that range."
             return card_result(call, text, _agenda_card(call, s, e) if call.cards else None)
@@ -487,7 +487,7 @@ def register(mcp, run, flask_app, cards=None):
     async def list_trash() -> str:
         """Notes in the trash and when each will be deleted for good."""
         def fn(call):
-            rows = [(n, at) for n, at in svc.trash_list(call.user) if svc.in_labels(n, call.labels)]
+            rows = [(n, at) for n, at in svc.trash_list(call.user) if svc.in_labels(n, call.labels, call.user)]
             call.count = len(rows)
             return "\n".join(note_line(call, n) + f"\n  deleted for good after {iso(at)}" for n, at in rows) \
                 or "The trash is empty."
@@ -519,7 +519,7 @@ def register(mcp, run, flask_app, cards=None):
                 if svc.is_locked(t):
                     raise ToolError(LOCKED)
                 body = (t.content or "") + (("\n\n" + content) if content else "")
-                tags = list(dict.fromkeys(list(t.tags) + tags))
+                tags = list(dict.fromkeys(list(mine(call, t).tags) + tags))
             if call.labels is not None and not any(svc.has_label(tags, lab) for lab in call.labels):
                 tags.append(call.labels[0])  # keep the new note where this connection can see it
             data = {"title": title, "content": body, "tags": tags, "pinned": pinned}
@@ -723,7 +723,7 @@ def register(mcp, run, flask_app, cards=None):
                 return needs_confirmation(call, f"This renames the label \"{old}\" to \"{new}\" on every note "
                                                 f"({n} label(s) affected including nested ones).",
                                           make_token(flask_app, call, "rename_label", args))
-            changed = svc.rename_label(call.user, old, new)
+            changed = svc.rename_label(call.user, old, new)["notes"]
             call.count = changed
             call.summary = f"renamed label on {changed} note(s)"
             return f"Renamed \"{old}\" to \"{new}\" on {changed} note(s)."
@@ -892,12 +892,12 @@ def register(mcp, run, flask_app, cards=None):
         args = {"note_id": note_id, "username": username, "public_link": public_link}
 
         def fn(call):
-            from app.models import User
+            from app.utils import find_user
             n = _readable(call, note_id, "owner")
             call.touched(n.id)
             other = None
             if username:
-                other = User.query.filter(db.func.lower(User.username) == username.strip().lower()).first()
+                other = find_user(username.strip())
                 if other is None or n.collaborators.filter_by(user_id=other.id).first() is None:
                     raise ToolError(f"{username} does not have access to this note")
             if not check_confirm(flask_app, call, "unshare_note", args, confirm_token):
@@ -987,7 +987,7 @@ def register(mcp, run, flask_app, cards=None):
             if svc.is_locked(n):
                 raise ToolError(LOCKED)
             shown, edges, unresolved, _, _ = build_graph(call.user, include_archived=True,
-                                                         keep=lambda m: svc.in_labels(m, call.labels))
+                                                         keep=lambda m: svc.in_labels(m, call.labels, call.user))
             by_id = {m.id: m for m in shown}
             out_ids = [e["target"] for e in edges if e["source"] == n.id]
             in_ids = [e["source"] for e in edges if e["target"] == n.id]
@@ -1011,7 +1011,7 @@ def register(mcp, run, flask_app, cards=None):
         def fn(call):
             from app.social import build_graph
             shown, edges, unresolved, out_deg, in_deg = build_graph(
-                call.user, label, include_archived, keep=lambda m: svc.in_labels(m, call.labels))
+                call.user, label, include_archived, keep=lambda m: svc.in_labels(m, call.labels, call.user))
             if not shown:
                 return "No notes to show."
             hubs = sorted(shown, key=lambda m: -(in_deg[m.id] + out_deg[m.id]))
@@ -1458,7 +1458,7 @@ def register(mcp, run, flask_app, cards=None):
             if not text.strip():
                 raise ToolError("Write the task first")
             n = tk.tasks_note(call.user)
-            if n is not None and not svc.in_labels(n, call.labels):
+            if n is not None and not svc.in_labels(n, call.labels, call.user):
                 raise ToolError(f"Your \"{tk.TASKS_NOTE_TITLE}\" note is outside the labels this connection can use.")
             if n is None:
                 tags = [call.labels[0]] if call.labels is not None else []

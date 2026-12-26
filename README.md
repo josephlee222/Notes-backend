@@ -186,11 +186,12 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 | POST | `/api/auth/register` | `{username, password, display_name?}` | 201 `{token, user}` |
 | POST | `/api/auth/login` | `{username, password}` | `{token, user}` |
 | GET | `/uploads/<filename>` | | image file (public, immutable cache); `?w=320` or `?w=960` gives a resized WebP copy |
-| GET | `/api/shared/<share_id>` | | `{title, content, tags, updated_at, author_name}`; 404 if unshared/deleted |
+| GET | `/api/shared/<share_id>` | | `{title, content, updated_at, author_name}`; 404 if unshared/deleted. `tags` is always empty: labels are the owner's own business |
 | GET | `/api/push/vapid-public-key` | | `{key, public_key, enabled}` |
 | POST | `/api/csp-report` | browser CSP violation report (either format) | 204; logs one `csp-violation directive=… blocked=<scheme://host> page=<path>` line; 30/min per IP, 16 KB max |
 
-Usernames: 3-64 chars, letters/digits/`._-`, case-insensitive unique. New passwords: at least 8 chars.
+Usernames: 3-64 chars (2 are enough outside the Latin alphabet: 山田), letters/digits/`._-`, unique whatever their case, in
+every language. New passwords: at least 8 chars.
 
 ### Account
 
@@ -234,12 +235,14 @@ Sync model:
 - Deletes are soft (tombstones) so other devices learn about them. `PUT` with `deleted: false` restores.
 
 Notes also accept `tags` (string array) and `reminder_at` (ISO or null). Labels can nest with `/`
-(e.g. `Work/Projects`) and are deduplicated case-insensitively (first spelling wins).
+(e.g. `Work/Projects`), have up to 255 characters with everything above them and are deduplicated case-insensitively
+(first spelling wins). A label always stands for itself and everything nested under it, whatever the case, in every language
+(`app/labels.py`): in filters, public notebooks, label limits of AI apps and renames.
 **Folders were merged into labels:** `folder` is always `null` now. If an old client sends a folder it is added
 to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
 Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
-`?q=words` (case-insensitive, every word must match title, content or tags). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+`?q=words` (case-insensitive, every word must match title, content, tags or the text in its pictures). Checklists are plain Markdown (`- [ ]` / `- [x]`).
 
 `created_by_app` is the name of the AI app (MCP connection or access token) that created the note, or `null`.
 It is set once when the note is created over MCP and can't be changed through the API.
@@ -314,8 +317,9 @@ collaborators. When someone loses access, their next `?since` includes `{id, del
 **Personal settings.** Pin, archive, colour, labels and reminder are each person's own: the owner's are stored on
 the note, a collaborator's on their collaborator row. Every note response shows the caller's values; a
 collaborator's PUT/PATCH/bulk changes to these fields change only theirs (and don't change the note's
-`updated_at`), and their `?since` sync picks up the note when they change. Labels lists, label rename/delete,
-`?tag=`/`?archived=` filters, the calendar and reminder notifications use each person's own values. Template, lock
+`updated_at`), and their `?since` sync picks up the note when they change. Label lists, label rename/delete, label limits of
+AI apps, the graph, search by label, `?tag=`/`?archived=` filters, what is listed first because it is pinned, the calendar
+and reminder notifications use each person's own values. Template, lock
 and encryption remain the owner's: collaborators' values are ignored (sync) or refused with 403 (AI apps).
 
 ### Live editing
@@ -370,7 +374,7 @@ base (earlier versions of the web app) an edit is taken as it comes and what it 
 |---|---|---|---|
 | GET | `/api/graph?label=&include_archived=false` | | `{nodes: [{id, title, tags, color, updated_at, links_out, links_in}], edges: [{source, target}], unresolved: [{source, title}]}` |
 | GET | `/api/notebooks` | | `{notebooks: [{id, label, slug, title, description, url, note_count, published_at, updated_at}]}` |
-| POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook (slug defaults from the label; 409 if taken) |
+| POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook. Without a slug the next free one made from the label (`cafe`, `cafe-2`; `notebook` when it has no Latin letters). 409 `slug_taken` for a slug you gave that is taken, or the same label again |
 | PATCH | `/api/notebooks/<id>` | `{title?, description?, slug?}` | notebook |
 | DELETE | `/api/notebooks/<id>` | | `{ok}` (unpublish) |
 | GET | `/api/public/u/<username>` | | `{user, notebooks}` (no auth); each notebook adds `chapters`: up to 8 top-level sub-label names, naturally sorted |
@@ -386,7 +390,8 @@ base (earlier versions of the web app) an edit is taken as it comes and what it 
 Public notebook notes also include `preview`: the raw Markdown cut to 10 lines / 600 characters.
 
 A notebook publishes the owner's notes tagged with its label or a nested `label/...`, excluding deleted,
-archived, locked and encrypted notes. Public endpoints allow any origin, are cached for 60 s and are limited to
+archived, locked and encrypted notes and templates. Of a note's labels it shows only its own label and the ones under it.
+`social.public_places(user, tags)` tells which notebooks a note with these labels is in. Public endpoints allow any origin, are cached for 60 s and are limited to
 `PUBLIC_MAX_PER_MINUTE` (120) requests per IP; link-preview pages use a separate `OG_MAX_PER_MINUTE` (600) bucket. Content is raw Markdown: render it sanitized.
 
 Comment = `{id, note_id, user_id, username, display_name, body, anchor, resolved, created_at, updated_at, mine, can_edit, can_delete, can_resolve}`.
@@ -399,10 +404,21 @@ or deleting a comment bumps the note in `?since`.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/tags` | | `{tags: [{name, count}], folders: []}` |
-| POST | `/api/tags/rename` | `{from, to}` | `{updated}`: case-insensitive; also renames nested `from/...` labels |
+| POST | `/api/tags/rename` | `{from, to}` | `{updated, merged, notebooks, apps}`: case-insensitive; also renames nested `from/...` labels, and their pins and colours |
 | DELETE | `/api/tags/<name>[?recursive=true]` | | `{updated}`: removes the label (and nested ones with `recursive`) |
+| GET | `/api/labels/uses` | | `{notebooks: [{id, label, title, slug, url}], apps: [{id, name, labels}]}`: what else names a label |
+| POST | `/api/labels/moved` | `{from, to, notebooks, apps, recursive?}` or `{undo}` | `{notebooks, apps, undo}` |
 
 The old `/api/folders/...` routes are aliases of the tag routes.
+
+Public notebooks and AI connections limited to labels name a label too. The rename above takes them along (`notebooks`,
+`apps`: how many) unless other notes had the new name already (`merged`: how many), because then the two labels become one
+and following would publish those notes or show them to the app. Deleting a label never unpublishes anything.
+The web app changes labels note by note, offline too, and then calls `/api/labels/moved`: `notebooks: true` and `apps: true`
+say what goes along, for the label and everything nested under it. `to: null` means deleted: `notebooks: true` unpublishes
+the notebook of the label (with `recursive: true` also the ones of labels nested under it), and limits stay, since an app
+without a label in its limit would see every note. Sending the answer's `undo` back restores exactly that; a notebook whose
+address was taken meanwhile comes back at the next free one.
 
 ### Sharing
 
@@ -559,7 +575,8 @@ notebook chapter.
 
 **Label limits.** A connection (OAuth app or access token) can be limited to some labels
 (`mcp_grants.label_limit`). It then only sees notes carrying one of those labels or a label nested under one;
-other notes answer "not found", new notes get the first allowed label, and edits can't remove the last one.
+other notes answer "not found", new notes get the first allowed label, and edits can't remove the last one. On a note
+someone shared, the connected person's own labels decide.
 
 **Limits.** Per-minute call limits are counted in memory in the MCP process; change limits are checked against
 `mcp_audit` (indexed by grant and time) while holding a per-connection lock, so parallel calls can't slip past.
@@ -610,16 +627,17 @@ From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.
 
 ## Label preferences
 
-Pinned labels, label colours and the label sort order follow the user across devices.
+Pinned labels, label colours, the label sort order and labels without a note follow the user across devices.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/me/label-prefs` | | `{pinned: [label, ...], colors: {"lowercased/full path": colour}, sort: "az"|"used"|"recent"}` |
-| PUT | `/api/me/label-prefs` | the whole object (missing keys reset to defaults) | the saved object |
+| GET | `/api/me/label-prefs` | | `{pinned: [label, ...], colors: {"lowercased/full path": colour}, sort: "az"|"used"|"recent", extra: [label, ...]}` |
+| PUT | `/api/me/label-prefs` | the whole object (missing keys reset to defaults, except `extra`, which stays) | the saved object |
 
 Colours are one of red, orange, amber, green, teal, blue, purple, pink, grey. Pins are de-duplicated ignoring
-case; at most 500 pins and colours in all. Renaming a label (`POST /api/tags/rename` or the MCP `rename_label`
-tool) moves its pin and colour, and those of nested labels, along with it. Public notebook and public note
+case; at most 500 pins and colours in all. `extra` holds labels that aren't on a note yet, at most 500; web apps from before
+Dec 2026 keep those on the device and don't send the key. Renaming a label (`POST /api/tags/rename` or the MCP
+`rename_label` tool) moves its pin, colour and empty labels, and those of nested labels, along with it. Public notebook and public note
 responses include `label_colors` for the notebook's label and labels nested under it.
 
 

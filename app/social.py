@@ -2,33 +2,33 @@
 import re
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 
 from flask import Blueprint, current_app, jsonify, request
 
-from .extensions import db
+from .extensions import db, write_lock
 from .label_prefs import colors_under
-from .models import Note, NoteComment, Notebook, User, iso, utcnow
-from .notes import MAX_TAG, WIKI_LINK, _accessible_query, _get_note, _touch
+from .labels import MAX_LABEL, has_label, labelled, under
+from .models import Note, NoteComment, Notebook, iso, prefetch_notes, utcnow
+from .notes import WIKI_LINK, _accessible_query, _get_note, _touch, mine_col, with_personal
 from .modules import enabled as modules_enabled, requires_module
-from .utils import APIError, client_ip, login_required, parse_dt
+from .utils import APIError, client_ip, find_user, login_required, parse_dt
 
 bp = Blueprint("social", __name__, url_prefix="/api")
-
-
-def _has_label(tags, label):
-    lo = label.lower()
-    return any(t.lower() == lo or t.lower().startswith(lo + "/") for t in tags)
 
 
 # ---- graph -----------------------------------------------------------------
 
 def build_graph(user, label=None, include_archived=False, keep=None):
-    """Notes and [[wiki link]] edges among the notes the user can see. keep(note) narrows the visible notes."""
-    q = _accessible_query(user).filter(Note.deleted_at.is_(None), Note.encrypted.is_(None))
+    """Notes and [[wiki link]] edges among the notes the user can see, except locked ones, with the user's own labels and
+    archive deciding. keep(note) narrows the visible notes."""
+    q = with_personal(_accessible_query(user), user).filter(
+        Note.deleted_at.is_(None), Note.encrypted.is_(None), Note.locked.is_(False))
     if not include_archived:
-        q = q.filter(Note.archived.is_(False))
+        q = q.filter(mine_col(user, "archived").is_(False))
     notes = q.order_by(Note.updated_at.desc()).limit(5000).all()
+    prefetch_notes(notes, user)
     if keep is not None:
         notes = [n for n in notes if keep(n)]
     by_id = {n.id: n for n in notes}
@@ -37,7 +37,7 @@ def build_graph(user, label=None, include_archived=False, keep=None):
         if n.title:
             by_title.setdefault(n.title.strip().lower(), n)
     label = (label or "").strip()
-    shown = [n for n in notes if not label or _has_label(n.tags, label)]
+    shown = [n for n in notes if not label or has_label(n.settings_for(user).tags, label)]
     shown_ids = {n.id for n in shown}
 
     edges, unresolved, seen = [], [], set()
@@ -65,8 +65,8 @@ def graph(user):
     shown, edges, unresolved, out_deg, in_deg = build_graph(
         user, request.args.get("label"),
         request.args.get("include_archived", "false").lower() in ("1", "true"))
-    nodes = [{"id": n.id, "title": n.title, "tags": n.tags, "color": n.color, "updated_at": iso(n.updated_at),
-              "links_out": out_deg[n.id], "links_in": in_deg[n.id]} for n in shown]
+    nodes = [{"id": n.id, "title": n.title, "tags": n.settings_for(user).tags, "color": n.settings_for(user).color,
+              "updated_at": iso(n.updated_at), "links_out": out_deg[n.id], "links_in": in_deg[n.id]} for n in shown]
     return jsonify({"nodes": nodes, "edges": edges, "unresolved": unresolved[:1000]})
 
 
@@ -75,8 +75,14 @@ def graph(user):
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$")
 
 
+# Latin letters that are more than a plain one with an accent on it.
+_PLAIN = str.maketrans({"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ı": "i"})
+
+
 def slugify(text):
-    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    """The web address for a label: Café is cafe, and one without Latin letters or digits (仕事) is notebook."""
+    letters = unicodedata.normalize("NFKD", (text or "").lower().translate(_PLAIN))
+    s = re.sub(r"[^a-z0-9]+", "-", "".join(c for c in letters if not unicodedata.combining(c))).strip("-")
     return s[:80].strip("-") or "notebook"
 
 
@@ -84,20 +90,31 @@ def _notebook_url(user, nb):
     return f"{current_app.config['FRONTEND_URL']}/u/{user.username}/{nb.slug}"
 
 
-def _notebook_notes(nb):
-    like = "%" + nb.label.lower().replace("%", r"\%").replace("_", r"\_") + "%"
-    candidates = Note.query.filter(
+def _in_notebook(nb):
+    """Query for the notes a notebook shows: what its owner sees when they open the label."""
+    return Note.query.filter(
         Note.user_id == nb.user_id, Note.deleted_at.is_(None), Note.purged.is_(False), Note.encrypted.is_(None),
-        Note.locked.is_(False), Note.archived.is_(False), db.func.lower(Note.tags_json).like(like, escape="\\"),
-    ).order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
-    return [n for n in candidates if _has_label(n.tags, nb.label)]
+        Note.locked.is_(False), Note.archived.is_(False), Note.is_template.is_(False), labelled(Note.tags_json, nb.label),
+    )
+
+
+def _notebook_notes(nb):
+    return _in_notebook(nb).order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
+
+
+def public_places(user, tags):
+    """The public notebooks a note of the user's with these labels is in: [{"id", "label", "title", "url"}]."""
+    if not modules_enabled(user, "notebooks"):  # then their pages are gone
+        return []
+    return [{"id": nb.id, "label": nb.label, "title": nb.title, "url": _notebook_url(user, nb)}
+            for nb in user.notebooks if has_label(tags, nb.label)]
 
 
 def _nb_dict(nb, count=None):
     return {
         "id": nb.id, "label": nb.label, "slug": nb.slug, "title": nb.title, "description": nb.description,
         "url": _notebook_url(nb.owner, nb),
-        "note_count": len(_notebook_notes(nb)) if count is None else count,
+        "note_count": _in_notebook(nb).count() if count is None else count,
         "published_at": iso(nb.published_at), "updated_at": iso(nb.updated_at),
     }
 
@@ -116,19 +133,38 @@ def list_notebooks(user):
     return jsonify({"notebooks": [_nb_dict(nb) for nb in user.notebooks.order_by(Notebook.published_at.desc())]})
 
 
+def _slug_taken():
+    err = APIError("You already have a notebook at that address", 409)
+    err.code = "slug_taken"
+    return err
+
+
+def add_notebook(user, label, slug, title="", description="", published_at=None):
+    """Publish label at slug, or at the next free address after it (recipes-2). Caller commits."""
+    taken = {nb.slug for nb in user.notebooks}
+    if len(taken) >= 50:
+        raise APIError("You can publish at most 50 notebooks", 400)
+    free = next(s for s in (slug, *(f"{slug[:70].strip('-')}-{n}" for n in range(2, 60))) if s not in taken)
+    nb = Notebook(user_id=user.id, label=label, slug=free, title=title[:255] or label.split("/")[-1],
+                  description=description[:2000], published_at=published_at or utcnow())
+    db.session.add(nb)
+    db.session.flush()
+    return nb
+
+
 def create_notebook(user, data):
-    label = str(data.get("label") or "").strip()[:MAX_TAG]
+    label = str(data.get("label") or "").strip()[:MAX_LABEL]
     if not label:
         raise APIError("label is required")
-    slug = _clean_slug(data["slug"]) if data.get("slug") else slugify(label)
-    if user.notebooks.filter_by(slug=slug).first():
-        raise APIError("You already have a notebook at that address", 409)
-    if user.notebooks.count() >= 50:
-        raise APIError("You can publish at most 50 notebooks", 400)
-    nb = Notebook(user_id=user.id, label=label, slug=slug,
-                  title=(str(data.get("title") or "").strip()[:255] or label.split("/")[-1]),
-                  description=str(data.get("description") or "")[:2000])
-    db.session.add(nb)
+    given = _clean_slug(data["slug"]) if data.get("slug") else None
+    slug = given or slugify(label)
+    write_lock()
+    # Without an address given the next free one will do: 仕事 and 会議 both start from "notebook". Not for the same label
+    # a second time, though.
+    if any(nb.slug == given if given else nb.slug.startswith(slug) and nb.label.lower() == label.lower()
+           for nb in user.notebooks):
+        raise _slug_taken()
+    nb = add_notebook(user, label, slug, str(data.get("title") or "").strip(), str(data.get("description") or ""))
     db.session.commit()
     return nb
 
@@ -147,7 +183,7 @@ def edit_notebook(user, nb, data):
     if "slug" in data and data["slug"] is not None:
         slug = _clean_slug(data["slug"])
         if slug != nb.slug and user.notebooks.filter_by(slug=slug).first():
-            raise APIError("You already have a notebook at that address", 409)
+            raise _slug_taken()
         nb.slug = slug
     if "title" in data and data["title"] is not None:
         nb.title = str(data["title"] or "").strip()[:255] or nb.label
@@ -214,7 +250,7 @@ def _public_rate_limit(og=False):
 
 def _public_user(username, og=False):
     _public_rate_limit(og)
-    u = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+    u = find_user(username)
     # Public pages follow the owner's modules: with Public notebooks off, their pages are gone (not deleted).
     if u is None or not u.is_active or not modules_enabled(u, "notebooks"):
         raise APIError("Not found", 404)
@@ -269,21 +305,26 @@ def public_profile(username):
 
 
 def _natural_key(s):
-    return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", s.casefold()) if p]
+    # isdecimal: ① and ² count as digits too, but not for int().
+    return [(0, int(p), "") if p.isdecimal() else (1, 0, p) for p in re.split(r"(\d+)", s.casefold()) if p]
 
 
 def chapters(label, notes, limit=8):
     """Distinct top-level sub-label names under `label` in these notes, naturally sorted.
     The casing from the oldest note wins."""
-    prefix = label.lower() + "/"
+    depth = label.count("/") + 1
     seen = {}
     for n in sorted(notes, key=lambda n: getattr(n, "created_at", None) or 0):
-        for t in n.tags:
-            if t.lower().startswith(prefix):
-                name = t[len(prefix):].split("/", 1)[0].strip()
-                if name and name.casefold() not in seen:
-                    seen[name.casefold()] = name
+        for t in filter(lambda t: under(t, label), n.tags):
+            name = "".join(t.split("/")[depth:depth + 1]).strip()
+            if name and name.casefold() not in seen:
+                seen[name.casefold()] = name
     return sorted(seen.values(), key=_natural_key)[:limit]
+
+
+def _public_labels(note, nb):
+    """The note's labels that belong to the notebook. Its others are the owner's business."""
+    return [t for t in note.tags if under(t, nb.label)]
 
 
 @bp.get("/public/u/<username>/<slug>")
@@ -295,7 +336,7 @@ def public_notebook(username, slug):
         "user": _public_user_dict(u),
         "notebook": {k: v for k, v in _nb_dict(nb, count=len(notes)).items() if k != "id"},
         "notes": [{"id": n.id, "title": n.title, "excerpt": _excerpt(n.content), "preview": _preview(n.content),
-                   "tags": n.tags, "updated_at": iso(n.updated_at)} for n in notes],
+                   "tags": _public_labels(n, nb), "updated_at": iso(n.updated_at)} for n in notes],
         "label_colors": colors_under(u, nb.label),
     })
 
@@ -304,13 +345,13 @@ def public_notebook(username, slug):
 def public_note(username, slug, note_id):
     u = _public_user(username)
     nb = _public_nb(u, slug)
-    note = next((n for n in _notebook_notes(nb) if n.id == note_id.lower()), None)
+    note = _in_notebook(nb).filter(Note.id == note_id.lower()).first()
     if note is None:
         raise APIError("Not found", 404)
     return _public_response({
         "user": _public_user_dict(u),
         "notebook": {k: v for k, v in _nb_dict(nb).items() if k != "id"},
-        "note": {"id": note.id, "title": note.title, "content": note.content, "tags": note.tags,
+        "note": {"id": note.id, "title": note.title, "content": note.content, "tags": _public_labels(note, nb),
                  "image_sizes": note.image_sizes, "updated_at": iso(note.updated_at)},
         "label_colors": colors_under(u, nb.label),
     })
@@ -504,7 +545,7 @@ def og_user(username):
 def og_notebook(username, slug):
     u = _public_user(username, og=True)
     nb = _public_nb(u, slug)
-    count = len(_notebook_notes(nb))
+    count = _in_notebook(nb).count()
     desc = nb.description.strip() or f"{count} note{'s' if count != 1 else ''}"
     return _og_page(f"{nb.title} · by {_name(u)}", desc, _front(f"/u/{u.username}/{nb.slug}"))
 
@@ -515,7 +556,7 @@ def og_notebook(username, slug):
 def og_note(username, slug, note_id):
     u = _public_user(username, og=True)
     nb = _public_nb(u, slug)
-    note = next((n for n in _notebook_notes(nb) if n.id == note_id.lower()), None)
+    note = _in_notebook(nb).filter(Note.id == note_id.lower()).first()
     if note is None:
         raise APIError("Not found", 404)
     return _og_page(note.title or "Untitled note", _excerpt(note.content, 200),

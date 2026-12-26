@@ -275,7 +275,7 @@ def m_notes_list(user, p, ctx):
     nested = p.get("nested", False)
     if not isinstance(nested, bool):
         raise RpcError("\"nested\" must be true or false")
-    notes, total = svc.search(user, text=_text(p, "query", 200) or None, label=_text(p, "label", 200) or None,
+    notes, total = svc.search(user, text=_text(p, "query", 200) or None, label=_text(p, "label", 255) or None,
                               nested=nested, archived=archived, is_template=False, limit=limit, offset=offset)
     ctx["count"] = len(notes)
     return {"notes": note_views(user, notes), "total": total}
@@ -341,10 +341,10 @@ def m_notes_update_many(user, p, ctx):
 
 
 def m_labels_rename(user, p, ctx):
-    old, new = _text(p, "from", 64), _text(p, "to", 64)
+    old, new = _text(p, "from", 255), _text(p, "to", 255)
     if not (old or "").strip() or not (new or "").strip():
         raise RpcError("Send \"from\" and \"to\"")
-    ctx["count"] = svc.rename_label(user, old, new)
+    ctx["count"] = svc.rename_label(user, old, new)["notes"]
     return {"changed": ctx["count"]}
 
 

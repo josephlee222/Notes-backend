@@ -84,7 +84,7 @@ class User(db.Model):
         else:
             row.enabled, row.updated_at = bool(on), utcnow()
 
-    # JSON {pinned, colors, sort}: label preferences synced across devices (app/label_prefs.py).
+    # JSON {pinned, colors, sort, extra}: label preferences synced across devices (app/label_prefs.py).
     label_prefs = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)

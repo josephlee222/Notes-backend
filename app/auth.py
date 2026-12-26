@@ -5,7 +5,7 @@ from . import locked, modules
 from .extensions import db
 from .models import User, check_missing_user
 from .push import drop_subscriptions
-from .utils import (KNOWN, NAME_MAX, APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files,
+from .utils import (KNOWN, NAME_MAX, APIError, check_rate_limit, clear_attempts, default_quota, delete_user_files, find_user,
                     login_required, record_attempt, record_sign_in, text_field, validate_password, validate_username)
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
@@ -28,7 +28,7 @@ def register():
     data = request.get_json(silent=True) or {}
     username = validate_username(data.get("username"))
     password = validate_password(data.get("password"))
-    if User.query.filter(db.func.lower(User.username) == username.lower()).first():
+    if find_user(username):
         raise APIError("Username already taken", 409)
     user = User(username=username, display_name=text_field(data, "display_name", NAME_MAX) or None,
                 storage_quota=default_quota())
@@ -48,7 +48,7 @@ def login():
     if not isinstance(password, str):
         password = ""
     check_rate_limit("login", username)
-    user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+    user = find_user(username)
     # A name nobody has takes as long to refuse as a wrong password, so the time doesn't tell which names exist.
     if not (user.check_password(password) if user else check_missing_user(password)):
         record_attempt("login", username)

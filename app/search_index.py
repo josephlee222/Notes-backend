@@ -10,10 +10,13 @@ no longer matches the notes table. That covers batch migrations, which recreate 
 triggers and renumbering rowids), and databases restored from a backup. Other databases (Postgres) and
 databases without the index fall back to LIKE in services.notes.filter_notes.
 """
+import json
 import logging
+import re
 import time
+from itertools import product
 
-from sqlalchemy import text
+from sqlalchemy import func, or_, text
 
 from .extensions import db
 
@@ -94,9 +97,19 @@ def available():
     return has
 
 
+def as_stored(term):
+    """term as it reads in a stored list of labels (models.tags_text), where a quote is \\" and a backslash \\\\."""
+    return json.dumps(term, ensure_ascii=False)[1:-1]
+
+
+def _quoted(term):
+    return '"' + term.replace('"', '""') + '"'
+
+
 def match_expr(terms):
     """An FTS5 MATCH expression requiring every term (each a quoted string, so punctuation is literal)."""
-    return " AND ".join('"' + t.replace('"', '""') + '"' for t in terms)
+    return " AND ".join(_quoted(t) if as_stored(t) == t else f"({_quoted(t)} OR tags : {_quoted(as_stored(t))})"
+                        for t in terms)
 
 
 def matching_rowids(terms):
@@ -104,3 +117,16 @@ def matching_rowids(terms):
     from sqlalchemy import column
     return (text(f"SELECT rowid FROM {TABLE} WHERE {TABLE} MATCH :fts_expr")
             .bindparams(fts_expr=match_expr(terms)).columns(column("rowid")))
+
+
+def contains(col, term):
+    """SQL: col has term somewhere in it, whatever the case.
+
+    LIKE by itself ignores the case of A-Z. Other letters that have one (é, я) are looked for both ways, since lower()
+    asks Python for every row (app/extensions.py), ten times slower on whole notes. Only a term with many of them, a
+    Russian title for example, takes lower()."""
+    cased = [not c.isascii() and c.lower() != c.upper() for c in term]
+    if sum(cased) > 2:
+        col, term, cased = func.lower(col), term.lower(), [False] * len(term)
+    spellings = product(*((c.lower(), c.upper()) if two else (c,) for c, two in zip(term, cased)))
+    return or_(*(col.like("%" + re.sub(r"([\\%_])", r"\\\1", "".join(s)) + "%", escape="\\") for s in spellings))

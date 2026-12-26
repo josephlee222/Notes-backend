@@ -8,7 +8,7 @@ import re
 from datetime import date, timedelta
 
 from .extensions import db
-from .models import Note
+from .models import Note, prefetch_notes
 
 # Items may sit inside a quote ("> - [ ] ..."), which the web editor also ticks.
 TASK = re.compile(r"^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$")
@@ -181,8 +181,8 @@ def collect(user, within_labels=None, label=None):
     q = svc.accessible_query(user).filter(Note.deleted_at.is_(None), Note.is_template.is_(False),
                                           Note.locked.is_(False), Note.encrypted.is_(None))
     out = []
-    for n in notes_with_tasks(q).order_by(Note.updated_at.desc()).all():
-        if not svc.in_labels(n, within_labels) or (label and not svc.has_label(n.tags or [], label)):
+    for n in prefetch_notes(notes_with_tasks(q).order_by(Note.updated_at.desc()).all(), user):
+        if not svc.in_labels(n, within_labels, user) or (label and not svc.in_labels(n, [label], user)):
             continue
         out.extend((n, t) for t in tasks_in(n.content))
     return out

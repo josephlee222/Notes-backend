@@ -2,95 +2,70 @@
 import base64
 import binascii
 import io
-import json
 import os
 import uuid
+from collections import Counter
 from datetime import timedelta
 
 from flask import current_app
 
 from ..extensions import db, write_lock
-from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComment, NotePresence, NoteVersion, User,
+from ..labels import has_label, labelled, moved, read as read_labels, renamed, under
+from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComment, NotePresence, NoteVersion,
                       iso, new_share_id, prefetch_notes, utcnow)
-from ..utils import APIError, write_upload
+from ..utils import APIError, find_user, write_upload
 
 
-def _json_like(value):
-    return json.dumps(value).replace("%", r"\%")
-
-
-def _like(term):
-    return "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
-
-
-def _under(col, label):
-    """The label itself or one nested under it ("Board" and "Board/Done") in a column of labels, whatever the case."""
-    exact = json.dumps(label).lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    tags = db.func.lower(col)
-    return db.or_(tags.like(f"%{exact}%", escape="\\"), tags.like(f"%{exact[:-1]}/%", escape="\\"))
-
-
-def filter_notes(q, label=None, folder=None, text=None, archived=None, is_template=None, viewer=None, nested=False):
+def filter_notes(q, viewer, label=None, folder=None, text=None, archived=None, is_template=None, nested=True,
+                 within=None):
     """Apply the list/search filters used by GET /api/notes and the MCP search tool.
 
-    viewer: whose labels and archive state count (a collaborator has their own); default the note's owner's.
-    nested: label also finds notes with a label under it.
+    viewer: whose labels and archive state count: a collaborator has their own (order by theirs with mine_col).
+    nested=False: only notes with label itself, not ones with a label under it.
+    within: only notes with one of these labels or one under it (the limit of an AI connection).
     """
-    tags_col, archived_col = Note.tags_json, Note.archived
-    if viewer is not None and (label or folder or archived is not None):
-        from ..notes import mine_col, with_personal
-        q = with_personal(q, viewer)
-        tags_col, archived_col = mine_col(viewer, "tags_json"), mine_col(viewer, "archived")
-    if label:
-        q = q.filter(_under(tags_col, label) if nested else tags_col.like(f"%{_json_like(label)}%"))
-    if folder:
-        q = q.filter(tags_col.like(f"%{_json_like(folder)}%"))
+    from ..notes import mine_col, with_personal
+    q, tags = with_personal(q, viewer), mine_col(viewer, "tags_json")
+    for name in filter(None, (label, folder)):  # folders were merged into labels
+        q = q.filter(labelled(tags, name, nested))
+    if within is not None:
+        q = q.filter(db.or_(db.false(), *(labelled(tags, name) for name in within)))
     if archived is not None:
-        q = q.filter(archived_col.is_(bool(archived)) if viewer is None else archived_col == bool(archived))
+        q = q.filter(mine_col(viewer, "archived") == bool(archived))
     if is_template is not None:
         q = q.filter(Note.is_template.is_(bool(is_template)))
     if text:
-        from .. import search_index
-        terms = text.replace("\0", " ").split()[:10]
-        q = q.filter(Note.encrypted.is_(None))
-        # Terms of 3+ characters go through the full-text index when there is one; shorter ones (and every
-        # term without the index) scan with LIKE. Both match substrings, case-insensitively.
-        indexed = [t for t in terms if len(t) >= search_index.MIN_TERM] if search_index.available() else []
-        if indexed:
-            q = q.filter(db.literal_column("notes.rowid").in_(search_index.matching_rowids(indexed)))
-        for term in terms:
-            if term in indexed:
-                continue
-            like = _like(term)
-            q = q.filter(db.or_(
-                Note.title.ilike(like, escape="\\"), Note.content.ilike(like, escape="\\"),
-                Note.tags_json.ilike(like, escape="\\"), Note.ocr_text.ilike(like, escape="\\")))
+        q = q.filter(Note.encrypted.is_(None), *_has_words(viewer, tags, text.replace("\0", " ").split()[:10]))
     return q
 
 
-def has_label(tags, label):
-    lo = label.lower()
-    return any(t.lower() == lo or t.lower().startswith(lo + "/") for t in tags)
+def _has_words(viewer, tags, words):
+    """Conditions for notes with every word in their title, text, pictures or the viewer's labels (tags)."""
+    from .. import search_index as index
+
+    def scanned(word):
+        return db.or_(index.contains(Note.title, word), index.contains(Note.content, word),
+                      index.contains(tags, index.as_stored(word)), index.contains(Note.ocr_text, word))
+
+    # Words of 3+ characters go through the full-text index when there is one; shorter ones (and every word without
+    # the index) scan with LIKE. Both match substrings, whatever the case.
+    indexed = [w for w in words if len(w) >= index.MIN_TERM] if index.available() else []
+    found = [scanned(w) for w in words if w not in indexed]
+    if indexed:
+        # The index knows the labels of a note's owner. A note shared with the viewer is found by the viewer's own.
+        found.append(db.case(
+            (Note.user_id == viewer.id, db.literal_column("notes.rowid").in_(index.matching_rowids(indexed))),
+            else_=db.and_(*map(scanned, indexed))))
+    return found
 
 
-def in_labels(note, labels):
-    """True if labels is None (no limit) or the note carries one of them or a label nested under one."""
-    return labels is None or any(has_label(note.tags, lab) for lab in labels)
-
-
-def filter_labels_any(q, labels):
-    """SQL version of in_labels: notes carrying one of labels, or a label nested under one."""
+def in_labels(note, labels, viewer):
+    """True if labels is None (no limit) or this person has the note under one of them (a collaborator has their own
+    labels). The SQL version is filter_notes(within=...)."""
     if labels is None:
-        return q
-    if not labels:
-        return q.filter(db.false())
-    conds = []
-    for lab in labels:
-        exact = json.dumps(lab.lower())  # '"work"', as the label appears in the stored JSON list
-        exact = exact.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        conds.append(db.func.lower(Note.tags_json).like(f"%{exact}%", escape="\\"))
-        conds.append(db.func.lower(Note.tags_json).like(f"%{exact[:-1]}/%", escape="\\"))
-    return q.filter(db.or_(*conds))
+        return True
+    mine = note.settings_for(viewer)
+    return mine is not None and any(has_label(mine.tags, lab) for lab in labels)
 
 
 def is_locked(note):
@@ -109,16 +84,17 @@ def get_note(user, note_id, need="view"):
 
 
 def search(user, text=None, label=None, archived=None, is_template=None, shared_with_me=None, updated_after=None,
-           limit=20, offset=0, within_labels=None, title=None, nested=False):
+           limit=20, offset=0, within_labels=None, title=None, nested=True):
+    from ..notes import mine_col
+    from ..search_index import contains
     q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.purged.is_(False))
-    q = filter_labels_any(q, within_labels)
+    q = filter_notes(q, user, label=label, text=text, archived=archived, is_template=is_template, nested=nested,
+                     within=within_labels)
+    if text or title:
+        # Locked notes never match a search; they only show up in plain listings.
+        q = q.filter(Note.locked.is_(False), Note.encrypted.is_(None))
     if title:
-        q = q.filter(Note.encrypted.is_(None), Note.title.ilike(_like(title), escape="\\"))
-    if text:
-        # Locked notes never match text search; they only show up in plain listings.
-        q = q.filter(Note.locked.is_(False))
-    q = filter_notes(q, label=label, text=text, archived=archived, is_template=is_template, viewer=user,
-                     nested=nested)
+        q = q.filter(contains(Note.title, title))
     if shared_with_me is True:
         q = q.filter(Note.user_id != user.id)
     elif shared_with_me is False:
@@ -126,22 +102,20 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
     if updated_after is not None:
         q = q.filter(Note.updated_at > updated_after)
     total = q.count()
-    notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).offset(offset).limit(limit).all()
+    notes = q.order_by(mine_col(user, "pinned").desc(), Note.updated_at.desc()).offset(offset).limit(limit).all()
     return prefetch_notes(notes, user), total
 
 
 def labels(user, within_labels=None):
-    counts = {}
-    for n in Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.purged.is_(False)).all():
-        if not in_labels(n, within_labels):
-            continue
-        for t in n.tags:
-            counts[t] = counts.get(t, 0) + 1
-    if within_labels is None:
-        from ..notes import _my_collaborations
-        for c in _my_collaborations(user):
-            for t in c.tags:
-                counts[t] = counts.get(t, 0) + 1
+    """[(label, how many notes have it)] of the notes the user can open, by the user's own labels."""
+    own = db.session.query(Note.tags_json).filter(Note.user_id == user.id, Note.deleted_at.is_(None))
+    shared = db.session.query(NoteCollaborator.tags_json).join(Note, Note.id == NoteCollaborator.note_id).filter(
+        NoteCollaborator.user_id == user.id, Note.deleted_at.is_(None))
+    counts = Counter()
+    for (stored,) in (*own, *shared):
+        tags = read_labels(stored)
+        if within_labels is None or any(has_label(tags, lab) for lab in within_labels):
+            counts.update(tags)
     return sorted(counts.items(), key=lambda x: x[0].lower())
 
 
@@ -250,57 +224,84 @@ def restore_version(user, note, version_id, source=None):
     return note
 
 
+def _labelled_by(user, *labels):
+    """Everything the user has put one of these labels on: notes, and their own settings for notes shared with them."""
+    def on(col):
+        return db.or_(*(labelled(col, label) for label in labels))
+
+    return [*Note.query.filter(Note.user_id == user.id, on(Note.tags_json)),
+            *NoteCollaborator.query.filter(NoteCollaborator.user_id == user.id, on(NoteCollaborator.tags_json))]
+
+
+def _change_labels(targets, change):
+    """Give each target (_labelled_by) the labels change() makes of the ones it has. Returns how many changed."""
+    now, changed = utcnow(), 0
+    for target in targets:
+        tags = change(target.tags)
+        if tags == target.tags:
+            continue
+        target.tags = tags
+        if isinstance(target, Note):
+            target.updated_at = now
+            target.synced_at = now
+        else:
+            target.settings_at = now
+        changed += 1
+    return changed
+
+
 def rename_label(user, old, new):
-    """Rename a label (case-insensitive) on all the user's notes; nested "old/child" labels follow."""
-    from ..notes import MAX_TAG, clean_tags
+    """Rename a label (whatever its case) everywhere the user has it; nested "old/child" labels follow, and so do its
+    pin and colour. The public notebooks and AI connections that name it follow too, unless the user has other notes
+    under the new name: then the two labels become one, and following would publish those notes or show them to the app.
+
+    Returns {"notes": how many changed, "merged": how many other notes had the new label, "notebooks", "apps": how many
+    followed}."""
+    from ..label_prefs import rename_in_prefs
+    from ..label_uses import move
+    from ..notes import clean_tags
     old = old.strip() if isinstance(old, str) else ""
     new = clean_tags([new]) if isinstance(new, str) else []
     if not old or not new:
         raise APIError("Both 'from' and 'to' are required")
     new = new[0]
-    lo = old.lower()
-    write_lock()
-    now, changed = utcnow(), 0
-    from ..notes import _my_collaborations
+    write_lock(user)
+    targets = _labelled_by(user, old, new)
 
-    def renamed(tags):
-        out = []
-        for t in tags:
-            if t.lower() == lo:
-                t = new
-            elif t.lower().startswith(lo + "/"):
-                t = new + t[len(old):]
-                if len(t) > MAX_TAG:
-                    raise APIError(f"That name is too long for the labels nested under it (at most {MAX_TAG} "
-                                   "characters with everything above them)")
-            out.append(t)
-        return clean_tags(out)
+    def joins(tags):
+        """Whether these labels are under the new name already, and weren't in the same place under the old one."""
+        return any(under(t, new) and not under(t, old) and not has_label(tags, moved(t, new, old)) for t in tags)
 
-    for n in Note.query.filter(Note.user_id == user.id, Note.purged.is_(False)).all():
-        tags = renamed(n.tags)
-        if tags != n.tags:
-            n.tags = tags
-            n.updated_at = now
-            n.synced_at = now
-            changed += 1
-    for c in _my_collaborations(user, live=False):  # the user's own labels on notes shared with them
-        tags = renamed(c.tags)
-        if tags != c.tags:
-            c.tags = tags
-            c.settings_at = now
-            changed += 1
-    from ..label_prefs import rename_in_prefs
+    merged = sum(joins(t.tags) for t in targets)
+    changed = _change_labels([t for t in targets if has_label(t.tags, old)],
+                             lambda tags: clean_tags([renamed(t, old, new) for t in tags]))
     rename_in_prefs(user, old, new)
+    followed = {"notebooks": 0, "apps": 0} if merged else move(user, old, new, notebooks=True, apps=True)
+    db.session.commit()
+    return {"notes": changed, "merged": merged, "notebooks": followed["notebooks"], "apps": followed["apps"]}
+
+
+def delete_label(user, name, recursive=False):
+    """Take a label off everything the user has it on (recursive: the ones nested under it too). Returns how many notes
+    changed. A public notebook or AI connection that names it stays as it is: see label_uses.move."""
+    from ..label_prefs import remove_from_prefs
+    name = name.strip()
+
+    def gone(t):
+        return under(t, name) if recursive else t.lower() == name.lower()
+
+    write_lock(user)
+    changed = _change_labels(_labelled_by(user, name), lambda tags: [t for t in tags if not gone(t)])
+    remove_from_prefs(user, gone)
     db.session.commit()
     return changed
 
 
 def backlinks(user, note):
     from ..notes import WIKI_LINK, _live_accessible
-    pats = ["%[[" + note.id + "%"]
-    if note.title and not note.encrypted:
-        pats.append("%[[" + note.title.replace("%", r"\%").replace("_", r"\_") + "%")
-    q = _live_accessible(user).filter(Note.id != note.id, db.or_(*[Note.content.ilike(p, escape="\\") for p in pats]))
+    from ..search_index import contains
+    names = [note.id] + ([note.title] if note.title and not note.encrypted else [])
+    q = _live_accessible(user).filter(Note.id != note.id, db.or_(*(contains(Note.content, "[[" + n) for n in names)))
     out = []
     targets = {note.id.lower(), (note.title or "").strip().lower()} - {""}
     for n in q.order_by(Note.updated_at.desc()).limit(200).all():
@@ -368,7 +369,7 @@ def add_collaborator(user, note, username, permission="edit"):
         raise APIError("permission must be 'edit' or 'view'")
     username = str(username or "").strip()
     write_lock(note)  # the same person added twice at once is added once
-    other = User.query.filter(db.func.lower(User.username) == username.lower()).first()
+    other = find_user(username)
     if other is None or not other.is_active:
         raise APIError("User not found", 404)
     if other.id == user.id:
