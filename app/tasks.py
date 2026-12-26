@@ -165,9 +165,12 @@ def notes_with_tasks(query):
 def tasks_note(user):
     """The user's own "Tasks" note, where quick add puts new items (None until there is one)."""
     from .services.notes import is_locked
+    titles = [t.lower() for t in TASKS_NOTE_TITLES]
     rows = Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None), Note.archived.is_(False),
-                             Note.is_template.is_(False), db.func.lower(db.func.trim(Note.title)).in_(
-                                 [t.lower() for t in TASKS_NOTE_TITLES])).order_by(Note.updated_at.desc()).all()
+                             Note.is_template.is_(False), db.func.lower(db.func.trim(Note.title)).in_(titles)
+                             ).order_by(Note.updated_at.desc()).all()
+    # "Tasks" first, whatever was edited last: another title may just be a note of that name.
+    rows.sort(key=lambda n: titles.index(n.title.strip().lower()))
     return next((n for n in rows if not is_locked(n)), None)
 
 
