@@ -650,7 +650,8 @@ or clear, tasks due and notes edited each day. `[[Links]]` in a note open the ot
 payload's `links` gives `{what stands in the link: note id}` for the notes this connection may open, never for a
 locked one, and a link without an id is plain text. Notes carry `edited_at` (shown as "Edited ...") beside
 `updated_at` (the version, for conflict checks). Days and times are in the device's own time zone, like in the web
-app. AI apps may show cards in a frame that allows scripts but no forms, so cards don't use `<form>`.
+app. Light or dark is the chat app's theme when it says one, else the device's. AI apps may show cards in a
+frame that allows scripts but no forms, so cards don't use `<form>`.
 The card app lives in `mcp_server/ui` (Preact, built to one HTML file by `npm run build`, 60 KB gzip
 budget; the Dockerfile builds it; without `dist/app.html` cards stay off and tools answer with text only) and is served as one `ui://notes/app-<hash>.html` resource whose CSP allows
 images from `MCP_UI_IMAGE_ORIGIN` only. Cards call app-only tools, hidden from the model:
@@ -667,7 +668,7 @@ from a tool registered with `card=True`, and add a component to `mcp_server/ui/s
 cards locally, open `mcp_server/ui/dev/host.html` (a tiny MCP Apps host) or run `node dev/preview.mjs` for
 Playwright screenshots (`BROWSER=chromium|firefox|webkit`: cards must work in all three engines). `npm run check`
 clicks through the built cards against a made-up server in all three engines (or the one in `BROWSER`): adding tasks,
-quick ticks, links, reminders, time zones. `npm run check-tokens` checks colours still match the web app.
+quick ticks, links, reminders, time zones, themes. `npm run check-tokens` checks colours still match the web app.
 
 Connect from Claude: Settings > Connectors > Add custom connector, URL `https://notes-mcp.cat2.link/mcp`.
 From Claude Code: `claude mcp add --transport http notes https://notes-mcp.cat2.link/mcp` (OAuth), or add

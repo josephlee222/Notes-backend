@@ -247,6 +247,28 @@ const checks = {
     assert.deepEqual(calls, ['2027-02-10T01:30:00.000Z', '2026-12-28T02:00:00Z', '2026-12-29T00:00:00.000Z']);
   },
 
+  async 'the colours are those of the chat app, whatever the device is set to'({ show }) {
+    const cards = {
+      get_note: () => { const c = noteCard('n1', 'Trip', '- [ ] Pack 📅 2026-01-05\n\n`code`'); c.structuredContent.note.color = 'amber'; return c; },
+      agenda: () => agendaCard('2026-12-25T16:00:00Z', '2027-01-01T16:00:00Z', [{ note_id: 'n1', at: '2026-12-26T03:00:00Z' }]),
+    };
+    for (const [tool, card] of Object.entries(cards)) {
+      const seen = {};
+      for (const theme of ['light', 'dark']) {
+        for (const device of ['light', 'dark']) {
+          const f = await show(tool, card, { theme, device, now: '2026-12-26T02:00:00Z' });
+          await wait(500); // (colours fade in)
+          const all = await f.locator('.card, .card *').evaluateAll((list) => list.map((e) => {
+            const s = getComputedStyle(e);
+            return [e.className?.baseVal ?? e.className, s.color, s.backgroundColor, s.borderColor].join(' ');
+          }));
+          assert.deepEqual(all, seen[theme] ??= all, `${tool}: app ${theme}, device ${device}`);
+        }
+      }
+      assert.notDeepEqual(seen.light, seen.dark);
+    }
+  },
+
   async 'days keep their names, whatever time zone the app reports'({ show }) {
     for (const [timezoneId, timeZone] of [['Asia/Singapore', 'UTC'], ['America/Los_Angeles', 'Asia/Tokyo'], ['Pacific/Kiritimati', 'Pacific/Niue'], ['UTC', 'America/New_York']]) {
       // A week that starts at the person's own midnight.
@@ -268,8 +290,8 @@ for (const name of (process.env.BROWSER || 'chromium,firefox,webkit').split(',')
   for (const [title, check] of Object.entries(checks)) {
     if (!title.includes(only)) continue;
     const pages = [];
-    const show = async (tool, server, { now, timeZone, timezoneId = 'Asia/Singapore', width = 420, theme } = {}) => {
-      const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId, locale: 'en-GB' });
+    const show = async (tool, server, { now, timeZone, timezoneId = 'Asia/Singapore', width = 420, theme, device } = {}) => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId, locale: 'en-GB', colorScheme: device });
       page.setDefaultTimeout(5000);
       pages.push(page);
       page.errors = [];
