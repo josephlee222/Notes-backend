@@ -1561,10 +1561,10 @@ def register(mcp, run, flask_app, cards=None):
                 new, at, raw, _ = tk.toggle(new, at, raw, done)
             if due is not None:
                 new, at, raw, _ = tk.set_due(new, at, raw, day)
-            told = f"Nothing changed: line {at} of \"{_title(n)}\" already reads"
+            told = f"Nothing changed: line {at} of {_named(n)} already reads"
             if new != n.content:
                 svc.edit(call.user, n, {"content": new}, source=call.source)
-                told = f"Line {at} of \"{_title(n)}\" now reads"
+                told = f"Line {at} of {_named(n)} now reads"
             return f"{told}: {raw.strip()}" \
                 + (f"\nThe same text is also on {_item_lines(twins)}." if twins else "")
         return await run("update_task", "write", fn)

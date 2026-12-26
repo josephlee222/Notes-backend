@@ -171,7 +171,8 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
   "owner_id": 1, "owner_name": "alice", "permission": "owner", "collaborator_count": 0,
   "encrypted": null, "ocr_text": null, "created_by_app": null,
   "created_at": "...", "updated_at": "...", "edited_at": "...", "deleted": false, "deleted_at": null }
-// updated_at is the note's version: it moves on with every change and is only for syncing and conflict checks.
+// updated_at is the note's version: it moves on when its text or a setting of its owner changes, and is only for syncing and
+// conflict checks. (Sharing, comments and a collaborator's own settings don't move it; ?since= still brings the note.)
 // edited_at is when its title or text was last written in: what people see and lists sort by. Pins, labels, colours,
 // reminders, archive, trash, restoring from Trash, sharing, locking and unlocking never move it.
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
@@ -193,7 +194,7 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 | GET | `/api/push/vapid-public-key` | | `{key, public_key, enabled}` |
 | POST | `/api/csp-report` | browser CSP violation report (either format) | 204; logs one `csp-violation directive=… blocked=<scheme://host> page=<path>` line; 30/min per IP, 16 KB max |
 
-Usernames: 3-64 chars (2 are enough outside the Latin alphabet: 山田), letters/digits/`._-`, unique whatever their case, in
+Usernames: 3-64 chars (two letters are enough outside the Latin alphabet: 山田), letters/digits/`._-`, unique whatever their case, in
 every language. New passwords: at least 8 chars.
 
 ### Account
@@ -660,8 +661,9 @@ recognised by its name and redirect address).
 Each audit row records `duration_ms`.
 
 **Users and admins.** Each user turns on "Allow AI apps" (the AI apps module, see Feature modules); changing the password or
-signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit`: ids (the first 50 notes) and counts,
-never a title, text, label or username. The web app looks the titles up from the ids, so nothing is left of a note that is gone.
+signing out everywhere disconnects AI apps. Every tool call that reaches a tool is logged in `mcp_audit` (one with
+arguments the tool doesn't know, or from a connection that has ended, doesn't): ids (the first 50 notes) and counts, never
+a title, text, label or username. The web app looks the titles up from the ids, so nothing is left of a note that is gone.
 An error is logged as it is said; one that quotes something is a `Refused` (`mcp_server/guard.py`), with a neutral reason
 for the log. The server's own log has the same reason; the MCP SDK's line with the whole message is switched off (`app.py`).
 `tests/test_mcp_private.py` calls every tool with a marker word and looks for it in both. The web app
