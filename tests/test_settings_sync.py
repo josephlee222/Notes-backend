@@ -269,8 +269,11 @@ def test_a_note_trashed_on_one_device_and_edited_on_another(two, way):
     assert not n["deleted"] and n["deleted_at"] is None
 
 
-def test_a_note_written_in_while_in_trash_stays_there_for_its_full_time(app, client, user_h, two, way):
-    phone, laptop = two()
+@pytest.mark.parametrize("typed", [0, -60])  # after the note's last edit, or before it and only heard of now
+def test_a_note_written_in_while_in_trash_stays_there_for_its_full_time(app, two, way, typed):
+    phone, laptop = two(content="one\n", edited_at=at(-600), updated_at=at(-600))
+    phone.now.update(content="one\nphone\n", edited_at=at(-30), updated_at=at(-30))
+    phone.put()
     phone.set(deleted=True).put()
     long_ago = utcnow() - timedelta(days=29)
     with app.app_context():
@@ -279,9 +282,21 @@ def test_a_note_written_in_while_in_trash_stays_there_for_its_full_time(app, cli
     phone.pull()
     assert way(phone.set(pinned=True))["deleted_at"] == iso(long_ago)
     before = at()
-    assert laptop.write(content="two new pages").put(keep=False)["deleted_at"] >= before
-    n = laptop.put(keep=False)  # again, as the answer got lost
-    assert n["deleted_at"] == phone.pull()["deleted_at"] and n["content"] == "two new pages"
+    laptop.now.update(content="laptop\none\n", edited_at=at(typed), updated_at=at(typed))
+    n = laptop.put(keep=False)
+    # The same time on both says that words went in there, also when the first answer got lost.
+    assert n["deleted_at"] == n["edited_at"] >= before and n["content"] == "laptop\none\nphone\n"
+    assert laptop.put(keep=False) == n == phone.pull()
+
+
+def test_words_that_were_there_before_the_note_went_to_trash_did_not_go_in_there(two, way):
+    """Their answer got lost, so the laptop sends them again once the phone has read them and deleted the note."""
+    phone, laptop = two()
+    laptop.write(content="one\ntwo\nthree\nfour").put(keep=False)
+    phone.pull()
+    way(phone.set(deleted=True))
+    n = laptop.put(keep=False)
+    assert n == phone.pull() and n["deleted_at"] > n["edited_at"]
 
 
 def test_a_new_pin_does_not_keep_a_locked_note_in_trash(app, client, user_h, two):
@@ -291,9 +306,10 @@ def test_a_new_pin_does_not_keep_a_locked_note_in_trash(app, client, user_h, two
     phone.put()
     when = phone.set(deleted=True).put()["deleted_at"]
     phone.now.update(encrypted="E2", updated_at=at())
-    assert phone.put()["deleted_at"] == when
-    phone.write(encrypted="E3")
-    assert phone.put()["deleted_at"] > when
+    n = phone.put()
+    assert n["deleted_at"] == when > n["edited_at"]
+    n = phone.write(encrypted="E3").put()
+    assert n["deleted_at"] == n["edited_at"] > when
 
 
 def test_the_time_a_note_went_to_trash_stays(two, way):
