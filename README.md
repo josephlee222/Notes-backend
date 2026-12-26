@@ -679,9 +679,9 @@ note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list
 `append_to_note`, `replace_in_note`, `update_note`), `list_tasks` and the date tools (`agenda`, `list_reminders`,
 `set_reminder`) also return `structuredContent` that a small card app renders: the note with its changed lines
 highlighted and tickable checklists; a list of notes that opens in place; tasks grouped by due date with tick and
-undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip, reminders you can move
-or clear, tasks due and notes edited each day, and what is overdue above today (the oldest 30 reminders and 30
-tasks, like in the text; `more_late` says how many more there are). `[[Links]]` in a note open the other note in the same card: the
+undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip (a day the answer didn't cover is
+loaded when it is chosen), reminders you can move or clear, tasks due and notes edited each day, and what is overdue above
+today (the oldest 30 reminders and 30 tasks, like in the text; `more_late` says how many more there are). `[[Links]]` in a note open the other note in the same card: the
 payload's `links` gives `{what stands in the link: note id}` for the notes this connection may open, never for a
 locked one, and a link without an id is plain text. Notes carry `edited_at` (shown as "Edited ...") beside
 `updated_at` (the version, for conflict checks). Days and times are in the device's own time zone, like in the web

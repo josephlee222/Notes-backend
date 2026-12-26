@@ -141,6 +141,14 @@ export function AgendaCard({ data: first }) {
     }
   };
 
+  // Asked for one day, the strip shows six more: what is on those isn't known before their week is loaded.
+  const loaded = (d) => d >= from && d <= to;
+  const choose = (d) => {
+    if (loading || loaded(d)) setDay(d);
+    else go(weekStart, d);
+    setAllEdits(false);
+  };
+
   // back: set by Undo, the week and day the person was on.
   const moveReminder = async (r, at, back) => {
     const was = r.at;
@@ -203,7 +211,7 @@ export function AgendaCard({ data: first }) {
           const late = v?.reminders.some((r) => new Date(r.at) < new Date()) || v?.tasks.some((x) => !x.done && d < t);
           return (
             <button key={d} type="button" role="tab" aria-selected={d === day} class={`wd${d === day ? ' on' : ''}${d === t ? ' today' : ''}`}
-              onClick={() => { setDay(d); setAllEdits(false); }} aria-label={dayLabel(d)}>
+              onClick={() => choose(d)} aria-label={dayLabel(d)}>
               <span class="wd-name">{dayName(d, { weekday: 'narrow' })}</span>
               <span class="wd-num">{parseYmd(d).getDate()}</span>
               <span class="dots" aria-hidden="true">
@@ -230,7 +238,10 @@ export function AgendaCard({ data: first }) {
           </section>
         )}
         <h2 class="group-head">{dayLabel(day)}</h2>
-        {empty && <p class="ag-empty">Nothing on this day.</p>}
+        {empty && (loaded(day) || loading) && <p class="ag-empty">{loading ? 'Loading…' : 'Nothing on this day.'}</p>}
+        {!loaded(day) && !loading && (
+          <button type="button" class="add-row ag-more" onClick={() => choose(day)}>Load this day</button>
+        )}
         {here.reminders.length > 0 && (
           <ul class="ag-list" aria-label="Reminders">
             {here.reminders.sort((a, b) => a.at.localeCompare(b.at)).map((r) => reminder(r))}

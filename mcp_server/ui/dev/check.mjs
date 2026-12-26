@@ -247,6 +247,35 @@ const checks = {
     assert.deepEqual(calls, ['2027-02-10T01:30:00.000Z', '2026-12-28T02:00:00Z', '2026-12-29T00:00:00.000Z']);
   },
 
+  async 'a day that was not asked for is loaded when it is chosen'({ show, log }) {
+    // One day, with the tasks of a day more on either side, as the server answers "what's on today?".
+    const pack = { tasks: [task(1, { text: 'pack', due: '2026-12-27' })] };
+    let broken = true;
+    const f = await show('agenda', async (name, a) => {
+      if (name === 'agenda') return agendaCard('2026-12-25T16:00:00Z', '2026-12-26T16:00:00Z', [], pack);
+      await wait(200);
+      return broken ? refuse('No connection') : agendaCard(a.start, a.end, [{ note_id: 'n1', at: '2026-12-27T02:00:00Z' }], pack);
+    }, { timezoneId: 'Asia/Singapore', now: '2026-12-26T02:00:00Z' });
+    const day = f.locator('.ag-day');
+    const rows = () => day.locator('.ag-title, .task-text').allTextContents();
+    await day.getByText('Nothing on this day.').waitFor(); // today
+    await f.locator('.wd').nth(3).click();
+    await day.getByText('Loading…').waitFor();
+    assert.match(await message(f), /No connection/);
+    assert.equal(await day.getByText('Nothing on this day.').count(), 0);
+    await f.locator('.wd').nth(1).click(); // half of it is here
+    await wait(300);
+    assert.deepEqual(await rows(), ['pack']);
+    broken = false;
+    await day.getByText('Load this day').click();
+    await day.locator('.ag-title').waitFor();
+    assert.deepEqual([await heading(f), await rows(), await day.getByText('Load this day').count()], ['Tomorrow', ['Dentist', 'pack'], 0]);
+    await f.locator('.wd').nth(3).click(); // the whole week is here now
+    await day.getByText('Nothing on this day.').waitFor();
+    const calls = (await log()).filter((l) => l.call === 'ui_agenda').map((l) => l.args);
+    assert.deepEqual(calls, Array(3).fill({ start: '2026-12-25T16:00:00.000Z', end: '2027-01-01T16:00:00.000Z' }));
+  },
+
   async 'a reminder moves on a note they can only view, unless the app may not change anything'({ show }) {
     for (const can_write of [true, false]) {
       const notes = { n1: ref('Trip', { shared: { by: 'Ana', can_edit: false }, can_edit: false }) };
