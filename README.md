@@ -68,7 +68,6 @@ pip install pytest && pytest -q
 | `MCP_REQUEST_TIMEOUT_SECONDS` / `MCP_SLOW_REQUEST_MS` | `120` / `2000` | MCP requests longer than the first are cut off with a 504; longer than the second are logged as warnings. Each MCP log line names the JSON-RPC method and tool. |
 | `MCP_ACCESS_LOG` | `true` | One log line per MCP request and per tool call (tool, outcome, time taken; never note text or tokens). |
 | `MCP_APPS_ENABLED` | `true` | Interactive cards (MCP Apps) in AI apps that can show them. `false` hides them everywhere, whatever the admin setting says. |
-| `MCP_UI_BUNDLE` | `mcp_server/ui/dist/app.html` | The built card app. If the file is missing, cards stay off and tools answer with text only. |
 | `MCP_UI_IMAGE_ORIGIN` | `PUBLIC_URL` | The only origin cards may load images from (uploads). |
 
 The container runs two supervised background workers (restarted automatically if they exit):
@@ -586,19 +585,33 @@ is no tool for permanent deletion, emptying the trash, lock/unlock, account or a
 notebook or a marketplace template needs `notes:share`. Locked notes are never readable. Every AI edit saves a
 version first (`note_versions.source` names the app), and trash, label renames, version restores, sharing,
 comment deletion, bulk changes and publishing return a preview plus a `confirm_token` that must be sent back
-after the user agrees.
+after the user agrees. The preview makes every check first (does that user exist, is the notebook's address free), so
+nobody agrees to something that then fails. A token works once, for 5 minutes, and only for the notes that were shown:
+when a bulk change would by then reach other notes, a new preview comes back.
 
 **Tools.** Read: `search_notes`, `list_notes`, `get_note`, `get_notes` (up to 20), `find_note` (by title),
-`list_labels`, `get_backlinks`, `note_links`, `graph_overview`, `agenda`, `list_tasks` (checklist items across
-notes, grouped like the Tasks page; parser in `app/tasks.py`), `list_reminders`, `list_versions`,
-`get_version`, `list_comments`, `list_templates`, `list_trash`, `list_notebooks`, `browse_marketplace`,
-`get_marketplace_template`. Write: `create_note`, `append_to_note`, `replace_in_note`, `update_note`,
-`set_note_properties` (up to 20 ids), `update_notes_matching` (by query/label, up to 200), `set_reminder`,
-`rename_label`, `add_comment`, `resolve_comment`, `delete_comment`, `restore_version`, `restore_from_trash`,
-`upload_image`, `install_template`. Trash: `trash_note`. Share: `share_note`, `unshare_note`,
-`publish_notebook`, `update_notebook`, `unpublish_notebook`, `publish_template`. Prompts: summarise a label,
-weekly review, daily plan, checklist from a note, meeting notes from a template, tidy my labels, draft a
-notebook chapter.
+`list_labels`, `get_backlinks`, `note_links`, `graph_overview`, `agenda` (what is overdue, then reminders, tasks and
+edited notes of some days), `list_tasks` (checklist items across notes, grouped like the Tasks page, without archived
+notes; parser in `app/tasks.py`), `list_reminders`, `list_versions`, `get_version`, `list_comments`, `list_templates`,
+`list_trash`, `list_notebooks`, `browse_marketplace`, `get_marketplace_template`. Write: `create_note`,
+`append_to_note`, `replace_in_note`, `update_note`, `update_task` (tick or date one checklist item),
+`set_note_properties` (up to 20 ids, all or none), `update_notes_matching` (by query/label, up to 200),
+`set_reminder`, `rename_label`, `add_comment`, `resolve_comment`, `delete_comment`, `restore_version`,
+`restore_from_trash`, `upload_image`, `install_template`. Trash: `trash_note`. Share: `share_note`, `unshare_note`,
+`publish_notebook`, `update_notebook`, `unpublish_notebook`, `publish_template`. Prompts: summarise a label, weekly
+review, daily plan, checklist from a note, meeting notes from a template, tidy my labels, draft a notebook chapter.
+
+What the tools keep to, so that an AI app never works from half an answer or a guess:
+
+- An argument a tool doesn't have is refused with the names it does have (the MCP SDK would drop it); names starting
+  with `_` are ignored. `tests/test_mcp_tools.py` calls every tool with wrong arguments, so a new tool needs a line there.
+- An answer that leaves something out says how much, and how to get it: `cursor` for lists, `offset` for long texts.
+- Notes doesn't know the user's time zone. A reminder without a UTC offset is refused; `agenda` takes the days from
+  `start`'s offset, and `agenda` and `list_tasks` take the user's date as `today`.
+- Dates people see ("edited") are `edited_at`; `updated_at` is only the version `update_note` asks for.
+- Colours are the app's seven note colours; other common names go to the nearest one and the answer says so.
+- `get_note` tells the owner who can see the note, and adds the text recognised in its pictures (marked as not part of
+  the note).
 
 **Label limits.** A connection (OAuth app or access token) can be limited to some labels
 (`mcp_grants.label_limit`). It then only sees notes carrying one of those labels or a label nested under one;
@@ -634,7 +647,7 @@ note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list
 highlighted and tickable checklists; a list of notes that opens in place; tasks grouped by due date with tick and
 undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip, reminders you can move
 or clear, tasks due and notes edited each day. The card app lives in `mcp_server/ui` (Preact, built to one HTML file by `npm run build`, 60 KB gzip
-budget; the Dockerfile builds it) and is served as one `ui://notes/app-<hash>.html` resource whose CSP allows
+budget; the Dockerfile builds it; without `dist/app.html` cards stay off and tools answer with text only) and is served as one `ui://notes/app-<hash>.html` resource whose CSP allows
 images from `MCP_UI_IMAGE_ORIGIN` only. Cards call app-only tools, hidden from the model:
 `ui_open_note`, `ui_list_notes`, `ui_toggle_task`, `ui_set_task_due`, `ui_add_task`, `ui_agenda` and
 `ui_set_reminder`; they go through the same scopes, limits and audit log
@@ -709,9 +722,11 @@ AI apps (`ai`) is the old "Allow AI apps" setting: its default policy is `availa
 apps or connects an app), the admin's server-wide AI switch is its `off` policy, and `user.mcp_enabled` is now a
 property over the person's choice. Migration `c5e1a7d3f9b0` copied the old values (`users.mcp_enabled`, the
 `mcp_enabled` app setting) and dropped them. Interactive cards keep their own switches inside it.
-For AI apps, the module's MCP tools disappear from the tool list and refuse calls (audited as `denied`), `agenda`
+For AI apps, the module's MCP tools disappear from the tool list and refuse calls (audited as `denied`), prompts that
+need the module (`PROMPT_MODULE` in `mcp_server/tools.py`) aren't offered, `agenda`
 leaves out tasks while Tasks is off and reminders while Reminders is off, `set_reminder` shows no agenda card while
-Calendar is off, `set_note_properties` refuses `is_template` while Templates is off, and `create_note` refuses `template_id` while Templates is off. Templates
+Calendar is off, `set_note_properties` refuses `is_template` while Templates is off, and `create_note` refuses `template_id` while Templates is off
+and `reminder_at` while Reminders is off. Templates
 themselves are ordinary notes, so they keep syncing.
 
 ### Custom modules

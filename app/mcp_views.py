@@ -57,7 +57,7 @@ def enabled_for(user, grant):
 
 def bundle(path=None):
     """The built card app as {"html", "hash", "size"}, or None when it hasn't been built (cards then stay off).
-    Re-read only when the file changes."""
+    Re-read only when the file changes. (Tests set MCP_UI_BUNDLE to a file of their own.)"""
     path = path or current_app.config.get("MCP_UI_BUNDLE") or BUNDLE_PATH
     try:
         stat = os.stat(path)

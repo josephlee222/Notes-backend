@@ -13,7 +13,9 @@ from .models import Note, prefetch_notes
 # Items may sit inside a quote ("> - [ ] ..."), which the web editor also ticks.
 TASK = re.compile(r"^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+\[( |x|X)\](\s+|$)(.*)$")
 FENCE = re.compile(r"^\s*(?:>\s*)*(```|~~~)")
-DUE = re.compile(r"(?:📅\s*|\bdue:\s*)(\d{4}-\d{2}-\d{2})\b")
+# The edges are spelled out because \b is another thing here than in the web app: to Python に is a letter, and a date
+# with に right after it wouldn't count. (re.ASCII would lose the full-width space in "📅　2026-12-12".)
+DUE = re.compile(r"(?:📅\s*|(?<![A-Za-z0-9_])due:\s*)([0-9]{4}-[0-9]{2}-[0-9]{2})(?![A-Za-z0-9_])")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The note quick add writes to. The web app makes it with its title in the person's language (tasksNote in the
 # frontend's src/i18n/languages.js), so any of these is that note.
@@ -30,6 +32,7 @@ def parse_due(text):
     m = DUE.search(text)
     if not m:
         return None, text.strip()
+    # (the spaces before it aren't in the pattern: looking for them in a long run of spaces takes minutes)
     return m.group(1), (text[:m.start()].rstrip() + text[m.end():]).strip()
 
 
@@ -143,6 +146,15 @@ def set_due(content, line, expected, due):
     return _edit(content, line, expected, fn)
 
 
+def find_item(content, line, text):
+    """The items (as in tasks_in) that read like text, the one nearest to line first (line None: in the note's order).
+    text is the item as list_tasks shows it, with or without its date, or its whole line in the note."""
+    m = TASK.match(text)
+    want = parse_due(m.group(5) if m else text)[1]
+    same = [t for t in tasks_in(content) if t["text"] == want]
+    return same if line is None else sorted(same, key=lambda t: abs(t["line"] - line))
+
+
 def item_line(text, due=None):
     text = " ".join((text or "").split())[:MAX_TEXT]
     return f"- [ ] {text}{f' 📅 {due}' if due else ''}"
@@ -176,10 +188,12 @@ def tasks_note(user):
 
 def collect(user, within_labels=None, label=None):
     """[(note, item)] for every checklist item in notes the user can open (own and shared), skipping the trash,
-    templates and locked notes, like the web app's Tasks page. Newest notes first."""
+    templates, locked notes and what this person archived, like the web app's Tasks page. Newest notes first."""
+    from .notes import mine_col, with_personal
     from .services import notes as svc
     q = svc.accessible_query(user).filter(Note.deleted_at.is_(None), Note.is_template.is_(False),
                                           Note.locked.is_(False), Note.encrypted.is_(None))
+    q = with_personal(q, user).filter(db.not_(mine_col(user, "archived")))
     out = []
     for n in prefetch_notes(notes_with_tasks(q).order_by(Note.edited_at.desc()).all(), user):
         if not svc.in_labels(n, within_labels, user) or (label and not svc.in_labels(n, [label], user)):

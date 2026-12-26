@@ -95,10 +95,10 @@ def test_mcp_tools_follow_modules(app, client, user_h, mcp_client):  # noqa: F81
 
     new_note(client, user_h, title="Due", content="- [ ] pay 📅 2026-12-15", reminder_at="2026-12-15T09:00:00Z")
     text, _ = call(mcp_client, token, "agenda", start="2026-12-14", end=TOMORROW)
-    assert "Tasks due" in text
+    assert "Overdue tasks" in text
     client.put("/api/modules/tasks", headers=user_h, json={"enabled": False})
     text, err = call(mcp_client, token, "agenda", start="2026-12-14", end=TOMORROW)
-    assert not err and "Due" in text and "Tasks due" not in text
+    assert not err and "Due" in text and "Overdue tasks" not in text
 
     from app.models import McpAudit
     with app.app_context():
@@ -131,7 +131,7 @@ def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
     assert client.post("/api/notebooks", headers=user_h, json={"label": "Book"}).status_code in (200, 201)
     assert client.get("/api/public/u/alice").status_code == 200
     text, _ = call(mcp_client, token, "agenda", start="2026-12-14", end=TOMORROW)
-    assert "Reminders:" in text
+    assert "Overdue reminders:" in text
 
     off("comments")
     r = client.get(f"/api/notes/{n['id']}/comments", headers=user_h)

@@ -1,6 +1,7 @@
 """The MCP tools, resources and prompts. Each tool runs through guard.make_runner()."""
 import re
-from datetime import timedelta
+import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import Context
@@ -9,7 +10,8 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from app.extensions import db
-from app.models import NoteComment, NoteVersion, iso, utcnow
+from app.models import Note, NoteComment, NoteVersion, iso, prefetch_notes, utcnow
+from app.modules import MODULES
 from app.services import notes as svc
 from app.utils import APIError, parse_dt
 
@@ -23,7 +25,12 @@ from .views import (agenda_payload, card_result, changed_lines, client_of, list_
 MAX_READ = 20_000
 MAX_WRITE = 200_000
 MAX_BATCH = 20
+MAX_IMAGE = 10 * 1024 * 1024
+MAX_ROWS = 30  # of each list in an answer that holds several
 STALE = "That item has changed since the card was shown. Refresh the card and try again."
+# A line that opens or closes a code block. (tasks.FENCE takes any such line as a switch, like the web app's task list;
+# a block in ```` that shows a ``` block needs the marks counted.)
+CODE_FENCE = re.compile(r"^\s*(?:>\s*)*(`{3,}+(?!.*`)|~{3,})(.*)$")
 LOCKED = ("This note is locked with the user's PIN and can only be opened in the Notes app. "
           "Its text is never available to AI apps.")
 
@@ -34,10 +41,23 @@ CHANGE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHin
 SHARE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
 
 NoteId = Annotated[str, Field(description="The note's id (a UUID), as returned by search_notes or list_notes")]
+Reminder = Annotated[str | None, Field(
+    description="ISO 8601 with the user's UTC offset, for example 2026-12-24T09:00:00+08:00")]
 ConfirmToken = Annotated[str | None, Field(
     description="Leave empty on the first call. The tool then returns a preview and a confirm_token; after the "
                 "user agrees, call again with the same arguments and that token.")]
 Filter = Literal["exclude", "include", "only"]
+Limit = Annotated[int, Field(ge=1, le=50)]
+Cursor = Annotated[int, Field(ge=0, description="From the previous page's 'call again' hint")]
+Offset = Annotated[int, Field(ge=0, description="Character offset, to read on in a long text")]
+Color = Annotated[str | None, Field(description="red, amber, green, teal, blue, purple or grey; 'none' for no colour")]
+# The app's note colours (NOTE_COLORS in the web app's src/notes.js) and the nearest one to other common names.
+COLORS = ("red", "amber", "green", "teal", "blue", "purple", "grey")
+NEAR_COLORS = {"yellow": "amber", "orange": "amber", "gold": "amber", "pink": "red", "lime": "green", "cyan": "teal",
+               "turquoise": "teal", "violet": "purple", "gray": "grey"}
+# The module a prompt needs: it isn't offered while the user has that switched off.
+PROMPT_MODULE = {"weekly_review": "reminders", "daily_plan": "calendar", "meeting_notes": "templates",
+                 "notebook_chapter": "notebooks"}
 
 
 # ---- formatting --------------------------------------------------------------
@@ -84,48 +104,110 @@ def _link(call, n):
     return f"{call.cfg['FRONTEND_URL']}/note/{n.id}"
 
 
-def _snippet(n, size=200):
-    text = re.sub(r"\s+", " ", (n.content or "")).strip()
-    return text[:size] + ("…" if len(text) > size else "")
+def _edited(n):
+    """When the note's text last changed: the date people see and lists sort by (updated_at is its version)."""
+    return iso(n.edited_at or n.updated_at)
 
 
-def note_line(call, n):
+def _squeeze(text):
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def _find(text, query):
+    """Where query is in text: the whole of it, or else its longest word that is there. None without any."""
+    for term in (query.strip(), *sorted(query.split(), key=len, reverse=True)):
+        m = re.search(re.escape(term), text, re.I) if term else None
+        if m:
+            return m.start()
+    return None
+
+
+def _snippet(n, query="", size=200):
+    """The start of the note, or the part where query was found, in its text or in the text of its pictures."""
+    text, at, where = _squeeze(n.content), 0, ""
+    if query.strip():
+        at = _find(text, query)
+        in_pictures = _squeeze(n.ocr_text) if at is None else ""
+        if in_pictures and (there := _find(in_pictures, query)) is not None:
+            text, at, where = in_pictures, there, "in a picture: "
+    start = at - 60 if at and at > size - 60 else 0  # what is near the start shows with the start
+    return where + "…" * (start > 0) + text[start:start + size] + "…" * (start + size < len(text))
+
+
+def note_line(call, n, query="", snippet=True):
+    """One note in a list, with the start of its text (or the place where query was found)."""
     if svc.is_locked(n):
         tags = mine(call, n).tags
-        bits = [f"id `{n.id}`", f"updated {iso(n.updated_at)}"] + (["labels: " + ", ".join(tags)] if tags else [])
+        bits = [f"id `{n.id}`", f"edited {_edited(n)}"] + (["labels: " + ", ".join(tags)] if tags else [])
         return "- 🔒 Locked note · " + " · ".join(bits)
-    head = f"- **{_title(n)}** · id `{n.id}` · updated {iso(n.updated_at)}"
+    head = f"- **{_title(n)}** · id `{n.id}` · edited {_edited(n)}"
     extra = _flags(call, n)
     out = head + ("".join(" · " + b for b in extra))
-    snip = _snippet(n)
+    snip = _snippet(n, query) if snippet else ""
     return out + (f"\n  {snip}" if snip else "")
 
 
-def note_full(call, n, offset=0):
+def _part(text, offset, again, size=MAX_READ):
+    """size characters of a long text from offset, saying how many are left and how to read on (again: the call)."""
+    part = text[offset:offset + size]
+    if not part:
+        return f"(Nothing from {offset} on: the text has {len(text)} characters.)" if text else "(empty)"
+    rest = len(text) - offset - len(part)
+    return part + (f"\n\n[{rest} more characters. Call {again} with offset={offset + len(part)} to read on.]"
+                   if rest else "")
+
+
+def _seen_by(call, n):
+    """Who else can see a note of the user's: people, its public link, the public notebooks it is in."""
+    from app.social import _notebook_notes, _notebook_url
+    out = [f"{c.user.username} ({'can edit' if c.permission == 'edit' else 'view only'})" for c in n.collaborators]
+    if n.share_id and n.deleted_at is None:
+        out.append(f"anyone with the public link {svc.share_url(n.share_id)}")
+    if call.module_on("notebooks"):
+        out += [f"everyone, in the public notebook \"{nb.title}\" {_notebook_url(call.user, nb)}"
+                for nb in call.user.notebooks
+                if svc.has_label(n.tags, nb.label) and any(m.id == n.id for m in _notebook_notes(nb))]
+    return "; ".join(out) or "only the user"
+
+
+def note_full(call, n, offset=0, size=MAX_READ):
     if svc.is_locked(n):
         raise ToolError(LOCKED)
-    lines = [f"# {_title(n)}", f"id: {n.id}", f"updated_at: {iso(n.updated_at)}", f"link: {_link(call, n)}"]
+    lines = [f"# {_title(n)}", f"id: {n.id}", f"updated_at: {iso(n.updated_at)}", f"edited: {_edited(n)}",
+             f"link: {_link(call, n)}"]
     lines += _flags(call, n)
+    if n.user_id == call.user.id:
+        lines.append(f"seen by: {_seen_by(call, n)}")
     if n.deleted_at:
         lines.append(f"in trash since {iso(n.deleted_at)}")
-    content = n.content or ""
-    part = content[offset:offset + MAX_READ]
-    lines.append("---")
-    lines.append(part if part else "(empty)")
-    rest = len(content) - offset - len(part)
-    if rest > 0:
-        lines.append(f"\n[{rest} more characters. Call get_note with offset={offset + len(part)} to read on.]")
+    text = n.content or ""
+    if n.ocr_text:
+        text += f"\n\n[Not part of the note: the text Notes read in its pictures]\n{n.ocr_text}"
+    lines += ["---", _part(text, offset, f"get_note(note_id=\"{n.id}\")", size)]
     return "\n".join(lines)
 
 
-def _page(items, total, cursor, limit, call, empty):
-    if not items:
-        return empty
-    out = "\n".join(note_line(call, n) for n in items)
-    shown = cursor + len(items)
-    if shown < total:
-        out += f"\n\n{total - shown} more. Call again with cursor={shown}."
-    return f"{total} note(s)\n\n" + out
+def _page(rows, total, cursor, empty, line, what="note(s)"):
+    """One page of a list: how many there are in all, a line for each row, and how to get the next page."""
+    if not rows:
+        return f"Nothing from {cursor} on: there are {total} in all." if total else empty
+    shown = cursor + len(rows)
+    more = f"\n\n{total - shown} more. Call again with cursor={shown}." if shown < total else ""
+    return f"{total} {what}\n\n" + "\n".join(line(r) for r in rows) + more
+
+
+def _first(rows, line, how="", most=MAX_ROWS):
+    """The first rows as lines, saying how many were left out and how to get them."""
+    out = [line(r) for r in rows[:most]]
+    if len(rows) > most:
+        out.append(f"- …and {len(rows) - most} more" + (f": {how}" if how else ""))
+    return "\n".join(out)
+
+
+def _names(notes):
+    """The notes' titles for a preview."""
+    names = [_title(n) if not svc.is_locked(n) else "Locked note" for n in notes]
+    return ", ".join(names[:25]) + (f" and {len(names) - 25} more" if len(names) > 25 else "")
 
 
 def _tri(value):
@@ -133,6 +215,24 @@ def _tri(value):
 
 
 OUT_OF_SCOPE = "Note not found"
+
+
+def _headings(lines):
+    """[(line number, level, text)] of a note's headings. A "# comment" inside a code block isn't one."""
+    out, fence = [], None
+    for i, line in enumerate(lines):
+        mark = CODE_FENCE.match(line)
+        if fence is None and mark:
+            fence = mark.group(1)
+        elif fence is None:
+            m = re.match(r"(#{1,6})\s+(.*)", line)
+            if m:
+                name = m.group(2).strip()
+                bare = name.rstrip("#")  # "## Install ##" is Install, "# C#" is C#
+                out.append((i, len(m.group(1)), name if bare and not bare[-1].isspace() else bare.strip()))
+        elif mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
+            fence = None  # closed by at least as many of the same marks, alone on the line
+    return out
 
 
 def _scope_note(call, n):
@@ -155,6 +255,11 @@ def _readable(call, note_id, need="view"):
     if n.purged:
         raise ToolError("That note was permanently deleted")
     return n
+
+
+def _person(username):
+    from app.utils import find_user
+    return find_user(username.strip())
 
 
 def _commentable(call, note_id):
@@ -195,6 +300,50 @@ def _when(value, field):
         raise ToolError(e.message + " (use ISO 8601, e.g. 2026-12-24T09:00:00Z)")
 
 
+def _until(value, field):
+    """_when for the end of a range: a plain day counts to its end."""
+    at = _when(value, field)
+    return at + timedelta(days=1) if at and tk.valid_day(value) else at
+
+
+def _zone(value):
+    """The offset from UTC an ISO 8601 time says it has, None when it says none."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset() if value else None
+
+
+def _local(at, zone):
+    """at as ISO 8601 in that zone (UTC without one)."""
+    return at.replace(tzinfo=timezone.utc).astimezone(timezone(zone)).isoformat() if zone else iso(at)
+
+
+def _reminder(value):
+    """_when for a reminder: 9:00 without a zone would go off hours early or late, so that is refused."""
+    at = _when(value, "reminder_at")
+    if at is not None and _zone(value) is None:
+        t = at.isoformat()
+        raise ToolError(f"Nothing was set: reminder_at needs the user's UTC offset, for example {t}+08:00 in Singapore "
+                        f"or {t}-05:00 in New York. Ask the user for their time zone if you don't know it.")
+    return at
+
+
+def _need_module(call, module_id):
+    if not call.module_on(module_id):
+        raise ToolError(f"{MODULES[module_id].name} are turned off in this user's Notes settings "
+                        "(Settings > Features).")
+
+
+def _color(value):
+    """The app's colour for a name an AI app gave (None for no colour), and what to tell it about that."""
+    name = value.strip().lower()
+    if name in ("", "none"):
+        return None, ""
+    if name in NEAR_COLORS:
+        return NEAR_COLORS[name], f" The colour is {NEAR_COLORS[name]}, the nearest Notes has to {name}."
+    if name not in COLORS:
+        raise ToolError(f"Notes has no colour \"{value[:40]}\". Use {', '.join(COLORS)}, or 'none' for no colour.")
+    return name, ""
+
+
 def _ids(note_ids):
     ids = list(dict.fromkeys(note_ids or []))
     if not ids:
@@ -202,6 +351,40 @@ def _ids(note_ids):
     if len(ids) > MAX_BATCH:
         raise ToolError(f"At most {MAX_BATCH} notes per call")
     return ids
+
+
+def _plain(text):
+    """Text for comparing titles: full-width and half-width letters, upper and lower case are the same."""
+    return _squeeze(unicodedata.normalize("NFKC", text or "").casefold())
+
+
+def _by_title(call, title):
+    """Ids of the notes with exactly this title, of those whose title contains it and, when there are none, of those that
+    have at least half of its words or no other words (the closest first); otherwise the last edited first. Every title
+    is compared, so an older note that is really called that is found among a hundred newer ones."""
+    want = _plain(title)
+    words = set(re.findall(r"\w+", want))
+    rows = svc.accessible_query(call.user).filter(
+        Note.deleted_at.is_(None), Note.purged.is_(False), Note.encrypted.is_(None), Note.locked.is_(False)
+    ).order_by(db.func.coalesce(Note.edited_at, Note.updated_at).desc()).with_entities(Note.id, Note.title).all()
+    exact, containing, similar = [], [], []
+    for note_id, name in rows:
+        name = _plain(name)
+        if name == want:
+            exact.append(note_id)
+        elif want in name:
+            containing.append(note_id)
+        else:
+            has = set(re.findall(r"\w+", name))
+            same = len(words & has)
+            if same and (2 * same >= len(words) or same == len(has)):
+                similar.append((-same, len(has), note_id))
+    groups = exact, containing, [note_id for *_, note_id in sorted(similar, key=lambda x: x[:2])]
+    if call.labels is not None:
+        ids = [note_id for g in groups for note_id in g]
+        seen = {n.id for n in Note.query.filter(Note.id.in_(ids)) if svc.in_labels(n, call.labels, call.user)}
+        groups = [[note_id for note_id in g if note_id in seen] for g in groups]
+    return groups[0], groups[1], [] if groups[0] or groups[1] else groups[2]
 
 
 SEARCH_KEYS = ("query", "label", "archived", "templates", "shared_with_me", "updated_after")
@@ -288,26 +471,81 @@ def _tasks_text(rows, today, total):
             current = g
         lines.append(_task_text(n, t))
     if total > len(rows):
-        lines.append(f"\n…and {total - len(rows)} more; narrow with label, query or due_before.")
+        lines.append(f"\n…and {total - len(rows)} more: raise limit (at most 300), or narrow with label, query or "
+                     "due_before.")
     return "\n".join(lines)
 
 
-def _agenda_rows(call, s, e):
-    """Reminders, notes created or edited, and open tasks due between s and e (a day either side, since task dates
-    are the person's local days and the card sorts them into its own time zone)."""
+def _reminders(call, s, e):
+    """Notes with a reminder between s and e, soonest first. Archived ones too: their notification still comes."""
+    if not call.module_on("reminders"):
+        return []
+    return [n for n in svc.reminders_between(call.user, s, e) if svc.in_labels(n, call.labels, call.user)]
+
+
+def _changed(call, s, e):
+    """Notes created or edited between s and e, without the locked ones and what the user archived."""
     from app.notes import calendar_range
-    reminders, notes = calendar_range(call.user, s, e)
-    reminders = [n for n in reminders if svc.in_labels(n, call.labels, call.user)] if call.module_on("reminders") else []
-    notes = [n for n in notes if svc.in_labels(n, call.labels, call.user) and not svc.is_locked(n)]
+    _, notes = calendar_range(call.user, s, e)
+    return [n for n in notes if svc.in_labels(n, call.labels, call.user) and not svc.is_locked(n) and not mine(call, n).archived]
+
+
+def _due_tasks(call):
+    """Open tasks with a due date, the earliest first."""
+    if not call.module_on("tasks"):
+        return []
+    return sorted(((n, t) for n, t in _task_rows(call) if t["due"]), key=lambda r: r[1]["due"])
+
+
+def _due_between(tasks, s, e):
+    """The tasks a card for s to e needs: a day more on either side, since their dates are the person's local days and
+    the card sorts them into its own time zone."""
     lo, hi = (s - timedelta(days=1)).date().isoformat(), (e + timedelta(days=1)).date().isoformat()
-    tasks = sorted(((n, t) for n, t in _task_rows(call) if t["due"] and lo <= t["due"] <= hi),
-                   key=lambda r: r[1]["due"]) if call.module_on("tasks") else []
-    return reminders, notes, tasks
+    return [r for r in tasks if lo <= r[1]["due"] <= hi]
 
 
 def _agenda_card(call, s, e, focus=None, change=None):
-    reminders, notes, tasks = _agenda_rows(call, s, e)
-    return agenda_payload(call, s, e, reminders, notes, tasks, focus=focus, change=change)
+    return agenda_payload(call, s, e, _reminders(call, s, e), _changed(call, s, e),
+                          _due_between(_due_tasks(call), s, e), focus=focus, change=change)
+
+
+def _agenda_text(call, s, e, day, zone, due, notes):
+    """The agenda in words, in the zone the dates came in. day: today for the user; when it is one of the days asked for,
+    what is overdue comes first."""
+    now = utcnow()
+    first, last = ((at + zone).date().isoformat() for at in (s, max(s, e - timedelta(seconds=1))))
+    current = first <= day <= last
+    # Up to this minute, whatever start says: today at 00:00 UTC can be hours after the user's midnight, and now.
+    since = min(s, now - timedelta(days=30)) if current else s
+    reminders = _reminders(call, since, e)
+    late = [n for n in reminders if current and mine(call, n).reminder_at < now]
+    soon = reminders[len(late):]
+    late_tasks = [r for r in due if current and r[1]["due"] < day]
+    tasks = [r for r in due if (day if current else first) <= r[1]["due"] <= last]
+    call.count = len(reminders) + len(late_tasks) + len(tasks) + len(notes)
+
+    def reminder(n):
+        name = "🔒 Locked note" if svc.is_locked(n) else f"**{_title(n)}**"
+        return f"- {_local(mine(call, n).reminder_at, zone)} · {name} · id `{n.id}`" \
+            + " · archived" * mine(call, n).archived
+
+    def task(row):
+        return _task_text(*row)
+
+    def note(n):
+        return note_line(call, n, snippet=False)
+    yesterday = (parse_dt(day) - timedelta(days=1)).date().isoformat()
+    blocks = [f"Agenda {first} to {last}. Today is {day}. Times are in {timezone(zone)}."]
+    for title, rows, line, how in (
+        ("Overdue reminders", late, reminder, f"use list_reminders with start={iso(since)} and end={iso(now)}"),
+        ("Overdue tasks", late_tasks, task, f"use list_tasks with due_before={yesterday}"),
+        ("Reminders", soon, reminder, f"use list_reminders with start={iso(now if current else s)} and end={iso(e)}"),
+        ("Tasks due", tasks, task, f"ask for fewer days, or use list_tasks with due_before={last}"),
+        ("Notes created or edited", notes, note, f"use search_notes with updated_after={iso(s)}"),
+    ):
+        if rows:
+            blocks.append(f"{title}:\n" + _first(rows, line, how))
+    return "\n\n".join(blocks + ["Nothing there."] * (len(blocks) == 1))
 
 
 def register(mcp, run, flask_app, cards=None):
@@ -330,13 +568,13 @@ def register(mcp, run, flask_app, cards=None):
         templates: Annotated[Filter, Field(description="Templates: exclude (default), include or only")] = "exclude",
         shared_with_me: Annotated[bool | None, Field(
             description="true: only notes others shared with the user; false: only the user's own")] = None,
-        updated_after: Annotated[str | None, Field(description="ISO 8601 date-time")] = None,
-        limit: Annotated[int, Field(ge=1, le=50)] = 20,
-        cursor: Annotated[int, Field(ge=0, description="From the previous page's 'call again' hint")] = 0,
+        updated_after: Annotated[str | None, Field(description="Only notes edited since: ISO 8601 date-time")] = None,
+        limit: Limit = 20,
+        cursor: Cursor = 0,
         ctx: Context = None,
     ) -> str:
-        """Search the user's notes (and notes shared with them). Returns titles, ids, labels and a short snippet;
-        call get_note for the full text. Locked notes are never searched."""
+        """Search the user's notes (and notes shared with them). Returns titles, ids, labels and the text around the
+        match; call get_note for the full text. Locked notes are never searched."""
         args = {"query": query, "label": label, "archived": archived, "templates": templates,
                 "shared_with_me": shared_with_me, "updated_after": updated_after}
 
@@ -344,7 +582,7 @@ def register(mcp, run, flask_app, cards=None):
             notes, total = _search_page(call, args, cursor, limit)
             call.count = len(notes)
             heading = f"“{query.strip()}”" if query.strip() else (label or "Notes")
-            return card_result(call, _page(notes, total, cursor, limit, call, "No notes match."),
+            return card_result(call, _page(notes, total, cursor, "No notes match.", lambda n: note_line(call, n, query)),
                                list_payload(call, notes, heading, total, _more(args, cursor, limit, len(notes), total)))
         return await run("search_notes", "read", fn, client=client_of(ctx))
 
@@ -352,27 +590,26 @@ def register(mcp, run, flask_app, cards=None):
     async def list_notes(
         label: Annotated[str | None, Field(description="Only notes with this label")] = None,
         archived: Annotated[Filter, Field(description="Archived notes: exclude (default), include or only")] = "exclude",
-        limit: Annotated[int, Field(ge=1, le=50)] = 20,
-        cursor: Annotated[int, Field(ge=0)] = 0,
+        limit: Limit = 20,
+        cursor: Cursor = 0,
         ctx: Context = None,
     ) -> str:
-        """List notes, pinned first then most recently updated, optionally under one label."""
+        """List notes, pinned first then most recently edited, optionally under one label."""
         args = {"query": "", "label": label, "archived": archived, "templates": "exclude"}
 
         def fn(call):
             notes, total = _search_page(call, args, cursor, limit)
             call.count = len(notes)
-            return card_result(call, _page(notes, total, cursor, limit, call, "No notes yet."),
+            return card_result(call, _page(notes, total, cursor, "No notes yet.", lambda n: note_line(call, n)),
                                list_payload(call, notes, label or "Recent notes", total,
                                             _more(args, cursor, limit, len(notes), total)))
         return await run("list_notes", "read", fn, client=client_of(ctx))
 
     @tool(card=True, annotations=READ, title="Read a note")
-    async def get_note(note_id: NoteId,
-                       offset: Annotated[int, Field(ge=0, description="Character offset for long notes")] = 0,
-                       ctx: Context = None) -> str:
-        """Read one note in full (Markdown), with its labels, reminder, sharing and updated_at. Long notes come in
-        20,000-character parts. Keep updated_at if you plan to call update_note."""
+    async def get_note(note_id: NoteId, offset: Offset = 0, ctx: Context = None) -> str:
+        """Read one note in full (Markdown), with its labels, reminder, who can see it, and the text found in its
+        pictures. Long notes come in 20,000-character parts. Keep updated_at (the note's version) if you plan to call
+        update_note; "edited" is when its text last changed."""
         def fn(call):
             n = _readable(call, note_id)
             call.touched(n.id)
@@ -395,7 +632,7 @@ def register(mcp, run, flask_app, cards=None):
             n = _readable(call, note_id)
             found = [m for m in svc.backlinks(call.user, n) if svc.in_labels(m, call.labels, call.user)]
             call.touched(n.id)
-            return "\n".join(note_line(call, m) for m in found) or "No notes link here."
+            return _first(found, lambda m: note_line(call, m)) or "No notes link here."
         return await run("get_backlinks", "read", fn)
 
     @tool(annotations=READ, title="List versions")
@@ -415,8 +652,8 @@ def register(mcp, run, flask_app, cards=None):
         return await run("list_versions", "read", fn)
 
     @tool(annotations=READ, title="Read a version")
-    async def get_version(note_id: NoteId, version_id: int) -> str:
-        """Read one saved version of a note."""
+    async def get_version(note_id: NoteId, version_id: int, offset: Offset = 0) -> str:
+        """Read one saved version of a note, in 20,000-character parts."""
         def fn(call):
             n = _readable(call, note_id)
             if svc.is_locked(n):
@@ -426,7 +663,7 @@ def register(mcp, run, flask_app, cards=None):
                 raise ToolError("Version not found")
             call.touched(n.id)
             return f"# {v.title or 'Untitled'}\nversion {v.id} saved {iso(v.created_at)}\n---\n" + \
-                (v.content or "")[:MAX_READ]
+                _part(v.content or "", offset, f"get_version(note_id=\"{n.id}\", version_id={v.id})")
         return await run("get_version", "read", fn)
 
     @tool(annotations=READ, title="List comments")
@@ -458,39 +695,43 @@ def register(mcp, run, flask_app, cards=None):
     async def list_reminders(
         start: Annotated[str | None, Field(description="ISO 8601; default 7 days ago")] = None,
         end: Annotated[str | None, Field(description="ISO 8601; default 31 days ahead")] = None,
+        limit: Limit = 20,
+        cursor: Cursor = 0,
         ctx: Context = None,
     ) -> str:
         """Notes with reminders between two dates, soonest first."""
         def fn(call):
             now = utcnow()
             s = _when(start, "start") or now - timedelta(days=7)
-            e = _when(end, "end") or now + timedelta(days=31)
+            e = _until(end, "end") or now + timedelta(days=31)
             if e < s or e - s > timedelta(days=400):
                 raise ToolError("end must be after start, at most 400 days apart")
-            notes = [n for n in svc.reminders_between(call.user, s, e) if svc.in_labels(n, call.labels, call.user)]
-            call.count = len(notes)
-            text = "\n".join(note_line(call, n) for n in notes) or "No reminders in that range."
+            notes = _reminders(call, s, e)
+            page = notes[cursor:cursor + limit]
+            call.count = len(page)
+            text = _page(page, len(notes), cursor, "No reminders in that range.", lambda n: note_line(call, n))
             return card_result(call, text, _agenda_card(call, s, e) if call.cards else None)
         return await run("list_reminders", "read", fn, client=client_of(ctx))
 
     @tool(annotations=READ, title="List templates")
-    async def list_templates() -> str:
+    async def list_templates(limit: Limit = 20, cursor: Cursor = 0) -> str:
         """The user's note templates. Pass a template's id to create_note as template_id."""
         def fn(call):
-            notes, total = svc.search(call.user, is_template=True, archived=None, shared_with_me=False, limit=50,
-                                      within_labels=call.labels)
+            notes, total = svc.search(call.user, is_template=True, archived=None, shared_with_me=False, limit=limit,
+                                      offset=cursor, within_labels=call.labels)
             call.count = len(notes)
-            return "\n".join(note_line(call, n) for n in notes) or "No templates."
+            return _page(notes, total, cursor, "No templates.", lambda n: note_line(call, n), "template(s)")
         return await run("list_templates", "read", fn)
 
     @tool(annotations=READ, title="List trash")
-    async def list_trash() -> str:
+    async def list_trash(limit: Limit = 20, cursor: Cursor = 0) -> str:
         """Notes in the trash and when each will be deleted for good."""
         def fn(call):
             rows = [(n, at) for n, at in svc.trash_list(call.user) if svc.in_labels(n, call.labels, call.user)]
-            call.count = len(rows)
-            return "\n".join(note_line(call, n) + f"\n  deleted for good after {iso(at)}" for n, at in rows) \
-                or "The trash is empty."
+            page = rows[cursor:cursor + limit]
+            call.count = len(page)
+            return _page(page, len(rows), cursor, "The trash is empty.",
+                         lambda r: note_line(call, r[0]) + f"\n  deleted for good after {iso(r[1])}")
         return await run("list_trash", "read", fn)
 
     # ---- write -----------------------------------------------------------------
@@ -500,9 +741,9 @@ def register(mcp, run, flask_app, cards=None):
         title: Annotated[str, Field(max_length=255)],
         content: Annotated[str, Field(description="Markdown. Checklists use '- [ ] item'.")] = "",
         labels: Annotated[list[str] | None, Field(description="Labels to add; nested labels use 'parent/child'")] = None,
-        color: Annotated[str | None, Field(description="Optional note colour name, e.g. 'amber'")] = None,
+        color: Color = None,
         pinned: bool = False,
-        reminder_at: Annotated[str | None, Field(description="ISO 8601 date-time for a reminder")] = None,
+        reminder_at: Reminder = None,
         template_id: Annotated[str | None, Field(
             description="Start from this template (from list_templates); title and content then add to it")] = None,
         ctx: Context = None,
@@ -512,9 +753,12 @@ def register(mcp, run, flask_app, cards=None):
 
         def fn(call):
             body, tags = content, list(labels or [])
+            colour, about_colour = _color(color or "")
+            when = _reminder(reminder_at)
+            if when:
+                _need_module(call, "reminders")
             if template_id:
-                if not call.module_on("templates"):
-                    raise ToolError("Templates are turned off in this user's Notes settings (Settings > Features).")
+                _need_module(call, "templates")
                 t = _readable(call, template_id)
                 if svc.is_locked(t):
                     raise ToolError(LOCKED)
@@ -522,15 +766,13 @@ def register(mcp, run, flask_app, cards=None):
                 tags = list(dict.fromkeys(list(mine(call, t).tags) + tags))
             if call.labels is not None and not any(svc.has_label(tags, lab) for lab in call.labels):
                 tags.append(call.labels[0])  # keep the new note where this connection can see it
-            data = {"title": title, "content": body, "tags": tags, "pinned": pinned}
-            if color:
-                data["color"] = color
-            if reminder_at:
-                data["reminder_at"] = iso(_when(reminder_at, "reminder_at"))
+            data = {"title": title, "content": body, "tags": tags, "pinned": pinned, "color": colour,
+                    "reminder_at": iso(when)}
             n = svc.create(call.user, data, source=call.source, app_name=call.grant.name)
             call.touched(n.id)
             return card_result(call,
-                               f"Created \"{_title(n)}\" (id `{n.id}`, updated_at {iso(n.updated_at)}). {_link(call, n)}",
+                               f"Created \"{_title(n)}\" (id `{n.id}`, updated_at {iso(n.updated_at)}). {_link(call, n)}"
+                               + (f" Reminder at {_local(when, _zone(reminder_at))}." if when else "") + about_colour,
                                note_payload(call, n, change=_change(call, "created")))
         return await run("create_note", "write", fn, client=client_of(ctx))
 
@@ -545,6 +787,8 @@ def register(mcp, run, flask_app, cards=None):
         """Add text to the end of a note, or to the end of one of its sections. Prefer this to update_note when
         adding: it never removes anything. A version of the note is saved first."""
         _check_size(text, "text")
+        if not text.strip():
+            raise ToolError("Nothing to add: text is empty")
 
         def fn(call):
             n = _editable(call, note_id)
@@ -552,21 +796,14 @@ def register(mcp, run, flask_app, cards=None):
             addition = text.strip("\n")
             if under_heading:
                 lines = content.split("\n")
+                heads = _headings(lines)
                 target = under_heading.strip().lstrip("#").strip().lower()
-                start = level = None
-                for i, line in enumerate(lines):
-                    m = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
-                    if m and start is None and m.group(2).strip().lower() == target:
-                        start, level = i, len(m.group(1))
-                    elif m and start is not None and len(m.group(1)) <= level:
-                        end = i
-                        break
-                else:
-                    end = len(lines)
+                start, level = next(((i, lev) for i, lev, name in heads if name.lower() == target), (None, None))
                 if start is None:
-                    heads = [re.sub(r"^#+\s*", "", ln) for ln in lines if re.match(r"^#{1,6}\s", ln)]
                     raise ToolError("No heading called \"" + under_heading + "\". Headings: "
-                                    + (", ".join(heads[:30]) or "none"))
+                                    + (", ".join(name for _, _, name in heads[:30]) or "none")
+                                    + (f" and {len(heads) - 30} more" if len(heads) > 30 else ""))
+                end = next((i for i, lev, _ in heads if i > start and lev <= level), len(lines))
                 while end > start + 1 and not lines[end - 1].strip():
                     end -= 1
                 gap = [""] if end < len(lines) and lines[end].strip() else []
@@ -650,51 +887,61 @@ def register(mcp, run, flask_app, cards=None):
         remove_labels: list[str] | None = None,
         pinned: bool | None = None,
         archived: bool | None = None,
-        color: Annotated[str | None, Field(description="Colour name, or 'none' to clear")] = None,
+        color: Color = None,
         is_template: bool | None = None,
     ) -> str:
-        """Change labels, pin, archive, colour or template flag on up to 20 notes. Omitted fields stay as they are."""
+        """Change labels, pin, archive, colour or template flag on up to 20 notes: all of them, or none when one can't
+        be changed. Omitted fields stay as they are."""
         ids = _ids(note_ids)
+        data = {k: v for k, v in (("pinned", pinned), ("archived", archived)) if v is not None}
+        about_colour = ""
+        if color is not None:
+            data["color"], about_colour = _color(color)
+        if not (data or add_labels or remove_labels or is_template is not None):
+            raise ToolError("Nothing to change")
 
         def fn(call):
-            changed = []
+            if is_template:
+                _need_module(call, "templates")
+            drop = {t.strip().lower() for t in (remove_labels or [])}
+            notes, wrong = [], []
             for nid in ids:
-                n = _readable(call, nid, "edit")
-                if n.deleted_at is not None:
-                    raise ToolError(f"Note {nid} is in the trash")
-                data = {}
-                if add_labels or remove_labels:
-                    drop = {t.lower() for t in (remove_labels or [])}
-                    data["tags"] = [t for t in n.tags if t.lower() not in drop] + list(add_labels or [])
-                    _keep_in_scope(call, data["tags"])
-                if is_template and not call.module_on("templates"):
-                    raise ToolError("Templates are turned off in this user's Notes settings (Settings > Features).")
-                for k, v in (("pinned", pinned), ("archived", archived), ("is_template", is_template)):
-                    if v is not None:
-                        data[k] = v
-                if color is not None:
-                    data["color"] = None if color.lower() == "none" else color
-                if not data:
-                    raise ToolError("Nothing to change")
-                svc.edit(call.user, n, data)
-                call.touched(n.id)
-                changed.append(_title(n) if not svc.is_locked(n) else "Locked note")
-            return f"Updated {len(changed)} note(s): " + ", ".join(changed)
+                try:
+                    n = _readable(call, nid, "edit")
+                    if n.deleted_at is not None:
+                        raise ToolError("it is in the trash")
+                    if n.user_id != call.user.id and is_template not in (None, bool(n.is_template)):
+                        raise ToolError("only its owner can make it a template or an ordinary note")
+                    if add_labels or remove_labels:
+                        _keep_in_scope(call, [t for t in n.tags if t.lower() not in drop] + list(add_labels or []))
+                    notes.append(n)
+                except (ToolError, APIError) as e:
+                    wrong.append(f"{nid}: {getattr(e, 'message', None) or e}")
+            if wrong:
+                raise ToolError("Nothing was changed. " + "; ".join(wrong))
+            now = utcnow()
+            for n in notes:
+                if is_template is not None and n.is_template != is_template:
+                    n.is_template, n.updated_at, n.synced_at, n.settings_at = is_template, now, now, now
+            svc.organise(call.user, notes, data, add_labels or (), remove_labels or ())  # one save, with the above
+            call.touched(*[n.id for n in notes])
+            return f"Updated {len(notes)} note(s): {_names(notes)}.{about_colour}"
         return await run("set_note_properties", "write", fn)
 
     @tool(card=True, annotations=SET, title="Set a reminder")
     async def set_reminder(
         note_id: NoteId,
-        reminder_at: Annotated[str | None, Field(description="ISO 8601 date-time with time zone, or null to clear")],
+        reminder_at: Annotated[str | None, Field(
+            description="ISO 8601 with the user's UTC offset, for example 2026-12-24T09:00:00+08:00, or null to clear")],
         ctx: Context = None,
     ) -> str:
         """Set or clear a note's reminder. The user gets a push notification at that time."""
         def fn(call):
             n = _readable(call, note_id, "edit")
-            when = _when(reminder_at, "reminder_at")
+            when = _reminder(reminder_at)
             svc.edit(call.user, n, {"reminder_at": iso(when)})
             call.touched(n.id)
-            text = f"Reminder {'set for ' + iso(when) if when else 'cleared'}."
+            text = f"Reminder {'set for ' + _local(when, _zone(reminder_at)) if when else 'cleared'}."
             card = None
             if when and call.cards and call.module_on("calendar"):  # the week around the new reminder, pointing at it
                 s = when.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
@@ -766,7 +1013,7 @@ def register(mcp, run, flask_app, cards=None):
         def fn(call):
             n = _editable(call, note_id)
             v = db.session.get(NoteVersion, version_id)
-            if v is None or v.note_id != n.id:
+            if v is None or v.note_id != n.id or v.encrypted:
                 raise ToolError("Version not found")
             call.touched(n.id)
             if not check_confirm(flask_app, call, "restore_version", args, confirm_token):
@@ -790,14 +1037,15 @@ def register(mcp, run, flask_app, cards=None):
 
     @tool(annotations=ADD, title="Upload an image")
     async def upload_image(
-        data_base64: Annotated[str, Field(description="The image file, base64-encoded (PNG, JPEG, GIF or WebP)")],
+        data_base64: Annotated[str, Field(
+            description="The image file, base64-encoded: PNG, JPEG, GIF or WebP, at most 10 MB")],
         filename: Annotated[str, Field(max_length=200)] = "image.png",
     ) -> str:
         """Store an image in the user's Notes uploads (counts against their storage quota) and return Markdown to
         embed it in a note with create_note, append_to_note or update_note. Text in the image becomes
         searchable."""
-        if len(data_base64) > 15_000_000:
-            raise ToolError("Image is too large (10 MB limit)")
+        if len(data_base64) * 3 // 4 > MAX_IMAGE + 100:  # (a data: address has a few characters more)
+            raise ToolError("The image is too large: at most 10 MB")
 
         def fn(call):
             img = svc.save_base64_image(call.user, data_base64, filename)
@@ -825,7 +1073,7 @@ def register(mcp, run, flask_app, cards=None):
                     notes.append(n)
             if not notes:
                 return "Those notes are already in the trash."
-            names = ", ".join(_title(n) if not svc.is_locked(n) else "Locked note" for n in notes)
+            names = _names(notes)
             if not check_confirm(flask_app, call, "trash_note", args, confirm_token):
                 call.touched(*[n.id for n in notes])
                 return needs_confirmation(call, f"This moves {len(notes)} note(s) to the trash: {names}. They "
@@ -859,15 +1107,32 @@ def register(mcp, run, flask_app, cards=None):
             n = _readable(call, note_id, "owner")
             if svc.is_locked(n):
                 raise ToolError(LOCKED)
+            if n.deleted_at is not None:
+                raise ToolError("That note is in the trash. Restore it with restore_from_trash first.")
             call.touched(n.id)
-            if not check_confirm(flask_app, call, "share_note", args, confirm_token):
-                what = []
-                if username:
-                    what.append(f"lets {username} {'edit' if permission == 'edit' else 'read'} it")
-                if public_link:
-                    what.append("creates a public link anyone with the address can open")
+            what, already = [], []
+            if username:
+                other = _person(username)
+                if other is None or not other.is_active:
+                    raise ToolError(f"There is no Notes user called \"{username}\"")
+                if other.id == call.user.id:
+                    raise ToolError(f"{username} is the user, whose note this is already")
+                can, has = "edit" if permission == "edit" else "read", n.collaborators.filter_by(user_id=other.id).first()
+                if has is None:
+                    what.append(f"lets {username} {can} it")
+                elif has.permission != permission:
+                    what.append(f"changes {username}'s access from {has.permission} to {permission}")
+                else:
+                    already.append(f"{username} can already {can} it")
+            if public_link and n.share_id:
+                already.append(f"its public link is {svc.share_url(n.share_id)}")
+            elif public_link:
+                what.append("creates a public link anyone with the address can open")
+            if not what:
+                return f"\"{_title(n)}\": nothing to change, " + " and ".join(already) + "."
+            if not check_confirm(flask_app, call, "share_note", args, confirm_token, what):
                 return needs_confirmation(call, f"Sharing \"{_title(n)}\" " + " and ".join(what) + ".",
-                                          make_token(flask_app, call, "share_note", args))
+                                          make_token(flask_app, call, "share_note", args, what))
             out = []
             if username:
                 svc.add_collaborator(call.user, n, username, permission)
@@ -892,14 +1157,15 @@ def register(mcp, run, flask_app, cards=None):
         args = {"note_id": note_id, "username": username, "public_link": public_link}
 
         def fn(call):
-            from app.utils import find_user
             n = _readable(call, note_id, "owner")
             call.touched(n.id)
             other = None
             if username:
-                other = find_user(username.strip())
+                other = _person(username)
                 if other is None or n.collaborators.filter_by(user_id=other.id).first() is None:
                     raise ToolError(f"{username} does not have access to this note")
+            if public_link and not n.share_id:
+                raise ToolError("This note has no public link")
             if not check_confirm(flask_app, call, "unshare_note", args, confirm_token):
                 what = ([f"removes {username}'s access"] if username else []) + \
                        (["turns off the public link"] if public_link else [])
@@ -937,11 +1203,8 @@ def register(mcp, run, flask_app, cards=None):
                 if budget <= 0:
                     parts.append(f"# {_title(n)}\nid: {n.id}\n(not shown: size limit reached; call get_note)")
                     continue
-                block = note_full(call, n)
-                if len(block) > budget:
-                    block = block[:budget] + f"\n\n[Cut here. Call get_note with note_id={n.id} for the rest.]"
-                size += len(block)
-                parts.append(block)
+                parts.append(note_full(call, n, size=budget))
+                size += min(len(n.content or "") + len(n.ocr_text or ""), budget)
                 call.touched(n.id)
             return card_result(call, "\n\n=====\n\n".join(parts),
                                list_payload(call, shown, f"{len(shown)} note{'s' if len(shown) != 1 else ''}"))
@@ -951,30 +1214,32 @@ def register(mcp, run, flask_app, cards=None):
     async def find_note(title: Annotated[str, Field(min_length=1, max_length=255,
                                                     description="The note's title, or part of it")],
                         ctx: Context = None) -> str:
-        """Find notes by title: exact matches (ignoring case) first, then titles containing the words. Use it when
-        the user names a note, e.g. "my packing list"."""
+        """Find notes by title: exact matches (ignoring case) first, then titles containing it, or else titles with most
+        of its words. Use it when the user names a note, e.g. "my packing list"."""
         def fn(call):
-            want = title.strip().lower()
-            notes, total = svc.search(call.user, title=title.strip(), archived=None, is_template=None, limit=50,
-                                      within_labels=call.labels)
-            exact = [n for n in notes if (n.title or "").strip().lower() == want]
-            rest = [n for n in notes if n not in exact]
-            if not notes:
-                words, _ = svc.search(call.user, text=title.strip(), archived=None, limit=10,
-                                      within_labels=call.labels)
-                if not words:
-                    return card_result(call, f"No note titled like \"{title}\".",
-                                       list_payload(call, [], f"“{title.strip()}”"))
-                return card_result(call, "No title matches; notes mentioning those words:\n\n"
-                                   + "\n".join(note_line(call, n) for n in words),
-                                   list_payload(call, words, f"“{title.strip()}”"))
-            call.count = len(exact) + len(rest[:10])
-            out = []
-            if exact:
-                out.append("Exact title match:\n" + "\n".join(note_line(call, n) for n in exact))
-            if rest:
-                out.append("Titles containing it:\n" + "\n".join(note_line(call, n) for n in rest[:10]))
-            return card_result(call, "\n\n".join(out), list_payload(call, exact + rest[:10], f"“{title.strip()}”"))
+            if not title.strip():
+                raise ToolError("Give a title, or part of one")
+            heading, most = f"“{title.strip()}”", 10
+            groups = [(name, ids) for name, ids in zip(
+                ("Exact title match", "Titles containing it", "No title has all of it; closest"),
+                _by_title(call, title)) if ids]
+            if not groups:
+                words, total = svc.search(call.user, text=title.strip(), archived=None, limit=most,
+                                          within_labels=call.labels)
+                call.count = len(words)
+                text = f"No note titled like \"{title}\"."
+                if words:
+                    text = "No title matches; notes mentioning those words:\n\n" \
+                        + "\n".join(note_line(call, n, title) for n in words) \
+                        + (f"\n- …and {total - most} more: use search_notes" if total > most else "")
+                return card_result(call, text, list_payload(call, words, heading))
+            shown = [i for _, ids in groups for i in ids[:most]]
+            notes = {n.id: n for n in prefetch_notes(Note.query.filter(Note.id.in_(shown)).all(), call.user)}
+            call.count = len(shown)
+            how = "give more of the title, or use search_notes"
+            text = "\n\n".join(f"{name}:\n" + _first(ids, lambda i: note_line(call, notes[i]), how, most)
+                               for name, ids in groups)
+            return card_result(call, text, list_payload(call, [notes[i] for i in shown], heading))
         return await run("find_note", "read", fn, client=client_of(ctx))
 
     @tool(annotations=READ, title="Show a note's links")
@@ -1026,46 +1291,45 @@ def register(mcp, run, flask_app, cards=None):
                 lines.append("\nMost connected:\n" + "\n".join(
                     f"- **{_title(m)}** · id `{m.id}` · {in_deg[m.id]} in, {out_deg[m.id]} out" for m in hubs))
             if orphans:
-                lines.append(f"\nNot linked to or from anything ({len(orphans)}):\n" + "\n".join(
-                    f"- {_title(m)} · id `{m.id}`" for m in orphans[:20])
-                    + (f"\n- …and {len(orphans) - 20} more" if len(orphans) > 20 else ""))
+                lines.append(f"\nNot linked to or from anything ({len(orphans)}):\n"
+                             + _first(orphans, lambda m: f"- {_title(m)} · id `{m.id}`", most=20))
             if wanted:
-                top = sorted(wanted.items(), key=lambda x: -x[1])[:20]
-                lines.append("\nLinks to notes that don't exist yet:\n" + "\n".join(
-                    f"- [[{t}]] ({c} link(s))" for t, c in top))
+                top = sorted(wanted.items(), key=lambda x: -x[1])
+                lines.append("\nLinks to notes that don't exist yet:\n"
+                             + _first(top, lambda x: f"- [[{x[0]}]] ({x[1]} link(s))", most=20))
             return "\n".join(lines)
         return await run("graph_overview", "read", fn)
 
     @tool(card=True, annotations=READ, title="Agenda")
     async def agenda(
-        start: Annotated[str | None, Field(description="ISO 8601; default the start of today (UTC)")] = None,
+        start: Annotated[str | None, Field(
+            description="ISO 8601 with the user's UTC offset, for example 2026-12-24T00:00:00+08:00, so that days are "
+                        "theirs; default the start of today")] = None,
         end: Annotated[str | None, Field(description="ISO 8601; default 7 days after start")] = None,
+        today: Annotated[str | None, Field(
+            description="The user's local date, YYYY-MM-DD; default today at start's offset")] = None,
         ctx: Context = None,
     ) -> str:
-        """What's on between two dates, like the Notes calendar: reminders due (with overdue ones flagged), open
-        checklist items due on those days, and notes created or edited in that time."""
+        """What's on between two dates, like the Notes calendar: reminders, open checklist items due on those days, and
+        notes created or edited in that time. When today is among them, what is overdue comes first (tasks due before
+        today, reminders of the last 30 days). Long lists are cut and say how to get the rest."""
         def fn(call):
-            now = utcnow()
-            s = _when(start, "start") or now.replace(hour=0, minute=0, second=0, microsecond=0)
-            e = _when(end, "end") or s + timedelta(days=7)
+            s, e = _when(start, "start"), _until(end, "end")
+            given = _zone(start) if _zone(start) is not None else _zone(end)
+            zone = given or timedelta()
+            # One of the two without an offset (end="2026-12-27") means the same clock as the other.
+            s, e = (at - zone if at and _zone(value) is None else at for at, value in ((s, start), (e, end)))
+            day = _day(today, "today") or (utcnow() + zone).date().isoformat()
+            s = s or parse_dt(day) - zone
+            e = e or s + timedelta(days=7)
             if e < s or e - s > timedelta(days=400):
                 raise ToolError("end must be after start, at most 400 days apart")
-            reminders, notes, tasks = _agenda_rows(call, s, e)
-            call.count = len(reminders) + len(notes) + len(tasks)
-            lines = [f"Agenda {iso(s)} to {iso(e)}"]
-            if reminders:
-                lines.append("\nReminders:\n" + "\n".join(
-                    note_line(call, n) + (" · OVERDUE" if mine(call, n).reminder_at < now else "") for n in reminders))
-            elif call.module_on("reminders"):
-                lines.append("\nNo reminders.")
-            if tasks:
-                lines.append("\nTasks due:\n" + "\n".join(_task_text(n, t) for n, t in tasks))
-            if notes:
-                lines.append(f"\nNotes created or edited ({len(notes)}):\n" + "\n".join(
-                    note_line(call, n) for n in notes[:50]) + ("\n…and more; narrow the dates." if len(notes) > 50
-                                                               else ""))
-            return card_result(call, "\n".join(lines),
-                               agenda_payload(call, s, e, reminders, notes, tasks) if call.cards else None)
+            due, notes = _due_tasks(call), _changed(call, s, e)
+            text = _agenda_text(call, s, e, day, zone, due, notes)
+            if given is None:
+                text += "\n\nGive start with the user's UTC offset to get their own days and times."
+            return card_result(call, text, agenda_payload(
+                call, s, e, _reminders(call, s, e), notes, _due_between(due, s, e)) if call.cards else None)
         return await run("agenda", "read", fn, client=client_of(ctx))
 
     @tool(card=True, annotations=READ, title="List tasks")
@@ -1080,8 +1344,8 @@ def register(mcp, run, flask_app, cards=None):
         ctx: Context = None,
     ) -> str:
         """Checklist items ("- [ ] ...") across the user's notes, like the Notes Tasks page: grouped Overdue, Today,
-        Tomorrow, Next 7 days, Later and No date. A due date is written in the item as 📅 YYYY-MM-DD. Each item
-        names its note and line; change one with replace_in_note on that note."""
+        Tomorrow, Next 7 days, Later and No date, without archived notes. A due date is written in the item as
+        📅 YYYY-MM-DD. Each item names its note and line; tick or date one with update_task."""
         def fn(call):
             day = _day(today, "today") or utcnow().date().isoformat()
             rows = _sort_tasks(_task_rows(call, status, label, query, _day(due_before, "due_before")), day)
@@ -1092,6 +1356,43 @@ def register(mcp, run, flask_app, cards=None):
             return card_result(call, _tasks_text(rows[:limit], day, len(rows)),
                                tasks_payload(call, rows[:limit], heading, day, len(rows), filters))
         return await run("list_tasks", "read", fn, client=client_of(ctx))
+
+    @tool(annotations=SET, title="Tick or date a task")
+    async def update_task(
+        note_id: NoteId,
+        text: Annotated[str, Field(min_length=1, max_length=10_000, description="The item as list_tasks shows it, "
+                                                                                "or its whole line in the note")],
+        line: Annotated[int | None, Field(
+            ge=0, description="Its line from list_tasks; needed when several items read the same")] = None,
+        done: Annotated[bool | None, Field(description="true ticks it, false unticks it")] = None,
+        due: Annotated[str | None, Field(description="YYYY-MM-DD, or 'none' to take the date away")] = None,
+    ) -> str:
+        """Tick or untick one checklist item, or set its due date. Safer than replace_in_note: it finds the item again
+        when the note has changed. A version of the note is saved first."""
+        if done is None and due is None:
+            raise ToolError("Give done or due")
+        clear = (due or "").strip().lower() == "none"
+        day = None if clear else _day(due, "due")
+
+        def fn(call):
+            n = _editable(call, note_id)
+            found = tk.find_item(n.content or "", line, text)
+            if not found:
+                raise ToolError(f"No checklist item in \"{_title(n)}\" reads \"{text.strip()[:200]}\". It may have "
+                                "changed: call list_tasks or get_note again.")
+            if line is None and len(found) > 1:
+                raise ToolError(f"{len(found)} items read like that, on lines "
+                                + ", ".join(str(t["line"]) for t in found[:20]) + ". Say which one with line.")
+            new, at, raw = n.content, found[0]["line"], found[0]["raw"]
+            if done is not None:
+                new, at, raw, _ = tk.toggle(new, at, raw, done)
+            if due is not None:
+                new, at, raw, _ = tk.set_due(new, at, raw, day)
+            if new != n.content:
+                svc.edit(call.user, n, {"content": new}, source=call.source)
+            call.touched(n.id)
+            return f"Line {at} of \"{_title(n)}\" now reads: {raw.strip()}"
+        return await run("update_task", "write", fn)
 
     # ---- notebooks -------------------------------------------------------------
 
@@ -1132,18 +1433,20 @@ def register(mcp, run, flask_app, cards=None):
         args = {"label": label, "title": title, "description": description, "slug": slug}
 
         def fn(call):
-            from app.social import _notebook_notes, create_notebook
-            from app.models import Notebook
+            from app.social import _notebook_notes, _notebook_url, create_notebook, new_notebook
             _label_in_scope(call, label.strip())
+            data = {k: v for k, v in args.items() if v is not None}
             if not check_confirm(flask_app, call, "publish_notebook", args, confirm_token):
-                probe = Notebook(user_id=call.user.id, label=label.strip())
-                names = [_title(n) for n in _notebook_notes(probe)]
+                nb = new_notebook(call.user, data)
+                notes = _notebook_notes(nb)
+                if not notes:
+                    raise ToolError(f"No note would show: none carries the label \"{label}\" (archived and locked notes "
+                                    "are never published)")
                 return needs_confirmation(
-                    call, f"This publishes the label \"{label}\" as a public notebook anyone with the link can read. "
-                          f"It would show {len(names)} note(s) now" + (": " + ", ".join(names[:15]) if names else "")
-                          + (" …" if len(names) > 15 else "") + ", and any note given this label later.",
-                    make_token(flask_app, call, "publish_notebook", args))
-            nb = create_notebook(call.user, {k: v for k, v in args.items() if v is not None})
+                    call, f"This publishes the label \"{label}\" as a public notebook that anyone can read at "
+                          f"{_notebook_url(call.user, nb)}. It would show {len(notes)} note(s) now: {_names(notes)}; and "
+                          "any note given this label later.", make_token(flask_app, call, "publish_notebook", args))
+            nb = create_notebook(call.user, data)
             call.summary = f"published notebook {nb.id}"
             return "Published:\n" + _nb_line(call, nb)
         return await run("publish_notebook", "share", fn)
@@ -1198,6 +1501,7 @@ def register(mcp, run, flask_app, cards=None):
         category: Annotated[Literal["work", "personal", "study", "planning", "other"] | None, Field()] = None,
         sort: Literal["popular", "new"] = "popular",
         limit: Annotated[int, Field(ge=1, le=30)] = 10,
+        cursor: Cursor = 0,
     ) -> str:
         """Search templates other Notes users have shared. Read one with get_marketplace_template and add it to
         the user's templates with install_template."""
@@ -1209,23 +1513,23 @@ def register(mcp, run, flask_app, cards=None):
                 q = q.filter(TemplateListing.category == category)
             q = q.order_by(TemplateListing.created_at.desc()) if sort == "new" else \
                 q.order_by(TemplateListing.installs.desc(), TemplateListing.created_at.desc())
-            items = q.limit(limit).all()
+            items = q.offset(cursor).limit(limit).all()
             call.count = len(items)
-            if not items:
-                return "No templates found."
-            return MARKET_NOTE + "\n\n" + "\n".join(_listing_line(i) for i in items)
+            page = _page(items, q.count(), cursor, "No templates found.", _listing_line, "template(s)")
+            return MARKET_NOTE + "\n\n" + page if items else page
         return await run("browse_marketplace", "read", fn)
 
     @tool(annotations=READ, title="Read a marketplace template")
-    async def get_marketplace_template(template_id: Annotated[str, Field(description="From browse_marketplace")]) \
-            -> str:
-        """Read one shared template in full."""
+    async def get_marketplace_template(template_id: Annotated[str, Field(description="From browse_marketplace")],
+                                       offset: Offset = 0) -> str:
+        """Read one shared template in full, in 20,000-character parts."""
         def fn(call):
             from app.marketplace import get_listing_for
             item = get_listing_for(call.user, template_id)
             return (MARKET_NOTE + "\n\n" + _listing_line(item) + ("\nlabels: " + ", ".join(item.tags)
                                                                    if item.tags else "")
-                    + "\n---\n" + (item.content or "")[:MAX_READ])
+                    + "\n---\n" + _part(item.content or "", offset,
+                                         f"get_marketplace_template(template_id=\"{item.id}\")"))
         return await run("get_marketplace_template", "read", fn)
 
     @tool(annotations=ADD, title="Install a marketplace template")
@@ -1259,16 +1563,18 @@ def register(mcp, run, flask_app, cards=None):
         args = {"note_id": note_id, "category": category, "description": description}
 
         def fn(call):
-            from app.marketplace import publish_listing
+            from app.marketplace import new_listing, publish_listing
             n = _readable(call, note_id, "owner")
             if svc.is_locked(n):
                 raise ToolError(LOCKED)
             call.touched(n.id)
+            data = {"note_id": n.id, "category": category, "description": description}
             if not check_confirm(flask_app, call, "publish_template", args, confirm_token):
+                new_listing(call.user, data)  # says now what would stop it
                 return needs_confirmation(call, f"This publishes \"{_title(n)}\" ({len(n.content or '')} chars) to "
                                                 f"the template marketplace, where every Notes user can read and copy "
                                                 f"it.", make_token(flask_app, call, "publish_template", args))
-            item = publish_listing(call.user, {"note_id": n.id, "category": category, "description": description})
+            item = publish_listing(call.user, data)
             call.summary = f"published template {item.id}"
             return "Published:\n" + _listing_line(item)
         return await run("publish_template", "share", fn)
@@ -1325,24 +1631,16 @@ def register(mcp, run, flask_app, cards=None):
                 return "No notes match."
             if total > 200:
                 raise ToolError(f"{total} notes match; narrow the query to 200 or fewer")
-            drop = {t.lower() for t in (remove_labels or [])}
-            plans = []
-            for n in notes:
-                if n.user_id != call.user.id:
-                    continue  # this tool changes only notes the user owns
-                data = {}
+            drop = {t.strip().lower() for t in (remove_labels or [])}
+            plans = []  # the notes it would change; only ones the user owns
+            for n in (n for n in notes if n.user_id == call.user.id):
+                tags = [t for t in n.tags if t.lower() not in drop]
+                tags += [t for t in (add_labels or []) if t.strip().lower() not in {x.lower() for x in tags}]
                 if add_labels or remove_labels:
-                    tags = [t for t in n.tags if t.lower() not in drop]
-                    tags += [t for t in (add_labels or []) if t.lower() not in {x.lower() for x in tags}]
                     _keep_in_scope(call, tags)
-                    if tags != n.tags:
-                        data["tags"] = tags
-                if set_archived is not None and bool(n.archived) != set_archived:
-                    data["archived"] = set_archived
-                if set_pinned is not None and bool(n.pinned) != set_pinned:
-                    data["pinned"] = set_pinned
-                if data:
-                    plans.append((n, data))
+                if (tags != n.tags or set_archived not in (None, bool(n.archived))
+                        or set_pinned not in (None, bool(n.pinned))):
+                    plans.append(n)
             if not plans:
                 return f"All {len(notes)} matching note(s) already look like that."
             changes = []
@@ -1354,16 +1652,16 @@ def register(mcp, run, flask_app, cards=None):
                 changes.append("archive" if set_archived else "unarchive")
             if set_pinned is not None:
                 changes.append("pin" if set_pinned else "unpin")
-            names = [_title(n) if not svc.is_locked(n) else "Locked note" for n, _ in plans]
-            if not check_confirm(flask_app, call, "update_notes_matching", args, confirm_token):
-                call.count = len(plans)
-                return needs_confirmation(call, f"This will {', '.join(changes)} on {len(plans)} note(s): "
-                                                + ", ".join(names[:25]) + (" …" if len(names) > 25 else "") + ".",
-                                          make_token(flask_app, call, "update_notes_matching", args))
-            for n, data in plans:
-                svc.edit(call.user, n, data)
-                call.touched(n.id)
+            shown = sorted(n.id for n in plans)
             call.count = len(plans)
+            if not check_confirm(flask_app, call, "update_notes_matching", args, confirm_token, shown):
+                again = "Other notes match by now than in the last preview. " if confirm_token else ""
+                return needs_confirmation(call, f"{again}This will {', '.join(changes)} on {len(plans)} note(s): "
+                                                f"{_names(plans)}.",
+                                          make_token(flask_app, call, "update_notes_matching", args, shown))
+            data = {k: v for k, v in (("archived", set_archived), ("pinned", set_pinned)) if v is not None}
+            svc.organise(call.user, plans, data, add_labels or (), remove_labels or ())
+            call.touched(*shown)
             return f"Changed {len(plans)} note(s): {', '.join(changes)}."
         return await run("update_notes_matching", "write", fn)
 
@@ -1520,18 +1818,20 @@ def register(mcp, run, flask_app, cards=None):
                   description="Every note under one label, as Markdown (up to 100,000 characters)")
     async def label_resource(name: str) -> str:
         def fn(call):
-            notes, _ = svc.search(call.user, label=name, archived=None, limit=200, within_labels=call.labels)
-            parts, size = [], 0
+            notes, total = svc.search(call.user, label=name, archived=None, limit=200, within_labels=call.labels)
+            parts, size, cut = [], 0, total > len(notes)
             for n in notes:
                 if svc.is_locked(n):
                     continue
-                block = f"# {_title(n)}\n(id {n.id}, updated {iso(n.updated_at)})\n\n{n.content or ''}\n"
+                block = f"# {_title(n)}\n(id {n.id}, edited {_edited(n)})\n\n{n.content or ''}\n"
                 if size + len(block) > 100_000:
-                    parts.append("[More notes not shown; use search_notes with this label.]")
+                    cut = True
                     break
                 parts.append(block)
                 size += len(block)
             call.count = len(parts)
+            if cut:
+                parts.append("[More notes not shown; use search_notes with this label.]")
             return "\n---\n\n".join(parts) or f"No notes under \"{name}\"."
         return await run("read_resource", "read", fn)
 
@@ -1549,8 +1849,8 @@ def register(mcp, run, flask_app, cards=None):
     def weekly_review() -> str:
         """Notes changed and reminders due in the last and next 7 days."""
         return ("Give me a weekly review of my notes. Use search_notes with an empty query and updated_after set "
-                "to 7 days ago, and list_reminders from 7 days ago to 7 days ahead. Group what changed by label, list reminders that are overdue or coming "
-                "up, and suggest up to five follow-ups. Do not change any notes.")
+                "to 7 days ago, and list_reminders from 7 days ago to 7 days ahead. Group what changed by label, list "
+                "reminders that are overdue or coming up, and suggest up to five follow-ups. Do not change any notes.")
 
     @mcp.prompt(title="Turn a note into a checklist")
     def notes_to_checklist(note_id: str) -> str:
@@ -1580,7 +1880,8 @@ def register(mcp, run, flask_app, cards=None):
     @mcp.prompt(title="Daily plan")
     def daily_plan() -> str:
         """Plan today from reminders and recent notes."""
-        return ("Use agenda for today to see reminders (including overdue ones) and notes edited recently. "
+        return ("Use agenda, with start set to today at 00:00 with my UTC offset and end a day later, to see what is "
+                "overdue, today's reminders and tasks, and notes edited today. "
                 "Suggest a short plan for today: what's due, what's overdue, and up to three things to follow up "
                 "on, citing note titles. Do not change any notes unless I ask.")
 

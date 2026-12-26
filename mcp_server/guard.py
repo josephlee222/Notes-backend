@@ -3,6 +3,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import secrets
 import threading
 import time
 from collections import defaultdict, deque
@@ -37,6 +38,8 @@ class Call:
         self.note_ids, self.count, self.summary, self.outcome = [], 0, None, "ok"
         # Labels this connection is limited to (None: every note the user can see).
         self.labels = grant.label_limit
+        # The confirm_token this call was made with, spent once the call has done its work (see check_confirm).
+        self.confirmed = None
         # cards: this call may return an interactive card (every switch is on and the app can show it).
         # view: the card it returned, recorded in the audit log.
         self.cards, self.view = cards, None
@@ -214,16 +217,20 @@ def make_runner(flask_app):
                         db.session.rollback()
                         _audit(user.id, grant, tool, kind, "error", call, summary=str(e), ip=ip, started=started)
                         raise
-                    except APIError as e:
+                    except (APIError, OverflowError) as e:
+                        # (OverflowError: an id, a cursor or a date further out than the database can count)
+                        message = e.message if isinstance(e, APIError) else "A number or date in this call is too large"
                         db.session.rollback()
-                        _audit(user.id, grant, tool, kind, "error", call, summary=e.message, ip=ip, started=started)
-                        raise ToolError(e.message)
+                        _audit(user.id, grant, tool, kind, "error", call, summary=message, ip=ip, started=started)
+                        raise ToolError(message)
                     except Exception:
                         db.session.rollback()
                         log.exception("MCP tool %s failed", tool)
                         _audit(user.id, grant, tool, kind, "error", call, summary="internal error", ip=ip,
                                started=started)
                         raise
+                    if call.confirmed:
+                        _spend(call.confirmed)
                     _audit(user.id, grant, tool, kind, call.outcome, call, ip=ip, started=started)
                     return result
                 finally:
@@ -238,6 +245,17 @@ def make_runner(flask_app):
 
 # ---- confirmation tokens -----------------------------------------------------
 
+_spent = {}  # tokens that did their work: {id: when it is too old to be sent again} (one process, so memory will do)
+
+
+def _spend(token_id):
+    now = time.monotonic()
+    with _mutex:
+        for old in [t for t, until in _spent.items() if until < now]:
+            del _spent[old]
+        _spent[token_id] = now + CONFIRM_SECONDS
+
+
 def _serializer(flask_app):
     return URLSafeTimedSerializer(flask_app.config["SECRET_KEY"], salt="mcp-confirm")
 
@@ -246,12 +264,16 @@ def _digest(tool, args):
     return hashlib.sha256(json.dumps([tool, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
-def confirm_token(flask_app, call, tool, args):
-    return _serializer(flask_app).dumps({"g": call.grant.id, "h": _digest(tool, args)})
+def confirm_token(flask_app, call, tool, args, shown=None):
+    return _serializer(flask_app).dumps({"g": call.grant.id, "h": _digest(tool, args), "s": _digest(tool, shown),
+                                         "n": secrets.token_urlsafe(6)})
 
 
-def check_confirm(flask_app, call, tool, args, token):
-    """True if token confirms exactly this call (same grant, tool and arguments, under 5 minutes old)."""
+def check_confirm(flask_app, call, tool, args, token, shown=None):
+    """True if token confirms exactly this call: same grant, tool and arguments, under 5 minutes old, not used yet.
+
+    shown: what the preview named (say, the ids of the notes a search found). If that is something else by now the
+    answer is False, so the tool shows a new preview: nobody has agreed to this one."""
     if not token:
         return False
     try:
@@ -261,6 +283,12 @@ def check_confirm(flask_app, call, tool, args, token):
                         "preview, and confirm with the user.")
     if data.get("g") != call.grant.id or data.get("h") != _digest(tool, args):
         raise ToolError("confirm_token does not match these arguments. Call again without it to get a new preview.")
+    if data.get("n") in _spent:
+        raise ToolError("That confirm_token was used already and its change was made. To do it again, call without it "
+                        "to get a new preview, and confirm with the user.")
+    if data.get("s") != _digest(tool, shown):
+        return False
+    call.confirmed = data["n"]
     return True
 
 

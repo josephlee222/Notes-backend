@@ -139,32 +139,43 @@ def _slug_taken():
     return err
 
 
-def add_notebook(user, label, slug, title="", description="", published_at=None):
-    """Publish label at slug, or at the next free address after it (recipes-2). Caller commits."""
+def _notebook(user, label, slug, title="", description="", published_at=None):
+    """An unsaved notebook of label at slug, or at the next free address after it (recipes-2)."""
     taken = {nb.slug for nb in user.notebooks}
     if len(taken) >= 50:
         raise APIError("You can publish at most 50 notebooks", 400)
     free = next(s for s in (slug, *(f"{slug[:70].strip('-')}-{n}" for n in range(2, 60))) if s not in taken)
-    nb = Notebook(user_id=user.id, label=label, slug=free, title=title[:255] or label.split("/")[-1],
-                  description=description[:2000], published_at=published_at or utcnow())
+    return Notebook(user_id=user.id, label=label, slug=free, title=title[:255] or label.split("/")[-1],
+                    description=description[:2000], published_at=published_at or utcnow())
+
+
+def add_notebook(user, label, slug, title="", description="", published_at=None):
+    """Publish label at slug, or at the next free address after it. Caller commits."""
+    nb = _notebook(user, label, slug, title, description, published_at)
     db.session.add(nb)
     db.session.flush()
     return nb
 
 
-def create_notebook(user, data):
+def new_notebook(user, data):
+    """The notebook create_notebook would save, with every check made (AI apps show a preview first)."""
     label = str(data.get("label") or "").strip()[:MAX_LABEL]
     if not label:
         raise APIError("label is required")
     given = _clean_slug(data["slug"]) if data.get("slug") else None
     slug = given or slugify(label)
-    write_lock()
     # Without an address given the next free one will do: 仕事 and 会議 both start from "notebook". Not for the same label
     # a second time, though.
     if any(nb.slug == given if given else nb.slug.startswith(slug) and nb.label.lower() == label.lower()
            for nb in user.notebooks):
         raise _slug_taken()
-    nb = add_notebook(user, label, slug, str(data.get("title") or "").strip(), str(data.get("description") or ""))
+    return _notebook(user, label, slug, str(data.get("title") or "").strip(), str(data.get("description") or ""))
+
+
+def create_notebook(user, data):
+    write_lock()
+    nb = new_notebook(user, data)
+    db.session.add(nb)
     db.session.commit()
     return nb
 
