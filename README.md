@@ -35,7 +35,7 @@ pip install pytest && pytest -q
 | `DEFAULT_STORAGE_QUOTA_MB` | `100` | Image quota for new users; `0` = unlimited. |
 | `FRONTEND_URL` | `https://notes.cat2.link` | Used for share links (`/s/<share_id>`). |
 | `TRASH_RETENTION_DAYS` | `30` | Deleted notes are purged after this. |
-| `UNUSED_FILES_DAYS` | `30` | Uploads that nothing has used for this many days are deleted (see [Unused files](#unused-files)). `0` turns it off. |
+| `UNUSED_FILES_DAYS` | `30` | Uploads that nothing has used for this many days are deleted (see [Unused files](#unused-files)); at least 7. `0` turns it off. |
 | `VERSION_INTERVAL_SECONDS` / `MAX_VERSIONS_PER_NOTE` | `300` / `50` | Version history throttle and cap. |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web Push keys. Generate with `flask generate-vapid`. |
 | `VAPID_SUBJECT` | `https://notes.cat2.link` | `mailto:` or https contact for push services. |

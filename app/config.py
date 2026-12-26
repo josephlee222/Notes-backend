@@ -48,8 +48,11 @@ class Config:
     # has a time from before it, but wasn't there to be seen yet.
     SYNC_OVERLAP = float(os.environ.get("SYNC_OVERLAP", "10"))
     TRASH_RETENTION_DAYS = int(os.environ.get("TRASH_RETENTION_DAYS", "30"))
-    # Uploads that nothing has used for this many days are deleted (app/file_uses.py); 0 keeps them for ever.
+    # Uploads that nothing has used for this many days are deleted (app/file_uses.py); 0 keeps them for ever. At least 7:
+    # for that long a device may still put an upload in the note it was made for (uploads/store.js in the web app).
     UNUSED_FILES_DAYS = int(os.environ.get("UNUSED_FILES_DAYS", "30"))
+    if UNUSED_FILES_DAYS > 0:
+        UNUSED_FILES_DAYS = max(UNUSED_FILES_DAYS, 7)
     VERSION_INTERVAL_SECONDS = int(os.environ.get("VERSION_INTERVAL_SECONDS", "300"))
     MAX_VERSIONS_PER_NOTE = int(os.environ.get("MAX_VERSIONS_PER_NOTE", "50"))
     VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "")
