@@ -157,12 +157,12 @@ def test_marketplace(client, user_h, admin_h):
 
 def test_backups(app, client, admin_h, user_h, tmp_path):
     bdir = tmp_path / "backups"
-    app.config.update(BACKUP_DIR=str(bdir), BACKUP_KEEP=2)
+    app.config.update(BACKUP_DIR=str(bdir), BACKUP_KEEP=2, BACKUP_ENABLED=False)
     _note(client, user_h, title="keep me")
     up1 = client.post("/api/uploads", headers=user_h, data={"file": (_png(), "p.png")},
                       content_type="multipart/form-data").get_json()
     s = client.get("/api/admin/backups", headers=admin_h).get_json()
-    assert s["destination"] == "local" and s["last"] is None and s["enabled"]
+    assert s["destination"] == "local" and s["last"] is None and not s["enabled"]
     assert client.get("/api/admin/backups", headers=user_h).status_code == 403
     assert client.post("/api/admin/backups/run", headers=admin_h).status_code == 202
     assert client.post("/api/admin/backups/run", headers=admin_h).status_code == 409
@@ -193,6 +193,7 @@ def test_backups(app, client, admin_h, user_h, tmp_path):
     assert len([f for f in os.listdir(bdir) if f.endswith(".tar.gz")]) == 2
     assert os.listdir(bdir / "uploads") == [up2["filename"]]
     # nightly schedule runs once in its hour
+    app.config["BACKUP_ENABLED"] = True
     with app.app_context():
         at = utcnow().replace(hour=app.config["BACKUP_HOUR_UTC"])
         assert maybe_run_backups(now=at) == 1
@@ -201,7 +202,7 @@ def test_backups(app, client, admin_h, user_h, tmp_path):
 
 def test_backup_keeps_shared_upload_once(app, client, admin_h, user_h, tmp_path):
     bdir = tmp_path / "b"
-    app.config.update(BACKUP_DIR=str(bdir), BACKUP_KEEP=5)
+    app.config.update(BACKUP_DIR=str(bdir), BACKUP_KEEP=5, BACKUP_ENABLED=False)
     up = client.post("/api/uploads", headers=user_h, data={"file": (_png(), "p.png")},
                      content_type="multipart/form-data").get_json()
     import time

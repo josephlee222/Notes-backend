@@ -12,7 +12,7 @@ from flask import current_app
 from ..extensions import db, write_lock
 from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComment, NotePresence, NoteVersion, User,
                       iso, new_share_id, prefetch_notes, utcnow)
-from ..utils import APIError
+from ..utils import APIError, write_upload
 
 
 def _json_like(value):
@@ -462,12 +462,7 @@ def save_upload(user, stream, original_name, allow_files=False):
     folder = current_app.config["UPLOAD_FOLDER"]
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, filename)
-    with open(path, "wb") as f:
-        while True:
-            chunk = stream.read(1024 * 1024)
-            if not chunk:
-                break
-            f.write(chunk)
+    write_upload(stream, path)
     dims = measure(path) if mime.startswith("image/") else None
     img = Image(
         id=image_id, user_id=user.id, filename=filename,

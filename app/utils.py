@@ -3,6 +3,7 @@ from functools import wraps
 
 import ipaddress
 import os
+import shutil
 
 from datetime import timedelta
 
@@ -136,6 +137,19 @@ def parse_quota(data):
             raise APIError("storage_quota_mb must be a non-negative number or null")
         return True, int(v * 1024 * 1024)
     return False, None
+
+
+def write_upload(stream, path):
+    """Write an uploaded file: under a temporary name first, so nothing (a backup, say) ever finds half of it."""
+    part = path + ".part"
+    try:
+        with open(part, "wb") as f:
+            shutil.copyfileobj(stream, f, 1024 * 1024)
+        os.replace(part, path)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
 
 
 def delete_user_files(user):

@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import stat
 import zipfile
 
@@ -116,6 +117,38 @@ def test_updates_keep_one_version_to_undo(client, admin_h, app):
     assert entry["custom"]["version"] == "1.1.0" and entry["custom"]["can_undo"] is False
     assert sorted(os.listdir(root)) == ["1.1.0"]
     assert client.post("/api/admin/modules/packages/kanban/undo", headers=admin_h).status_code == 409
+
+
+def test_missing_files_come_back_with_the_same_zip(client, admin_h, user_h, app):
+    """After restoring a backup from before modules were in them: the module is known, its folder is gone."""
+    old, new = package(), package(manifest(version="1.1.0"))
+    for data in (old, new):
+        assert install(client, admin_h, data).status_code == 201
+    client.put("/api/admin/modules/kanban", headers=admin_h, json={"policy": "always_on"})
+    assert client.post("/api/modules/kanban/consent", headers=user_h, json={"allow": True}).status_code == 200
+    shutil.rmtree(app.config["MODULES_DIR"])
+
+    def admins():
+        return next(m for m in client.get("/api/admin/modules", headers=admin_h).get_json() if m["id"] == "kanban")
+
+    m = admins()
+    assert m["custom"]["files_missing"] is True and m["custom"]["can_undo"] is False
+    mine = me_module(client, user_h, "kanban")
+    assert mine["enabled"] and "base" not in mine["custom"]  # the apps say it can't be opened
+    r = client.post("/api/admin/modules/packages/kanban/undo", headers=admin_h)
+    assert r.status_code == 409 and "missing" in r.get_json()["error"]
+
+    assert install(client, admin_h, new).status_code == 201
+    m = admins()
+    assert m["custom"]["files_missing"] is False and m["custom"]["version"] == "1.1.0" and m["policy"] == "always_on"
+    assert client.get("/kanban/1.1.0/index.html", headers=HOST).status_code == 200
+    mine = me_module(client, user_h, "kanban")
+    assert mine["custom"]["base"] and mine["custom"]["granted"] == ["notes.read"]
+    assert install(client, admin_h, new).status_code == 422  # nothing missing: an installed version stays as it is
+
+    assert install(client, admin_h, old).status_code == 201  # the version to go back to, too
+    m = admins()
+    assert m["custom"]["version"] == "1.1.0" and m["custom"]["can_undo"] is True
 
 
 def test_zipped_folder_is_accepted(client, admin_h):

@@ -23,7 +23,7 @@ pip install pytest && pytest -q
 | Variable | Default | Notes |
 |---|---|---|
 | `SECRET_KEY` / `JWT_SECRET_KEY` | dev value | **Set a long random value in production** (`openssl rand -hex 32`). The container doesn't start with the built-in value, because anyone can read it here; it warns about one shorter than 32 characters. If only one is set, it is used for both. |
-| `DATA_DIR` | `./data` (`/data` in Docker) | Holds `notes.db` and `uploads/`. Mount as a volume. |
+| `DATA_DIR` | `./data` (`/data` in Docker) | Holds `notes.db`, `uploads/` and `modules/`. Mount as a volume. |
 | `DATABASE_URL` | `sqlite:///$DATA_DIR/notes.db` | |
 | `UPLOAD_FOLDER` | `$DATA_DIR/uploads` | |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | unset | Creates the first admin at startup **only if no admin exists**. |
@@ -41,9 +41,9 @@ pip install pytest && pytest -q
 | `REMINDER_POLL_SECONDS` | `30` | How often the worker checks for due reminders. |
 
 | `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). |
-| `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB and uploads. |
+| `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB, uploads and custom modules. |
 | `BACKUP_DIR` | `$DATA_DIR/backups` | Where archives are written (`/backups` volume in production). |
-| `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep. |
+| `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep (the newest ones, and the last one of each of that many days). |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
 
 | `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. The per-username count is per address, so guesses from elsewhere can't lock the owner out. |
@@ -75,11 +75,41 @@ The container runs two supervised background workers (restarted automatically if
 `flask worker main` (reminders, trash purge) and `flask worker slow` (OCR, backups), so long jobs never delay
 reminders. `/api/health` includes `workers: {main, slow}` with heartbeat age.
 
-Backups are deduplicated: each nightly archive holds only the DB snapshot and an `uploads-manifest.txt`;
-images are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept archive references them.
+### Backups
 
-To restore a backup: stop the app, extract the archive, copy `notes.db` into the `/data` volume, copy the files
-listed in `uploads-manifest.txt` from `$BACKUP_DIR/uploads/` into `/data/uploads/`, and start the app again.
+Backups are deduplicated: each nightly archive holds only the DB snapshot, the files of the installed custom modules
+(`modules/`) and an `uploads-manifest.txt`; uploads are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept
+archive references them. The snapshot is checked (`PRAGMA quick_check`) before it counts as a backup, and a backup only
+starts with enough free space. A nightly backup that fails is tried again every 30 minutes, up to 5 times; one missed
+because the server was down runs when it is back. The Admin page warns when the last good one is over 36 hours old.
+
+To restore one, in a shell in the app's container (Coolify: Terminal):
+
+```sh
+flask restore-backup                                      # lists the backups
+flask restore-backup notes-backup-20261224-180003.tar.gz  # checks it and prepares everything in /data/restore
+```
+
+Then stop the app and start it again within a day. `entrypoint.sh` puts the prepared data in place before anything opens
+the database, brings an older database up to date (a backup from a newer version is refused) and logs
+`[restore] ... is in place`. Use Stop and then Start: a restart or update that starts the new container while the old one
+is still running does not swap anything, and says so in the log.
+
+- If the server stops half-way through the swap, the next start finishes it; if a file can't be moved, everything is put back.
+- The data from before is kept in `/data/before-restore-<time>/`, so there must be room for both.
+  `flask restore-backup --undo` and a stop and start go back to it. It is deleted by the first good backup after 14 days.
+- Devices that are signed in get the restored notes the next time they sync. A note made after the backup stays on the
+  devices that have it, and is saved to the server again when it is edited there.
+- `SECRET_KEY`, `JWT_SECRET_KEY` and the VAPID keys are only in the environment, not in a backup. Keep a copy: with
+  other keys everyone is signed out, and reminders have to be turned on again on each device.
+- If the app no longer starts, run the command in a container of its own with the same volumes and settings, then start the app:
+  `docker run --rm -v <data volume>:/data -v <backup volume>:/backups -e BACKUP_DIR=/backups --entrypoint flask <image> restore-backup <name>`
+- On a new server, copy the old `$BACKUP_DIR` (or the bucket, which has the same layout) into the new one first.
+
+By hand, with the app stopped: **delete `/data/notes.db`, `/data/notes.db-wal` and `/data/notes.db-shm`** (or move them
+away; SQLite would replay an old `-wal` file into the restored database and damage it), extract the archive's `notes.db`
+and `modules/` into `/data`, copy the files listed in `uploads-manifest.txt` from `$BACKUP_DIR/uploads/` into
+`/data/uploads/`, and start the app.
 
 Admin from the CLI: `flask create-admin <username>` (prompts for a password).
 
@@ -252,7 +282,7 @@ Hidden templates disappear from browsing for everyone but their author and admin
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/admin/backups` | `{enabled, destination, off_server, schedule, hour_utc, keep, last: {at, status, size, error, ...}, last_success_at, pending, history}` |
+| GET | `/api/admin/backups` | `{enabled, destination, off_server, schedule, hour_utc, keep, last: {at, status, size, error, ...}, last_success_at, overdue, pending, history}`. `overdue`: automatic backups are on and the last good one is over 36 h old |
 | POST | `/api/admin/backups/run` | 202 queued run (the worker starts it within ~30 s); 409 if one is already queued/running |
 
 ### Collaboration
@@ -621,7 +651,9 @@ Admins install modules made outside the app from a zip (`app/modules/custom`): `
 `DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
 `hostApi`, entry, icon, permissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
 types, file count and unpacked size are checked, and nothing in it runs on the server. Files go to
-`MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept.
+`MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
+version's files are missing, it has no `base`, Admin lists it with `files_missing`, and installing the same zip again
+brings the files back with everything else as it was.
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
 version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
 the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new

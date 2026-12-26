@@ -1,3 +1,5 @@
+import os
+
 import click
 from flask import current_app
 
@@ -93,6 +95,54 @@ def register_cli(app):
 
         logging.basicConfig(level=logging.INFO, format=f"[worker:{kind}] %(levelname)s %(message)s")
         run_worker(kind)
+
+    @app.cli.command("restore-backup")
+    @click.argument("name", required=False)
+    @click.option("--undo", is_flag=True, help="Go back to the data from before the last restore.")
+    @click.option("--cancel", is_flag=True, help="Forget a restore that is prepared but hasn't happened yet.")
+    def restore_backup(name, undo, cancel):
+        """Prepare restoring backup NAME. It happens at the next start; without NAME, lists the backups."""
+        from . import backups, restore
+
+        if cancel:
+            click.echo("Cancelled." if restore.cancel() else "There was no restore to cancel.")
+            return
+        if not name and not undo:
+            folder = app.config["BACKUP_DIR"]
+            for archive in backups.archives(folder):
+                size = os.path.getsize(os.path.join(folder, archive))
+                click.echo(f"{archive}  {size / 1e6:.1f} MB")
+            click.echo(f"Backups in {folder}. To restore one: flask restore-backup <name>")
+            if restore.prepared():
+                click.echo(f"{restore.prepared()['source']} is ready and is put in place at the next start.")
+            return
+        try:
+            found = restore.prepare_undo() if undo else restore.prepare(name)
+        except restore.RestoreError as e:
+            raise click.ClickException(f"{e}. Nothing has changed.") from None
+        click.echo(f"{found['archive']} is fine: {found['notes']} notes, {found['users']} accounts, {found['files']} "
+                   f"files, custom modules: {', '.join(found['modules']) or 'none'}.")
+        if found["missing"]:
+            click.echo(f"{len(found['missing'])} files are missing or incomplete in it: {', '.join(found['missing'])}")
+        click.echo("Nothing has changed yet. To put it in place, stop the app and start it again within a day. (An "
+                   "update that starts the new copy before the old one has stopped leaves everything as it is.) "
+                   "To cancel: flask restore-backup --cancel")
+        click.echo(f"The data in use until then will be kept in {found['kept']} for {restore.KEEP_DAYS} days. "
+                   "To go back to it: flask restore-backup --undo")
+
+    @app.cli.command("restore-swap")
+    def restore_swap():
+        """Put a prepared restore in place. Only entrypoint.sh runs this, while nothing has the database open."""
+        from . import restore
+
+        plan = restore.swap()
+        if plan is None:
+            click.echo("[restore] Nothing to restore.")
+        elif plan.get("error"):
+            click.echo(f"[restore] {plan['source']} was NOT put in place. {plan['error']} Starting with the current "
+                       "data.", err=True)
+        else:
+            click.echo(f"[restore] {plan['source']} is in place. The data from before is in {plan['kept']}.")
 
     @app.cli.command("generate-vapid")
     def generate_vapid():

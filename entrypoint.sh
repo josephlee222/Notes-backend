@@ -2,6 +2,11 @@
 set -e
 # Not with the public built-in SECRET_KEY.
 flask check-config
+# A backup prepared with `flask restore-backup` takes the place of the current data here, before anything opens it.
+# If it stops half-way, the next start finishes it (app/restore.py).
+if [ -f "${DATA_DIR:-/data}/restore/ready.json" ]; then
+  flask restore-swap
+fi
 mkdir -p "${DATA_DIR:-/data}/uploads"
 # "heads": the core branch and every module's branch (app/modules/<id>/migrations).
 flask db upgrade heads
