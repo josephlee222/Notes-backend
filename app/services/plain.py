@@ -160,6 +160,17 @@ _BAR = re.compile(r"(?<!\\)\|")
 _LONG = 5000  # letters of a line that count: nothing shows more of one
 
 
+# Settings at the top of a note (front matter: lines like "title: x" between two lines of three dashes) aren't its text.
+# The same rule as the web app's (src/markdown/frontMatter.js).
+_SETTING = r"(?:[^\s#:-](?:[^\r\n:]|:(?![ \t\r\n]))*:(?=[ \t\r\n])[^\r\n]*|- [^\r\n]*|[ \t]+\S[^\r\n]*|#[^\r\n]*|[\]}][^\r\n]*)\r?\n"
+_FRONT = re.compile(rf"---[ \t]*\r?\n(?=[^\s#:-])(?:{_SETTING})+---[ \t]*(?=\r?\n|\Z)")
+
+
+def without_front_matter(content):
+    front = content.startswith("---") and _FRONT.match(content)
+    return content[front.end():] if front else content
+
+
 def _is_line(line):
     """A line across the page, a table's divider, the fence of a formula."""
     return line == "$$" or ("-" in line and not line.strip("-|: \t")) or bool(_ACROSS.fullmatch(line))
@@ -169,7 +180,7 @@ def plain_lines(content, todo=True, tables=True, numbers=False):
     """The lines of a note that say something, one after another, as plain text without pictures, code blocks and the due
     dates of checklist items. todo: those items too; numbers: numbered ones keep theirs."""
     fenced = False
-    for line in (content or "").split("\n"):
+    for line in without_front_matter(content or "").split("\n"):
         if tasks.FENCE.match(line):
             fenced = not fenced
             continue

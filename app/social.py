@@ -13,7 +13,7 @@ from .labels import MAX_LABEL, has_label, labelled, under
 from .models import Note, NoteComment, Notebook, iso, prefetch_notes, utcnow
 from .notes import WIKI_LINK, _accessible_query, _get_note, _touch, mine_col, with_personal
 from .modules import enabled as modules_enabled, requires_module
-from .services.plain import plain_snippet, without_addresses
+from .services.plain import plain_snippet, without_addresses, without_front_matter
 from .utils import APIError, client_ip, find_user, login_required, parse_dt
 
 bp = Blueprint("social", __name__, url_prefix="/api")
@@ -292,7 +292,7 @@ def _preview(content, max_chars=600, max_lines=10):
     """The first lines of a note, about 600 characters at most, for the web app to draw as a card. Markdown still, but
     without the addresses of links and pictures, which can be longer than all the text, and cut between two words."""
     out, room = [], max_chars
-    for line in (content or "").split("\n", max_lines)[:max_lines]:
+    for line in without_front_matter(content or "").lstrip("\n").split("\n", max_lines)[:max_lines]:
         line = without_addresses(line)
         out.append(line if len(line) <= room else line[:room].rpartition(" ")[0] or line[:room])
         room -= len(line) + 1

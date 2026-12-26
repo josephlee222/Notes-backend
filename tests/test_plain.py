@@ -24,6 +24,9 @@ def test_start_of_a_note():
     assert plain_snippet("See [[Hotel notes]] and [[Hotel notes|our hotel]]") == "See Hotel notes and our hotel"
     assert plain_snippet("> 1. **重要：**必ず読む\n\\- $5 and $12, 3\\*4\\\n***") == "重要：必ず読む · - $5 and $12, 3*4"
     assert plain_snippet("") == plain_snippet(None) == ""
+    # Settings at the top (front matter) aren't text; a rule, text and a rule are.
+    assert plain_snippet("---\ntitle: Trip\ntags:\n  - a\nurl: http://x\n---\n# Day 1") == "Day 1"
+    assert plain_snippet("---\nHello there\n---\nmore") == "Hello there · more"
     long = plain_snippet("word " * 100, 50)
     assert len(long) == 51 and long.endswith("…")
 
