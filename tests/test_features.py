@@ -4,6 +4,7 @@ import zipfile
 from datetime import timedelta
 from unittest import mock
 
+import pytest
 from PIL import Image
 
 from app.extensions import db
@@ -137,6 +138,37 @@ def test_export_import(client, user_h):
     assert r.get_json() == {"imported": 1}
     titles = {n["title"] for n in client.get("/api/notes", headers=user_h).get_json()["notes"]}
     assert "Plain title" in titles
+
+
+def _import(client, headers, *files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, text in files:
+            zf.writestr(name, text)
+    return client.post("/api/import", headers=headers, data={"file": (io.BytesIO(buf.getvalue()), "notes.zip")},
+                       content_type="multipart/form-data")
+
+
+@pytest.mark.parametrize("bad", ["2020-13-45", "2020-02-30 10:00:00", "soon", '"99/99/9999"', "0x_",
+                                 '"0001-01-01T00:00:00+14:00"', '"9999-12-31T23:59:59-12:00"', "[1, 2]"])
+def test_import_ignores_a_date_that_does_not_exist(client, user_h, bad):
+    # One such file used to fail the whole import, or to lose the note's title and labels with the date.
+    r = _import(client, user_h,
+                ("bad.md", f"---\ntitle: Bad date\ntags: [home]\ncreated_at: {bad}\nreminder_at: {bad}\n---\n\ntext"),
+                ("good.md", "---\ntitle: Good date\ncreated_at: 2024-03-05 10:00:00\n---\n\ntext"))
+    assert (r.status_code, r.get_json()) == (200, {"imported": 2})
+    notes = {n["title"]: n for n in client.get("/api/notes", headers=user_h).get_json()["notes"]}
+    assert notes["Good date"]["created_at"].startswith("2024-03-05T10:00:00")
+    if bad != "0x_":  # not YAML at all: the text is kept, the front matter isn't read
+        assert notes["Bad date"]["tags"] == ["home"] and notes["Bad date"]["content"] == "text"
+        assert notes["Bad date"]["reminder_at"] is None
+        assert notes["Bad date"]["created_at"] == notes["Bad date"]["updated_at"]  # when it was imported
+
+
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-12:00"])
+def test_a_date_out_of_range_is_refused(client, user_h, value):
+    r = client.post("/api/notes", headers=user_h, json={"title": "x", "reminder_at": value})
+    assert (r.status_code, r.get_json()["error"]) == (400, "Invalid reminder_at")
 
 
 def test_quota(client, admin_h, user_h):

@@ -33,10 +33,10 @@ def parse_dt(value, field="timestamp"):
         raise APIError(f"Invalid {field}")
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError):  # also a first or last year that the offset takes out of range
         raise APIError(f"Invalid {field}")
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
     return dt
 
 

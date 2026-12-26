@@ -69,12 +69,26 @@ def export_notes(user):
     return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=f"notes-export-{stamp}.zip")
 
 
+class _FrontMatter(yaml.SafeLoader):
+    """YAML where a date that doesn't exist (2020-13-45) stays the text it is, instead of failing the import."""
+
+
+def _date(loader, node):
+    try:
+        return loader.construct_yaml_timestamp(node)
+    except ValueError:
+        return loader.construct_scalar(node)
+
+
+_FrontMatter.add_constructor("tag:yaml.org,2002:timestamp", _date)
+
+
 def _parse_md(text, filename):
     meta = {}
     m = FRONT_MATTER.match(text)
     if m:
         try:
-            meta = yaml.safe_load(m.group(1)) or {}
+            meta = yaml.load(m.group(1), Loader=_FrontMatter) or {}
             if not isinstance(meta, dict):
                 meta = {}
         except (yaml.YAMLError, ValueError, RecursionError):  # ValueError: a date like 2024-02-31
