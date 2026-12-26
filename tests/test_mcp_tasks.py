@@ -1,5 +1,9 @@
 """Phase 2 cards: list_tasks and the tasks card, the agenda card, and their card actions."""
+import json
 from datetime import timedelta
+from pathlib import Path
+
+import pytest
 
 from app import tasks as tk
 from app.models import iso, utcnow
@@ -21,6 +25,21 @@ def test_parser_matches_the_web_app():
     assert [tk.group(d, today) for d in (None, "2026-12-09", today, "2026-12-12", "2026-12-18", "2026-12-19")] == \
         ["none", "overdue", "today", "tomorrow", "week", "later"]
     assert tk.counts(TRIP) == {"done": 1, "total": 5}
+
+
+@pytest.mark.parametrize("content, found", json.loads((Path(__file__).parent / "task_cases.json").read_text("utf-8")))
+def test_tasks_are_those_of_the_web_app(content, found):
+    # (The same cases as the web app's: Notes-frontend src/tasks.cases.json.)
+    assert [[t["line"], t["done"], t["text"], t["due"], t["parent_text"]] for t in tk.tasks_in(content)] == found
+
+
+def test_a_date_is_changed_where_it_stands():
+    def to(line, due):
+        return tk.set_due(line, 0, line, due)[2]
+    assert to("- [ ] pay due:2026-01-02 for **it**", "2026-02-02") == "- [ ] pay 📅 2026-02-02 for **it**"
+    # (The first date is the one that counts: the other one doesn't take its place.)
+    assert to("- [ ] a 📅 2026-01-02 or 📅 2026-01-05", "2026-02-02") == "- [ ] a 📅 2026-02-02 or 📅 2026-01-05"
+    assert to("- [ ] pay **📅 2026-01-02**", None) == "- [ ] pay"
 
 
 def test_changing_one_item():
