@@ -76,7 +76,7 @@ class _FrontMatter(yaml.SafeLoader):
 def _date(loader, node):
     try:
         return loader.construct_yaml_timestamp(node)
-    except ValueError:
+    except (ValueError, AttributeError):  # the second one for text marked as a date (!!timestamp soon)
         return loader.construct_scalar(node)
 
 

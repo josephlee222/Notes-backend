@@ -150,7 +150,8 @@ def _import(client, headers, *files):
 
 
 @pytest.mark.parametrize("bad", ["2020-13-45", "2020-02-30 10:00:00", "soon", '"99/99/9999"', "0x_",
-                                 '"0001-01-01T00:00:00+14:00"', '"9999-12-31T23:59:59-12:00"', "[1, 2]"])
+                                 '"0001-01-01T00:00:00+14:00"', '"9999-12-31T23:59:59-12:00"', "[1, 2]",
+                                 "!!timestamp soon"])
 def test_import_ignores_a_date_that_does_not_exist(client, user_h, bad):
     # One such file used to fail the whole import, or to lose the note's title and labels with the date.
     r = _import(client, user_h,
