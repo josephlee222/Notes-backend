@@ -271,3 +271,18 @@ def test_rename_label(client, user_h, board):
     assert client.get(f"/api/notes/{a['id']}", headers=user_h).get_json()["tags"] == ["Board/In progress", "x"]
     assert call(client, user_h, "labels.rename", **{"from": "x", "to": " "}).status_code == 400
     assert call(client, user_h, "labels.rename", **{"to": "y"}).status_code == 400
+
+
+def test_excerpt_and_picture():
+    from app.modules.custom.rpc import cover, excerpt
+
+    md = "# Trip\n> See [the site](https://x.test/a_b) and [[Budget|money]]\n- [ ] Book\n* **Bold** and _it_ snake_case 2 * 3\n" \
+         "```js\ncode()\n```\n![pic](https://x.test/a.png \"t\")\n---\n1. one\n| a | b |\n|---|---|"
+    assert excerpt(md) == "Trip See the site and money Bold and it snake_case 2 3 one a b"
+    assert excerpt("- [x] only\n- [ ] items") == "" and excerpt("") == ""
+    assert excerpt("word " * 100).endswith("…") and len(excerpt("word " * 100)) == 201
+    own = "https://api.test/uploads/12345678-1234-1234-1234-123456789012"
+    assert cover(md) == "https://x.test/a.png"
+    assert cover(f"![🎤 Voice]({own}.webm)\n![]({own}.jpg)") == own + ".jpg?w=320"
+    assert cover(f"![]({own}.gif)") == own + ".gif" and cover("![](data:image/png;base64,AAAA)") is None
+    assert cover("no picture") is None

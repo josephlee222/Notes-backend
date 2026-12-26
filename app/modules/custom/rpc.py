@@ -22,7 +22,8 @@ Methods (the ones marked 2 came with host API 2, and so did the fields with a *)
   labels.list  labels.read  {} -> {labels: [{name, count}]}
   labels.rename 2 notes.write  {from, to} -> {changed}: on all the person's notes, with the labels under it
   storage.*    storage      small JSON values the module keeps for this person (storage.py)
-Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*.
+Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*;
+in lists an excerpt instead of the text, and image* (the address of the first picture, or null).
 Locked notes are listed without their text and can't be read or changed by modules. How a note is organised (labels,
 colour, pin, archive, reminder) is each person's own, so that can change on notes shared with them to view, too.
 """
@@ -164,9 +165,51 @@ def note_view(user, n, full, reminders=None):
     if full:
         out["content"] = n.content or ""
     else:
-        text = re.sub(r"\s+", " ", n.content or "").strip()
-        out["excerpt"] = text[:200] + ("…" if len(text) > 200 else "")
+        out["excerpt"] = excerpt(n.content or "")
+        out["image"] = cover(n.content or "")
     return out
+
+
+_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*<?([^\s()<>]+)[^)]*\)")
+_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_WIKI = re.compile(r"\[\[(?:[^\[\]|]*\|)?([^\[\]]*)\]\]")
+_MARKER = re.compile(r"^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+)?")
+_RULE = re.compile(r"^\s*(?:\|?\s*:?-{3,}|[*_]{3,}\s*$)")
+_AUDIO = re.compile(r"\.(webm|ogg|oga|mp3|m4a|wav|aac|opus)$", re.I)
+_UPLOAD = re.compile(r"/uploads/[0-9a-fA-F-]{36}\.(?:jpe?g|png|webp)$")
+EXCERPT = 200
+
+
+def excerpt(content):
+    """The start of a note as plain text. Checklist items stay out (a note's `tasks` counts them), as do pictures and
+    code blocks."""
+    out, size, fence = [], 0, False
+    for line in content.split("\n"):
+        if tasks.FENCE.match(line):
+            fence = not fence
+            continue
+        if fence or tasks.TASK.match(line) or _RULE.match(line):
+            continue
+        line = _WIKI.sub(r"\1", _LINK.sub(r"\1", _IMAGE.sub("", _MARKER.sub("", line))))
+        line = " ".join(re.sub(r"\*\*|__|~~|`|(?<!\w)[*_]|[*_](?!\w)", "", line.replace("|", " ")).split())
+        if line:
+            out.append(line)
+            size += len(line) + 1
+            if size > EXCERPT:
+                break
+    text = " ".join(out)
+    return text[:EXCERPT] + ("…" if len(text) > EXCERPT else "")
+
+
+def cover(content):
+    """The address of a note's first picture, a small copy when it was uploaded here; None without one."""
+    for m in _IMAGE.finditer(content):
+        url = m.group(1)
+        if url.startswith("/uploads/"):
+            url = (current_app.config.get("PUBLIC_URL") or request.url_root).rstrip("/") + url
+        if re.match(r"https?://", url) and not _AUDIO.search(url.split("?")[0]):
+            return f"{url}?w=320" if _UPLOAD.search(url) else url
+    return None
 
 
 def _int(params, key, default, lo, hi):
