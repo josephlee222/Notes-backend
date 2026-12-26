@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from mcp.server.mcpserver import Context
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -21,7 +21,7 @@ from .guard import Refused, check_confirm, needs_confirmation, reason
 from .guard import confirm_token as make_token
 from app import tasks as tk
 
-from .public import Published, by_address, check_labels, is_public, newly_public, places, rename_effects
+from .public import Published, by_address, check_labels, is_public, newly_public, one_way, places, rename_effects
 from .views import (agenda_payload, card_result, changed_lines, client_of, list_payload, note_payload,
                     tasks_payload)
 
@@ -232,11 +232,17 @@ def _will_be_public(published):
                    for url, notes in by_address(published).items())
 
 
-def _publishes(call, notes_tags, archived=None, is_template=None):
-    """What gets public (newly_public) once these notes [(note, its labels then)] are changed like that. Notes someone
-    shared with the user aren't in the user's notebooks."""
+def _own_changes(call, notes_tags, archived=None, is_template=None):
+    """A change to notes [(note, its labels then)] the way newly_public and one_way take it. Notes someone shared with the
+    user aren't in the user's notebooks."""
     then = {k: v for k, v in (("archived", archived), ("is_template", is_template)) if v is not None}
-    return newly_public(call, [(n, tags, then) for n, tags in notes_tags if n.user_id == call.user.id])
+    return [(n, tags, then) for n, tags in notes_tags if n.user_id == call.user.id]
+
+
+def _only_user_undoes(notes):
+    """What to tell about notes that are one_way()."""
+    return f" Only the user can undo that for {_names(notes)}, in Notes: this connection isn't allowed to make notes " \
+           "public." if notes else ""
 
 
 def _shown(notes, published):
@@ -276,11 +282,12 @@ def _rename_preview(plan, effects):
         text += f" \"{plan.new}\" already exists on {_many(plan.existing)}: the two labels will be merged, and that can't " \
                 "be undone."
     text += _went_along(effects, "go along")
-    if effects["emptied"]:
-        text += f" These public notebooks will be left without a note: {', '.join(effects['emptied'])}."
-    if effects["apps_left"]:
-        text += f" These AI connections are limited to \"{plan.old}\" and won't see its notes any more: " \
-                f"{', '.join(effects['apps_left'])}."
+    for title, count, empty in effects["leaving"]:
+        text += f" {count} note(s) won't be in the public notebook {title} any more" + ", which leaves it empty" * empty + "."
+    for which, apps in (("more", effects["apps_more"]), ("fewer", effects["apps_fewer"])):
+        if apps:
+            text += f" These AI connections will see {which} notes: " \
+                    + ", ".join(f"{name} ({count} {which})" for name, count in apps) + "."
     return text + _will_be_public(effects["published"])
 
 
@@ -390,15 +397,23 @@ def _version(call, n, version_id):
 
 
 def _new_note(call, data, app_name=None):
-    """Make a note of the user's where this connection sees it. Returns the note and what to tell about who can read it."""
-    tags = list(data["tags"])
+    """Make a note of the user's where this connection sees it. Returns the note and what to tell about its label and who
+    can read it."""
+    tags, about = list(data["tags"]), ""
     if not _in_scope(call, tags):
-        tags.append(call.labels[0])
+        # Nobody asked for this label, so it's the first one that doesn't publish the note.
+        label = next((lab for lab in call.labels if not public_places(call.user, [lab])), None)
+        if label is None and call.allows("notes:share") and not data.get("is_template"):
+            raise Refused("Nothing was saved: every label this connection can use is a public notebook, so anyone could "
+                          f"read the note. If the user wants that, give it one of them: {', '.join(call.labels)}.",
+                          log="Every label it can use is a public notebook")
+        tags.append(label or call.labels[0])
+        about = f" It got the label \"{tags[-1]}\", because this connection only sees some labels."
     check_labels(call, tags)
     n = svc.create(call.user, {**data, "tags": tags}, app_name=app_name)
     call.touched(n.id)
     found = places(n, public_places(call.user))
-    return n, _now_public([Published(n, list(found.values()), True)] if found else [])
+    return n, about + _now_public([Published(n, list(found.values()), True)] if found else [])
 
 
 def _check_size(text, what="content"):
@@ -920,12 +935,12 @@ def register(mcp, run, flask_app, cards=None):
                     raise ToolError(LOCKED)
                 body = (t.content or "") + (("\n\n" + content) if content else "")
                 tags = list(dict.fromkeys(list(mine(call, t).tags) + tags))
-            n, about_public = _new_note(call, {"title": title, "content": body, "tags": tags, "pinned": pinned,
-                                               "color": colour, "reminder_at": iso(when)}, call.grant.name)
+            n, about = _new_note(call, {"title": title, "content": body, "tags": tags, "pinned": pinned,
+                                        "color": colour, "reminder_at": iso(when)}, call.grant.name)
             return card_result(call,
                                f"Created \"{_title(n)}\" (id `{n.id}`, updated_at {iso(n.updated_at)}). {_link(call, n)}"
                                + (f" Reminder at {_local(when, _zone(reminder_at))}." if when else "") + about_colour
-                               + about_public, note_payload(call, n, change=_change(call, "created")))
+                               + about, note_payload(call, n, change=_change(call, "created")))
         return await run("create_note", "write", fn, client=client_of(ctx))
 
     @tool(card=True, annotations=ADD, title="Add to a note")
@@ -1069,7 +1084,8 @@ def register(mcp, run, flask_app, cards=None):
                     wrong.append((f"{nid}: {getattr(e, 'message', None) or e}", reason(e)))
             if wrong:
                 raise Refused("Nothing was changed. " + "; ".join(text for text, _ in wrong), log=wrong[0][1])
-            published = _publishes(call, zip(notes, tags), archived=archived, is_template=is_template)
+            changes = _own_changes(call, zip(notes, tags), archived, is_template)
+            published, stuck = newly_public(call, changes), one_way(call, changes)
             if any(p.private for p in published):
                 shown = _shown(notes, published)
                 if not check_confirm(flask_app, call, "set_note_properties", args, confirm_token, shown):
@@ -1083,7 +1099,7 @@ def register(mcp, run, flask_app, cards=None):
                     n.is_template, n.updated_at, n.synced_at = is_template, now, now
             svc.organise(call.user, notes, data, add_labels or (), remove_labels or ())  # one save, with the above
             return f"Updated {len(notes)} note(s): {_names(notes)}.{about_colour}" \
-                + _now_public(published, alone=len(notes) == 1)
+                + _now_public(published, alone=len(notes) == 1) + _only_user_undoes(stuck)
         return await run("set_note_properties", "write", fn)
 
     @tool(card=True, annotations=SET, title="Set a reminder")
@@ -1232,18 +1248,20 @@ def register(mcp, run, flask_app, cards=None):
                     notes.append(n)
             if not notes:
                 return "Those notes are already in the trash."
-            names = _names(notes)
+            names, stuck = _names(notes), one_way(call, [(n, n.tags, {"deleted": True}) for n in notes])
             if not check_confirm(flask_app, call, "trash_note", args, confirm_token):
                 call.touched(*[n.id for n in notes])
                 return needs_confirmation(call, f"This moves {len(notes)} note(s) to the trash: {names}. They "
-                                                f"can be restored for {call.cfg['TRASH_RETENTION_DAYS']} days.",
+                                                f"can be restored for {call.cfg['TRASH_RETENTION_DAYS']} days."
+                                                + _only_user_undoes(stuck),
                                           make_token(flask_app, call, "trash_note", args))
             for n in notes:
                 svc.trash(call.user, n)
                 call.touched(n.id)
             db.session.commit()
             call.count = len(notes)
-            return f"Moved {len(notes)} note(s) to the trash: {names}. Use restore_from_trash to undo."
+            return f"Moved {len(notes)} note(s) to the trash: {names}." \
+                + " Use restore_from_trash to undo." * (len(stuck) < len(notes)) + _only_user_undoes(stuck)
         return await run("trash_note", "trash", fn, extra=len(ids))
 
     # ---- share -----------------------------------------------------------------
@@ -1594,19 +1612,19 @@ def register(mcp, run, flask_app, cards=None):
             from app.social import _notebook_notes, _notebook_url, create_notebook, new_notebook
             _label_in_scope(call, label.strip())
             data = {k: v for k, v in args.items() if v is not None}
-            if not check_confirm(flask_app, call, "publish_notebook", args, confirm_token):
-                nb = new_notebook(call.user, data)
-                notes = _notebook_notes(nb)
-                if not notes:
-                    raise Refused(f"No note would show: none carries the label \"{label}\" (archived notes, locked ones "
-                                  "and templates are never published)", log="No note would show")
-                call.touched(*[n.id for n in notes])
+            nb = new_notebook(call.user, data)
+            url, notes = _notebook_url(call.user, nb), _notebook_notes(nb)
+            if not notes:
+                raise Refused(f"No note would show: none carries the label \"{label}\" (archived notes, locked ones "
+                              "and templates are never published)", log="No note would show")
+            call.touched(*[n.id for n in notes])
+            shown = [url, sorted(n.id for n in notes)]
+            if not check_confirm(flask_app, call, "publish_notebook", args, confirm_token, shown):
                 return needs_confirmation(
-                    call, f"This publishes the label \"{label}\" as a public notebook that anyone can read at "
-                          f"{_notebook_url(call.user, nb)}. It would show {len(notes)} note(s) now: {_names(notes)}; and "
-                          "any note given this label later.", make_token(flask_app, call, "publish_notebook", args))
+                    call, f"This publishes the label \"{label}\" as a public notebook that anyone can read at {url}. It "
+                          f"would show {len(notes)} note(s) now: {_names(notes)}; and any note given this label later.",
+                    make_token(flask_app, call, "publish_notebook", args, shown))
             nb = create_notebook(call.user, data)
-            call.touched(*[n.id for n in _notebook_notes(nb)])
             call.summary = f"published notebook {nb.id}"
             return "Published:\n" + _nb_line(call, nb)
         return await run("publish_notebook", "share", fn)
@@ -1724,12 +1742,12 @@ def register(mcp, run, flask_app, cards=None):
             if svc.is_locked(n):
                 raise ToolError(LOCKED)
             call.touched(n.id)
-            data = {"note_id": n.id, "category": category, "description": description}
-            if not check_confirm(flask_app, call, "publish_template", args, confirm_token):
+            data, shown = {"note_id": n.id, "category": category, "description": description}, [n.title, n.content]
+            if not check_confirm(flask_app, call, "publish_template", args, confirm_token, shown):
                 new_listing(call.user, data)  # says now what would stop it
                 return needs_confirmation(call, f"This publishes \"{_title(n)}\" ({len(n.content or '')} chars) to "
                                                 f"the template marketplace, where every Notes user can read and copy "
-                                                f"it.", make_token(flask_app, call, "publish_template", args))
+                                                f"it.", make_token(flask_app, call, "publish_template", args, shown))
             item = publish_listing(call.user, data)
             call.summary = f"published template {item.id}"
             return "Published:\n" + _listing_line(item)
@@ -1798,15 +1816,16 @@ def register(mcp, run, flask_app, cards=None):
             notes, what = [n for n, _ in changes], _words_for(add_labels, remove_labels, set_archived, set_pinned)
             call.touched(*[n.id for n in notes])
             call.count = len(notes)
-            published = _publishes(call, changes, archived=set_archived)
+            own = _own_changes(call, changes, set_archived)
+            published, stuck = newly_public(call, own), one_way(call, own)
             shown = _shown(notes, published)
             if not check_confirm(flask_app, call, "update_notes_matching", args, confirm_token, shown):
                 return needs_confirmation(call, f"This will {what} on {len(notes)} note(s): {_names(notes)}."
-                                          + _will_be_public(published),
+                                          + _will_be_public(published) + _only_user_undoes(stuck),
                                           make_token(flask_app, call, "update_notes_matching", args, shown))
             data = {k: v for k, v in (("archived", set_archived), ("pinned", set_pinned)) if v is not None}
             svc.organise(call.user, notes, data, add_labels or (), remove_labels or ())
-            return f"Changed {len(notes)} note(s): {what}." + _now_public(published, alone=False)
+            return f"Changed {len(notes)} note(s): {what}." + _now_public(published, alone=False) + _only_user_undoes(stuck)
         return await run("update_notes_matching", "write", fn)
 
     # ---- card actions (MCP Apps) -------------------------------------------------
@@ -1900,17 +1919,17 @@ def register(mcp, run, flask_app, cards=None):
             n = tk.tasks_note(call.user)
             if n is not None and not svc.in_labels(n, call.labels, call.user):
                 raise ToolError(f"Your \"{tk.TASKS_NOTE_TITLE}\" note is outside the labels this connection can use.")
-            about_public = ""
+            about = ""
             if n is None:
                 body, at = tk.append_item("", text, day)
-                n, about_public = _new_note(call, {"title": tk.TASKS_NOTE_TITLE, "content": body, "tags": []})
+                n, about = _new_note(call, {"title": tk.TASKS_NOTE_TITLE, "content": body, "tags": []})
             else:
                 body, at = tk.append_item(n.content, text, day)
                 svc.edit(call.user, n, {"content": body})
             call.touched(n.id)
             call.summary = "added a task"
             t = next(t for t in tk.tasks_in(n.content) if t["line"] == at)
-            return card_result(call, f"Added to \"{_title(n)}\"." + about_public,
+            return card_result(call, f"Added to \"{_title(n)}\"." + about,
                                tasks_payload(call, [(n, t)], "Tasks", None, 1, change={"kind": "added"}))
         return await run("ui_add_task", "write", fn)
 
@@ -1946,6 +1965,13 @@ def register(mcp, run, flask_app, cards=None):
 
     # ---- resources -------------------------------------------------------------
 
+    async def read(fn):
+        try:
+            return await run("read_resource", "read", fn)
+        except ToolError as e:
+            # A refusal of any other kind counts as a crash: the SDK logs its address, so the label's name too.
+            raise ResourceError(str(e)) from e
+
     @mcp.resource("note://{note_id}", name="note", title="A note", mime_type="text/markdown",
                   description="One note as Markdown")
     async def note_resource(note_id: str) -> str:
@@ -1953,7 +1979,7 @@ def register(mcp, run, flask_app, cards=None):
             n = _readable(call, note_id)
             call.touched(n.id)
             return note_full(call, n)
-        return await run("read_resource", "read", fn)
+        return await read(fn)
 
     @mcp.resource("label://{name}", name="label", title="Notes under a label", mime_type="text/markdown",
                   description="Every note under one label and the ones nested under it, as Markdown (up to 100,000 "
@@ -1975,7 +2001,7 @@ def register(mcp, run, flask_app, cards=None):
             if cut:
                 parts.append("[More notes not shown; use search_notes with this label.]")
             return "\n---\n\n".join(parts) or f"No notes under \"{name}\"."
-        return await run("read_resource", "read", fn)
+        return await read(fn)
 
     # ---- prompts ---------------------------------------------------------------
 

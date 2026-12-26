@@ -2,6 +2,7 @@
 versions, public labels, label limits, locked notes and the activity log."""
 import ast
 import json
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -256,6 +257,84 @@ def test_without_sharing_nothing_becomes_public(app, client, user_h, bob_h, conn
     assert "Created" in ai("create_note", title="Pie", labels=["Drafts"])
 
 
+def test_a_connection_is_told_what_it_cannot_undo(client, user_h, connect, recipes):
+    """What takes a note off a public page is allowed without notes:share, but its way back isn't."""
+    ai, only_user = connect(user_h, NO_SHARE), "Only the user can undo that for {}, in Notes"
+    private = new_note(client, user_h, title="Diary", content="x")["id"]
+    linked = new_note(client, user_h, title="Linked", content="x")["id"]
+    client.post(f"/api/notes/{linked}/share", headers=user_h)
+    for flag in ("archived", "is_template"):
+        text = ai("set_note_properties", note_ids=[recipes["id"], private, linked], **{flag: True})
+        assert text.endswith(only_user.format("Soup") + ": this connection isn't allowed to make notes public.")
+        assert "anyone can read" in ai.wrong("set_note_properties", note_ids=[recipes["id"]], **{flag: False})
+        assert "Only" not in ai("set_note_properties", note_ids=[private, linked], **{flag: False})  # (the link was there all along)
+        client.patch(f"/api/notes/{recipes['id']}", headers=user_h, json={flag: False})
+    assert only_user.format("Soup") in ai("set_note_properties", note_ids=[recipes["id"]], remove_labels=["recipes"])
+    client.patch(f"/api/notes/{recipes['id']}", headers=user_h, json={"tags": ["Recipes"]})
+    for text in ai.confirm("update_notes_matching", label="Recipes", set_archived=True):
+        assert only_user.format("Soup") in text
+    client.patch(f"/api/notes/{recipes['id']}", headers=user_h, json={"archived": False})
+    preview, done = ai.confirm("trash_note", note_ids=[recipes["id"], private, linked])
+    assert only_user.format("Soup, Linked") in preview and only_user.format("Soup, Linked") in done
+    assert "Use restore_from_trash to undo." in done and "Restored" in ai("restore_from_trash", note_id=private)
+    for n in (recipes["id"], linked):
+        assert "anyone can read" in ai.wrong("restore_from_trash", note_id=n)
+        client.post(f"/api/notes/{n}/restore", headers=user_h)
+    assert "restore_from_trash" not in ai.confirm("trash_note", note_ids=[linked])[1]
+    # One that may share brings them back, and is told where they are then.
+    ai = connect(user_h)
+    assert "Only the user" not in ai("set_note_properties", note_ids=[recipes["id"]], archived=True)
+    assert "Only the user" not in "".join(ai.confirm("trash_note", note_ids=[recipes["id"]]))
+
+
+@pytest.mark.parametrize("scopes", [ALL, NO_SHARE])
+def test_a_label_nobody_asked_for_does_not_publish(app, client, user_h, admin_h, connect, cards, recipes, scopes):  # noqa: F811
+    ai = connect(user_h, scopes, labels=["Recipes/New", "Personal", "Work"])
+    for labels in (None, ["Health"]):
+        text = ai("create_note", title="Doctor on Monday", labels=labels)
+        assert 'It got the label "Personal", because this connection only sees some labels.' in text and "public" not in text
+    assert "It got" not in ai("create_note", title="Meeting", labels=["work/Now"])
+    assert public_titles(client, "recipes") == ["Soup"]
+    # With nothing but public labels it has to say so itself.
+    ai = connect(user_h, scopes, labels=["Recipes"])
+    assert "anyone c" in ai.wrong("create_note", title="Pie")
+    if scopes == ALL:
+        assert "give it one of them: Recipes." in ai.wrong("create_note", title="Pie")
+        assert "now public at" in ai("create_note", title="Cake", labels=["Recipes"])
+    assert public_titles(client, "recipes") == ["Cake", "Soup"][scopes == NO_SHARE:]
+    # Quick add in a card, for someone without a "Tasks" note.
+    publish(client, admin_h, "Blog")
+    ai = connect(admin_h, scopes, labels=["Blog"])
+    initialize(cards, ai.token)
+    wait_capable(app)
+    res = raw_call(cards, ai.token, "ui_add_task", text="buy medicine")
+    assert res["isError"] and "anyone c" in res["content"][0]["text"]
+    ai = connect(admin_h, scopes, labels=["Blog", "Personal"])
+    initialize(cards, ai.token)
+    wait_capable(app)
+    assert not raw_call(cards, ai.token, "ui_add_task", text="buy medicine").get("isError")
+    with app.app_context():
+        assert [n.tags for n in Note.query.filter_by(title="Tasks")] == [["Personal"]]
+
+
+def test_publishing_is_for_what_the_preview_said(client, user_h, connect):
+    ai = connect(user_h)
+    pie = new_note(client, user_h, title="Pie", content="flour", tags=["Recipes"])
+    preview = ai("publish_notebook", label="Recipes")
+    new_note(client, user_h, title="Diary", content="x", tags=["Recipes"])
+    again = ai("publish_notebook", label="Recipes", confirm_token=token_in(preview))
+    assert "no longer what the last preview said" in again and "2 note(s) now: " in again and "Diary" in again
+    assert client.get("/api/public/u/alice/recipes").status_code == 404
+    assert "Published" in ai("publish_notebook", label="Recipes", confirm_token=token_in(again))
+
+    preview = ai("publish_template", note_id=pie["id"])
+    client.patch(f"/api/notes/{pie['id']}", headers=user_h, json={"content": "secret"})
+    again = ai("publish_template", note_id=pie["id"], confirm_token=token_in(preview))
+    assert "no longer what the last preview said" in again and "(6 chars)" in again
+    client.patch(f"/api/notes/{pie['id']}", headers=user_h, json={"pinned": True})  # which nobody else will see
+    assert "Published" in ai("publish_template", note_id=pie["id"], confirm_token=token_in(again))
+
+
 def test_what_becomes_public_is_said_and_confirmed(app, client, user_h, connect, recipes):
     ai = connect(user_h)
     pie = new_note(client, user_h, title="Pie", content="x", tags=["Drafts"])
@@ -377,8 +456,8 @@ def test_rename_preview_says_what_a_merge_does(app, client, user_h, bob_h, conne
     preview = ai("rename_label", old="Recipes", new="Work")
     assert 'to "Work" on 3 note(s), including' in preview
     assert '"Work" already exists on 4 note(s): the two labels will be merged, and that can\'t be undone.' in preview
-    assert "These public notebooks will be left without a note: My recipes." in preview
-    assert 'These AI connections are limited to "Recipes" and won\'t see its notes any more: test.' in preview
+    assert "3 note(s) won't be in the public notebook My recipes any more, which leaves it empty." in preview
+    assert "These AI connections will see fewer notes: test (3 fewer)." in preview and "more notes" not in preview
     assert re.search(f"Anyone will then be able to read (A, B|B, A) at {SITE}/work\\.", preview) and "go along" not in preview
     # Someone else's label moves in before the user agrees: that is another merge.
     new_note(client, user_h, title="E", content="x", tags=["Work"])
@@ -403,9 +482,24 @@ def test_a_notebook_of_the_parent_label_can_be_left_empty(client, user_h, connec
     publish(client, user_h, "Food", title="All food")
     new_note(client, user_h, title="Pie", content="x", tags=["Food/Cakes"])
     ai = connect(user_h, NO_SHARE)
-    assert "left without a note: All food." in ai("rename_label", old="Food/Cakes", new="Cakes")
+    gone = "1 note(s) won't be in the public notebook All food any more"
+    assert f"{gone}, which leaves it empty." in ai("rename_label", old="Food/Cakes", new="Cakes")
     new_note(client, user_h, title="Soup", content="x", tags=["Food"])
-    assert "left without" not in ai("rename_label", old="Food/Cakes", new="Cakes")
+    assert f"{gone}." in ai("rename_label", old="Food/Cakes", new="Cakes")
+
+
+def test_rename_preview_says_who_sees_other_notes_then(client, user_h, bob_h, connect):
+    limited, ai = connect(user_h, labels=["Work"]), connect(user_h)
+    for title, tags in (("Plan", ["Work"]), ("Therapy", ["Health"]), ("Salary", ["Money"]), ("Clients", ["Work/Clients"]), ("Old", ["Work/Old"])):
+        new_note(client, user_h, title=title, content="x", tags=tags)
+    theirs = new_note(client, bob_h, title="Theirs", content="x")  # by the user's own labels, as everywhere
+    share(client, bob_h, theirs, "alice")
+    client.patch(f"/api/notes/{theirs['id']}/mine", headers=user_h, json={"tags": ["Health"]})
+    for old, new, said, seen in (("Health", "Work", "more notes: test (2 more).", 5), ("Money", "work/Money", "more notes: test (1 more).", 6),
+                                 ("Work/Clients", "Clients", "fewer notes: test (1 fewer).", 5), ("Work/Old", "Work/New", "", 5)):
+        preview, _ = ai.confirm("rename_label", old=old, new=new)
+        assert said in preview and preview.count("AI connections") == bool(said), preview
+        assert limited("list_notes").startswith(f"{seen} note(s)")
 
 
 def test_a_limited_connection_renames_only_what_it_sees(app, client, user_h, connect):
@@ -478,8 +572,10 @@ def test_the_title_of_a_locked_note_is_never_said(app, client, user_h, bob_h, co
 WORD = "zebrafish"
 
 
-def test_the_activity_log_holds_no_words_of_the_user(app, client, admin_h, cards):  # noqa: F811
-    """Every tool, called right and wrong, with one word in every title, text, label, task, name and argument."""
+def test_the_activity_log_holds_no_words_of_the_user(app, client, admin_h, cards, caplog):  # noqa: F811
+    """Every tool, called right and wrong, with one word in every title, text, label, task, name and argument. The same
+    goes for the server's own log, as asgi.py sets it up."""
+    caplog.set_level(logging.INFO)
     app.config.update(MCP_CALLS_PER_MINUTE=10_000, MCP_WRITES_PER_MINUTE=10_000, MCP_TRASH_PER_HOUR=1000)
     client.post("/api/auth/register", json={"username": WORD, "password": "secret1"})
     other = login(client, WORD, "secret1")
@@ -580,6 +676,11 @@ def test_the_activity_log_holds_no_words_of_the_user(app, client, admin_h, cards
         for tool in ("update_notes_matching", "publish_notebook", "rename_label", "publish_template", "trash_note"):
             assert all(r.note_ids for r in rows if r.tool == tool and r.outcome in ("ok", "confirm")), tool
         assert all(r.note_ids for r in rows if r.summary in ("No such heading", "No such checklist item"))
+    # A label read as a resource has its name in the address.
+    assert client.put("/api/mcp/settings", headers=admin_h, json={"enabled": False}).status_code == 200
+    assert "turned off" in rpc(cards, token, "resources/read", {"uri": f"label://{WORD}"}).json()["error"]["message"]
+    lines = [r.getMessage() + (r.exc_text or "") for r in caplog.records]
+    assert any("error='No such heading'" in line for line in lines) and not [line for line in lines if WORD in line.lower()]
 
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="

@@ -596,7 +596,8 @@ Version history). Trash, label renames, version restores, sharing,
 comment deletion, bulk changes and publishing return a preview plus a `confirm_token` that must be sent back
 after the user agrees. The preview makes every check first (does that user exist, is the notebook's address free), so
 nobody agrees to something that then fails. A token works once, for 5 minutes, and only for the notes that were shown:
-when a bulk change or a rename would by then do something else, a new preview comes back.
+when a bulk change, a rename or publishing would by then do something else, or a template's text has changed, a new preview
+comes back.
 
 **Public notes.** `mcp_server/public.py` knows when a tool puts a note under a label that is a public notebook, or takes
 one that is there out of the archive, the templates or the trash:
@@ -604,16 +605,17 @@ one that is there out of the archive, the templates or the trash:
 - Without `notes:share` that is refused, by `create_note`, `set_note_properties`, `update_notes_matching`, `rename_label`,
   `install_template` and `restore_from_trash`, and nothing is changed. A public label is refused for a note that is
   archived or a template as well: it would be public the day the user takes it out. Notes that have the label already can
-  still be edited and organised.
+  still be edited and organised. Taking a note off a public page (archive, trash, template, labels) is allowed, but such a
+  connection can't put it back, so the answer says that only the user can undo it (`one_way`).
 - With it, `set_note_properties`, `update_notes_matching` and `rename_label` say in a preview which notes anyone will be
   able to read, and where. `set_note_properties` asks for confirmation only then.
 - The answer always says it: "This note is now public at <address>." Edits to the text of a public note say "(this note is
   public)".
 
 **Renames.** `rename_label` says on how many notes a label is, whether the new one exists already (the two are merged then,
-which can't be undone), which public notebooks and AI connections go along, which notebooks are left without a note, and
-which connections lose sight of the notes (`services/notes.py: plan_rename`, `label_uses.py`). A connection limited to some
-labels can only rename a label under them to another one under them.
+which can't be undone), which public notebooks and AI connections go along, how many notes leave a public notebook, and
+which other connections will see more or fewer notes (`public.py: rename_effects`, `services/notes.py: plan_rename`,
+`label_uses.py`). A connection limited to some labels can only rename a label under them to another one under them.
 
 **Tools.** Read: `search_notes`, `list_notes`, `get_note`, `get_notes` (up to 20), `find_note` (by title),
 `list_labels` (each with the notes of labels nested under it), `get_backlinks`, `note_links`, `graph_overview`, `agenda` (what is overdue, then reminders, tasks and
@@ -645,8 +647,8 @@ What the tools keep to, so that an AI app never works from half an answer or a g
 
 **Label limits.** A connection (OAuth app or access token) can be limited to some labels
 (`mcp_grants.label_limit`). It then only sees notes carrying one of those labels or a label nested under one;
-other notes answer "not found", new notes get the first allowed label, and an edit that would remove the last one is
-refused. On a note someone shared, the connected person's own labels decide. A limit that can't be read any more
+other notes answer "not found", and an edit that would remove the last one is refused. A new note without one of them gets
+the first that isn't a public notebook, and the answer says so; when all of them are public, the app has to name one. On a note someone shared, the connected person's own labels decide. A limit that can't be read any more
 (`label_limit` is `[]` then) lets it see nothing. The consent page asks for the limit before the app gets its
 first token, filled in with what the app had when it was last connected (an app that registers anew each time is
 recognised by its name and redirect address).
@@ -659,7 +661,8 @@ Each audit row records `duration_ms`.
 signing out everywhere disconnects AI apps. Every tool call is logged in `mcp_audit`: ids (the first 50 notes) and counts,
 never a title, text, label or username. The web app looks the titles up from the ids, so nothing is left of a note that is gone.
 An error is logged as it is said; one that quotes something is a `Refused` (`mcp_server/guard.py`), with a neutral reason
-for the log. `tests/test_mcp_private.py` calls every tool with a marker word and looks for it in the log. The web app
+for the log. The server's own log has the same reason; the MCP SDK's line with the whole message is switched off (`app.py`).
+`tests/test_mcp_private.py` calls every tool with a marker word and looks for it in both. The web app
 translates some of the reasons (`REASONS` in its `aiActivity.js`), so keep their words the same on both sides.
 
 | Endpoint | Purpose |
@@ -679,9 +682,9 @@ note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list
 `append_to_note`, `replace_in_note`, `update_note`), `list_tasks` and the date tools (`agenda`, `list_reminders`,
 `set_reminder`) also return `structuredContent` that a small card app renders: the note with its changed lines
 highlighted and tickable checklists; a list of notes that opens in place; tasks grouped by due date with tick and
-undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip, reminders you can move
-or clear, tasks due and notes edited each day, and what is overdue above today (the oldest 30 reminders and 30
-tasks, like in the text; `more_late` says how many more there are). `[[Links]]` in a note open the other note in the same card: the
+undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip (a day the answer didn't cover is
+loaded when it is chosen), reminders you can move or clear, tasks due and notes edited each day, and what is overdue above
+today (the oldest 30 reminders and 30 tasks, like in the text; `more_late` says how many more there are). `[[Links]]` in a note open the other note in the same card: the
 payload's `links` gives `{what stands in the link: note id}` for the notes this connection may open, never for a
 locked one, and a link without an id is plain text. Notes carry `edited_at` (shown as "Edited ...") beside
 `updated_at` (the version, for conflict checks). Days and times are in the device's own time zone, like in the web

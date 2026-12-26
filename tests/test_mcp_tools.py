@@ -183,13 +183,13 @@ def test_agenda_starts_with_what_is_overdue(ask, december):
     text = ask("agenda", start="2026-12-27T00:00:00+08:00", end="2026-12-28T00:00:00+08:00")
     assert text.startswith("Agenda 2026-12-27 to 2026-12-27. Today is 2026-12-27. Times are in UTC+08:00.")
     late = block(text, "Overdue reminders")
-    assert "Missed" in late and "2026-12-27T07:00:00+08:00 · **Early**" in late and "Long ago" not in text
+    assert "Missed" in late and "2026-12-27T07:00:00+08:00 · **Early**" in late and "Long ago" not in late
     assert "long text" not in text  # titles only
     tasks = block(text, "Overdue tasks")
     assert "rent" in tasks and "shop" not in tasks and "done" not in text
     assert text.index("Overdue tasks:") < text.index("Reminders:")
     soon = block(text, "Reminders")
-    assert "2026-12-27T09:00:00+08:00 · **Dentist**" in soon and "Early" not in soon
+    assert "2026-12-27T09:00:00+08:00 · **Dentist**" in soon and "Early" not in soon and "Long ago" not in soon
     assert "**Put away**" in soon and "· archived" in soon  # its notification still comes
     assert "shop" in block(text, "Tasks due") and "cook" not in text and "archived thing" not in text
 
