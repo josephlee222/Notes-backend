@@ -132,6 +132,14 @@ def test_publishing_a_template_keeps_its_labels_private(client, user_h):
     assert client.put(url, headers=user_h, json={"resync": True}).get_json()["tags"] == ["letters"]
 
 
+def test_a_published_template_keeps_to_the_limits(client, user_h):
+    item = client.post("/api/marketplace", headers=user_h, json={"title": "Letter", "content": "Dear"}).get_json()
+    url = f"/api/marketplace/{item['id']}"
+    for content, code in (("x" * 200_001, 413), (" ", 400), (["x"], 400)):
+        assert client.put(url, headers=user_h, json={"content": content}).status_code == code
+    assert client.get(url, headers=user_h).get_json()["content"] == "Dear"
+
+
 def test_marketplace(client, user_h, admin_h):
     bob_h = _reg(client, "bob")
     r = client.post("/api/marketplace", headers=user_h, json={
