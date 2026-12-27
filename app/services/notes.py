@@ -17,8 +17,7 @@ from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComme
 from ..utils import APIError, find_user, write_upload
 
 
-def filter_notes(q, viewer, label=None, folder=None, text=None, archived=None, is_template=None, nested=True,
-                 within=None):
+def filter_notes(q, viewer, label=None, text=None, archived=None, is_template=None, nested=True, within=None):
     """Apply the list/search filters used by GET /api/notes and the MCP search tool.
 
     viewer: whose labels and archive state count: a collaborator has their own (order by theirs with mine_col).
@@ -27,8 +26,8 @@ def filter_notes(q, viewer, label=None, folder=None, text=None, archived=None, i
     """
     from ..notes import mine_col, with_personal
     q, tags = with_personal(q, viewer), mine_col(viewer, "tags_json")
-    for name in filter(None, (label, folder)):  # folders were merged into labels
-        q = q.filter(labelled(tags, name, nested))
+    if label:
+        q = q.filter(labelled(tags, label, nested))
     if within is not None:
         q = q.filter(db.or_(db.false(), *(labelled(tags, name) for name in within)))
     if archived is not None:

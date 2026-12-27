@@ -78,7 +78,7 @@ def test_every_label_is_found(app, client, user_h, public, label, other_case, al
     _note(client, user_h, title="alike", content="x", tags=[alike, "x" + label, 'x"' + label])
     both = ["it", "under"]
     for name in (label, other_case):
-        assert titles(client, user_h, tag=name) == both and titles(client, user_h, folder=name) == both
+        assert titles(client, user_h, tag=name) == both
         with app.app_context():
             for args in ({"label": name}, {"within_labels": ["nothing", name]}):
                 found, total = svc.search(user(), **args)

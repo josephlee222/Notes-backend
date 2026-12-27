@@ -290,7 +290,7 @@ Notes also accept `tags` (string array) and `reminder_at` (ISO or null). Labels 
 **Folders were merged into labels:** `folder` is always `null` now. If an old client sends a folder it is added
 to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
-Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
+Filter the list with `?tag=`, `?archived=true|false`, `?is_template=true|false`, and search with
 `?q=words` (case-insensitive, every word must match title, content, tags or the text in its pictures; `3*4` also finds
 the `3\*4` the editor writes for it). Checklists are plain Markdown (`- [ ]` / `- [x]`).
 

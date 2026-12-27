@@ -527,8 +527,7 @@ def list_notes(user):
     from .services.notes import filter_notes
 
     flags = {f: request.args[f].lower() in ("1", "true") for f in ("archived", "is_template") if f in request.args}
-    q = filter_notes(q, user, label=request.args.get("tag"), folder=request.args.get("folder"),
-                     text=request.args.get("q"), **flags)
+    q = filter_notes(q, user, label=request.args.get("tag"), text=request.args.get("q"), **flags)
     out = note_dicts(q.order_by(mine_col(user, "pinned").desc(), Note.edited_at.desc()), user)
     seen = {n["id"] for n in out}
     for nid in dict.fromkeys(revoked):

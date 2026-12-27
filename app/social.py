@@ -412,7 +412,6 @@ def add_comment(user, note_id):
 
 
 @bp.patch("/notes/<note_id>/comments/<int:cid>")
-@bp.put("/notes/<note_id>/comments/<int:cid>")
 @login_required
 @requires_module("comments")
 def edit_comment(user, note_id, cid):
