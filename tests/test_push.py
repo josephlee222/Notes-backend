@@ -420,6 +420,24 @@ def test_restored_note_does_not_ring_for_last_week(app, client, user_h, service,
     assert ring(app) == 1 and service.got == []
 
 
+def test_putting_a_passed_reminder_back_does_not_ring_again(app, client, user_h, service, device):
+    """"Done" on a reminder in the web app, then Undo."""
+    device(user_h, "phone/ok")
+    n = add_note(client, user_h, reminder_at=ago(hours=1), updated_at=ago(hours=2))
+    ring(app)
+    for at in (None, n["reminder_at"]):
+        r = client.post("/api/notes/settings", headers=user_h, json={"items": [{"id": n["id"], "reminder_at": at}]})
+        assert r.get_json()["notes"][0]["reminder_at"] == at
+    assert r.get_json()["notes"][0]["reminder_sent"] is True
+    ring(app)
+    assert to(service) == ["/phone/ok"]
+    # One that was set before its time and arrives after it (the phone was offline) still rings.
+    client.post("/api/notes/settings", headers=user_h, json={"items": [
+        {"id": n["id"], "reminder_at": ago(minutes=30), "settings_at": ago(minutes=50)}]})
+    ring(app)
+    assert to(service) == ["/phone/ok"] * 2
+
+
 def test_archived_note_rings(app, client, user_h, service, device):
     device(user_h, "phone/ok")
     add_note(client, user_h, archived=True, reminder_at=ago(minutes=1))

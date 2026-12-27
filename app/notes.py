@@ -287,8 +287,9 @@ OWNER_FIELDS = ("folder", "is_template", "locked", "encrypted")
 # The settings of a note that a client says it had before (base_settings), so that what it changed can be told from
 # what it only didn't know yet.
 SETTINGS = (*PERSONAL_FIELDS, "is_template", "deleted")
-# A new note whose reminder is from before its last edit comes from an import: the reminder stays on it but has had its
-# turn. One made offline still rings when it arrives late, since its reminder was ahead when it was written.
+# A reminder that was set to a time already past has had its turn and never rings: on a new note it comes from an import,
+# on another one it was put back with Undo after it had rung. One made offline still rings when it arrives late, since it
+# was ahead when it was written.
 PAST_REMINDER = timedelta(minutes=5)
 # What an edit of a locked note says about its text.
 LOCKED_TEXT = ("title", "content", "locked", "encrypted", "base_title", "base_content", "base_encrypted", "sent_hashes")
@@ -316,7 +317,7 @@ def _write_settings(target, values, now, at=None):
         else:
             setattr(target, name, value)
         if name == "reminder_at":
-            target.reminder_sent_at = None
+            target.reminder_sent_at = now if value and value < (at or now) - PAST_REMINDER else None
     if values and isinstance(target, NoteCollaborator):
         target.settings_at = now  # the server's time: their ?since sync goes by it
     elif "color" in values or "reminder_at" in values:  # (only these are ever compared by it, see changed_settings)
@@ -696,8 +697,7 @@ def _upsert(user, note, data, note_id=None):
         note.created_at = min(created, now) if created else now
         note.title, note.content, note.tags_json = "", "", "[]"
         _apply(note, data, now, is_new=True)
-        if note.reminder_at and note.reminder_at < note.updated_at - PAST_REMINDER:
-            note.reminder_sent_at = now
+        note.reminder_sent_at = now if note.reminder_at and note.reminder_at < note.updated_at - PAST_REMINDER else None
         db.session.add(note)
         db.session.commit()
         return jsonify(note.to_dict()), 201
