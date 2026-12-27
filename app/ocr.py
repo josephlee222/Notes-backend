@@ -69,7 +69,8 @@ def _best_reading(im):
 
 
 def extract_text(path):
-    from PIL import ImageFilter, ImageOps
+    from PIL import Image as Picture
+    from PIL import ImageFilter, ImageOps, ImageStat
 
     from .thumbs import open_picture, shrink_or_refuse
 
@@ -80,6 +81,12 @@ def extract_text(path):
         shrink_or_refuse(im, "L", (2500, 2500))
         im = ImageOps.exif_transpose(im)
         im.thumbnail((2500, 2500))
+        if im.has_transparency_data:
+            # Black ink on nothing would be black on black, so what is behind it is the opposite of the ink.
+            im = im.convert("RGBA")
+            ink = ImageStat.Stat(im.convert("L"), im.getchannel("A"))
+            behind = "white" if ink.count[0] and ink.mean[0] < 128 else "black"
+            im = Picture.alpha_composite(Picture.new("RGBA", im.size, behind), im)
         # The grain of a photo and the hard edges of a screenshot both read worse than slightly soft letters.
         im = im.convert("L").filter(ImageFilter.GaussianBlur(0.8))
         return _best_reading(im)[:MAX_OCR_CHARS]
