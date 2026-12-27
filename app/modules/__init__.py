@@ -18,6 +18,7 @@ app/modules/<id>/migrations/ (see migration_dirs()). Turning a module on or off 
 table is always there.
 """
 import os
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import wraps
 
@@ -126,8 +127,11 @@ def effective(user, pol=None, mine=None):
     locked: the user can't change it (the admin's policy decides). reason: why it is off or locked, for the apps to
     show: "admin_off", "admin_on", "requires:<id>", or None."""
     mods = switchable()
-    pol = policies(mods) if pol is None else pol
-    mine = choices(user.id) if mine is None else mine
+    return _states(mods, policies(mods) if pol is None else pol, choices(user.id) if mine is None else mine)
+
+
+def _states(mods, pol, mine):
+    """effective(), from what was read already."""
     out = {}
     for mid, m in mods.items():  # requires come first in MODULES, so their result is known
         p = pol.get(mid, m.default_policy)
@@ -268,20 +272,16 @@ def admin_summary():
     names = dict(db.session.query(User.id, User.username).filter(
         User.id.in_([p.installed_by for p in packages.values() if p.installed_by])).all()) if packages else {}
     saved = storage.totals() if packages else {}
-    total = User.query.filter(User.is_active.is_(True)).count()
-    counts = {}
-    rows = (db.session.query(UserModule.module_id, UserModule.enabled, db.func.count())
-            .join(User, User.id == UserModule.user_id).filter(User.is_active.is_(True))
-            .group_by(UserModule.module_id, UserModule.enabled).all())
-    for mid, on, n in rows:
-        counts.setdefault(mid, {})[bool(on)] = n
+    # Counted the way each person has it, so a module that needs one they don't have on isn't counted as on.
+    chosen = {uid: {} for (uid,) in db.session.query(User.id).filter(User.is_active.is_(True))}
+    for uid, mid, on in db.session.query(UserModule.user_id, UserModule.module_id, UserModule.enabled):
+        if uid in chosen:
+            chosen[uid][mid] = on
+    users_on = Counter(mid for mine in chosen.values() for mid, s in _states(mods, pol, mine).items() if s["enabled"])
     out = []
     for mid, m in mods.items():
-        p, c = pol[mid], counts.get(mid, {})
-        users_on = {"off": 0, "always_on": total, "available": c.get(True, 0),
-                    "default_on": total - c.get(False, 0)}[p]
-        entry = {"id": mid, "name": m.name, "policy": p, "default_policy": m.default_policy,
-                 "requires": list(m.requires), "users_on": users_on, "users_total": total}
+        entry = {"id": mid, "name": m.name, "policy": pol[mid], "default_policy": m.default_policy,
+                 "requires": list(m.requires), "users_on": users_on[mid], "users_total": len(chosen)}
         if m.custom:
             row = packages[mid]
             entry["custom"] = {**app_info(row), "size": row.size, "files": row.files,
@@ -350,15 +350,24 @@ def admin_set(admin, module_id):
 @bp.post("/admin/modules/packages")
 @admin_required
 def admin_install(admin):
-    """Install a custom module, or a new version of one: multipart "file" (a zip), or the zip as the body."""
-    from .custom import PackageError, install
+    """Install a custom module, or a new version of one: multipart "file" (a zip), or the zip as the body.
+
+    Two more form fields: "for", the id of the module this should be a version of, and "sure" ("1"). Without sure, a zip that
+    may not be the one the admin means gets 409 {error, code, name, version, installed} and changes nothing. code:
+    other_module (it holds another one than "for"), older (than the version that runs) or same_version (as the one that
+    runs, which this one would replace). name and version are the zip's; installed is the version that runs of the module
+    in the zip, or null."""
+    from .custom import AskFirst, PackageError, install
 
     upload = request.files.get("file")
     data = upload.read() if upload else request.get_data(cache=False)
     if not data:
         raise APIError("Send the module's zip file")
     try:
-        row = install(data, admin, set(ALL_MODULES))
+        row = install(data, admin, set(ALL_MODULES), expected=request.form.get("for") or None,
+                      sure=request.form.get("sure") == "1")
+    except AskFirst as e:
+        return jsonify({"error": str(e), **e.about}), 409
     except PackageError as e:
         raise APIError(str(e), 422) from None
     return jsonify({"installed": {"id": row.module_id, "version": row.version}, "modules": admin_summary()}), 201

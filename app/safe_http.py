@@ -94,7 +94,8 @@ def _target(url, allow_private):
 
 
 def _send(method, url, body, headers, timeout, max_bytes, allow_private, done=lambda: None):
-    """One request, over within `timeout` seconds. It runs in a thread of its own, because a name lookup has no time
+    """One request, over within `timeout` seconds. Up to max_bytes of the answer's body are read (0: it is over with the
+    status line and headers, however long the body goes on). It runs in a thread of its own, because a name lookup has no time
     limit and a server that sends one byte at a time never runs into a read timeout: at the deadline the connection
     is cut and the caller moves on. done() is called when that thread has really ended."""
     began = time.monotonic()
@@ -115,7 +116,7 @@ def _send(method, url, body, headers, timeout, max_bytes, allow_private, done=la
             left()  # connected at the very last moment: cut() may have come too early to end it
             conn.request(method, to.path, body=body, headers=headers)
             resp = conn.getresponse()
-            data = resp.read(max_bytes)
+            data = resp.read(max_bytes) if max_bytes else b""
             out["answer"] = Answer(resp.status, round((time.monotonic() - began) * 1000), data)
         except Exception as e:  # noqa: BLE001  (told apart below, in the caller's thread)
             out["error"] = e
@@ -147,8 +148,9 @@ def _send(method, url, body, headers, timeout, max_bytes, allow_private, done=la
 
 
 def post(url, body, headers, timeout=10, allow_private=False):
-    """POST bytes to an https URL. Returns Answer(status, ms, the first bytes), whatever the status; raises Refused."""
-    return _send("POST", url, body, headers, timeout, 2048, allow_private)
+    """POST bytes to an https URL. Returns Answer(status, ms, b""), whatever the status; the answer's body isn't read.
+    Raises Refused."""
+    return _send("POST", url, body, headers, timeout, 0, allow_private)
 
 
 def get(url, headers, timeout=5, max_bytes=64 * 1024, allow_private=False):

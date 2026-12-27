@@ -7,13 +7,14 @@ permissions and forwards it here with the person's token:
     POST /api/ext/<module id>/rpc  {"method": "notes.list", "params": {...}}
 
 The server checks again, on its own: the module is installed and on for this person, the person agreed to the
-permission the method needs (else 403 code consent_needed), and the per-person limits. Every call is written to
-module_audit (ids and counts only). Consent is recorded with POST /api/modules/<id>/consent, for what the person was
-shown.
+permission the method needs (else 403 code consent_needed), and the per-person limits (all calls are counted in each web
+process on its own, changes in the database). Every call is written to module_audit (ids and counts only). Consent is
+recorded with POST /api/modules/<id>/consent, for what the person was shown.
 
 Methods (the ones marked 2 came with host API 2, and so did the fields with a *):
-  notes.list   notes.read   {query?, label?, nested*?, archived? (false), limit? (20, up to 200), offset?} -> {notes,
-               total}; nested: also notes with a label under this one ("Board" finds "Board/Done")
+  notes.list   notes.read   {query?, label?, nested*?, archived? (false), templates? (false), limit? (20, up to 200),
+               offset?} -> {notes, total}; nested: also notes with a label under this one ("Board" finds "Board/Done");
+               templates: also the person's note templates, which aren't notes to anyone else
   notes.get    notes.read   {id} -> {note}
   notes.create notes.write  {title?, content?, tags?, color?, pinned?, reminder_at*?} -> {note}
   notes.update notes.write  {id, updated_at?, title?, content?, tags?, color?, pinned?, archived?, reminder_at*?} ->
@@ -24,7 +25,8 @@ Methods (the ones marked 2 came with host API 2, and so did the fields with a *)
   labels.rename 2 notes.write  {from, to} -> {changed}: on all the person's notes, with the labels under it
   storage.*    storage      small JSON values the module keeps for this person (storage.py)
 Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*;
-in lists an excerpt instead of the text, and image* (the address of the first picture, or null).
+in lists an excerpt instead of the text, and image* (the address of the first picture, or null). `template` says whether
+it is a note template.
 Locked notes are listed without their text and can't be read or changed by modules. How a note is organised (labels,
 colour, pin, archive, reminder) is each person's own, so that can change on notes shared with them to view, too.
 """
@@ -154,7 +156,8 @@ def note_view(user, n, full, reminders=None):
     out = {"id": n.id, "updated_at": iso(n.updated_at), "edited_at": iso(n.edited_at or n.updated_at),
            "created_at": iso(n.created_at), "tags": m.tags,
            "pinned": bool(m.pinned), "archived": bool(m.archived), "color": m.color,
-           "permission": n.permission_for(user), "shared": n.user_id != user.id, "locked": svc.is_locked(n)}
+           "permission": n.permission_for(user), "shared": n.user_id != user.id, "locked": svc.is_locked(n),
+           "template": bool(n.is_template)}
     if out["locked"]:
         out["title"] = None
         return out
@@ -210,6 +213,13 @@ def _text(params, key, limit=None):
     return v
 
 
+def _flag(params, key):
+    v = params.get(key, False)
+    if not isinstance(v, bool):
+        raise RpcError(f"\"{key}\" must be true or false")
+    return v
+
+
 def _labels(v, key="tags"):
     if not isinstance(v, list) or not all(isinstance(t, str) for t in v):
         raise RpcError(f"\"{key}\" must be a list of labels")
@@ -251,11 +261,9 @@ def m_notes_list(user, p, ctx):
     archived = p.get("archived", False)
     if archived not in (True, False, None):
         raise RpcError("\"archived\" must be true, false or null")
-    nested = p.get("nested", False)
-    if not isinstance(nested, bool):
-        raise RpcError("\"nested\" must be true or false")
     notes, total = svc.search(user, text=_text(p, "query", 200) or None, label=_text(p, "label", 255) or None,
-                              nested=nested, archived=archived, is_template=False, limit=limit, offset=offset)
+                              nested=_flag(p, "nested"), archived=archived,
+                              is_template=None if _flag(p, "templates") else False, limit=limit, offset=offset)
     ctx["count"] = len(notes)
     return {"notes": note_views(user, notes), "total": total}
 

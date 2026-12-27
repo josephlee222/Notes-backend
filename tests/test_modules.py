@@ -46,6 +46,19 @@ def test_requires(client, user_h):
     assert client.get("/api/marketplace", headers=user_h).status_code == 200
 
 
+def test_admin_counts_who_can_use_it(client, admin_h, user_h):
+    """A module isn't on for someone who has the one it needs off, whatever they or the admin chose for it."""
+    def on():
+        rows = {r["id"]: r["users_on"] for r in client.get("/api/admin/modules", headers=admin_h).get_json()}
+        return rows["templates"], rows["marketplace"]
+    assert on() == (2, 2)
+    client.put("/api/modules/templates", headers=user_h, json={"enabled": False})
+    assert on() == (1, 1)
+    client.put("/api/admin/modules/templates", headers=admin_h, json={"policy": "off"})
+    client.put("/api/admin/modules/marketplace", headers=admin_h, json={"policy": "always_on"})
+    assert on() == (0, 0)
+
+
 def test_admin_policy(client, admin_h, user_h):
     assert client.get("/api/admin/modules", headers=user_h).status_code == 403
     client.put("/api/modules/tasks", headers=user_h, json={"enabled": False})

@@ -830,21 +830,32 @@ themselves are ordinary notes, so they keep syncing.
 ### Custom modules
 
 Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
-(multipart `file`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before the last update) and
-`DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
+(multipart `file`, and optionally `for` and `sure`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before
+the last update) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
 `hostApi`, entry, icon, permissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
-types, file count and unpacked size are checked, and nothing in it runs on the server. Files go to
-`MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
+types, file count and unpacked size are checked (422 with a sentence for the admin), and nothing in it runs on the server.
+Files go to `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
 version's files are missing, it has no `base`, Admin lists it with `files_missing`, and installing the same zip again
 brings the files back with everything else as it was.
+A package that may not be the one the admin means installs nothing until the same request comes with `sure=1`. Without it the
+answer is 409 `{"error", "code", "name", "version", "installed"}`: `other_module` (the zip holds another module than `for`,
+the id of the one being updated), `older` (than the version that runs) or `same_version` (as the one that runs; this one then
+takes its place, and data, choices and the version before stay). `name` and `version` are the zip's, `installed` is the
+version that runs of the module in the zip, or null.
+
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
 version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
 the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new
 blocks), `panel` and `note_action` (with a `title`); `settings` and `command` are accepted and not shown yet.
 
 `app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
-`https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<file>`, each page with a CSP that allows
-only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
+`https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<stamp>/<file>`. The stamp is the start of the
+zip's SHA-256, so a repaired package with the same version number has addresses of its own, and files may be kept for good
+(`immutable`). Other addresses of an installed version (an old stamp, or none, from a page that is still open) get the files
+that are there now, with `no-store`. A version installed before addresses had a stamp has none in its folder's `module.json`
+and stays at `/<id>/<version>/`; server versions from before that serve every folder there, so going back is safe. Each page
+has a CSP that allows only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
+WebAssembly and workers from a `blob:` (not `eval`),
 `frame-ancestors` = the web app (`FRONTEND_URL` and the https `CORS_ORIGINS`), `nosniff`,
 `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so their own scripts load cross-origin), no
 cookies. That keeps a module's mistakes in, not one that means harm: a module that may read notes can still pass them on
@@ -856,13 +867,16 @@ Modules never hold the person's token. They ask the app (postMessage), and the a
 `notes.create`, `notes.update` (optional `updated_at` check, 409 `conflict`), `labels.list`, and since host API 2
 (`HOST_APIS`) `notes.updateMany` (labels, colour, pin, archive and reminder of up to 200 notes in one save), `labels.rename`
 and `nested` in `notes.list` (a label with the ones under it). Lists carry an excerpt, checklist counts, the next due date,
-the reminder (while Reminders is on) and the first picture instead of the text. How a note is organised is each person's
+the reminder (while Reminders is on) and the first picture instead of the text, and leave note templates out unless the module
+sends `templates: true`. How a note is organised is each person's
 own, so that can change on notes shared to view as well. The server refuses with 403
 `consent_needed` until the person agreed, `not_declared` for permissions the manifest didn't list, `module_disabled` when
-it is off, `locked` for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
-`MODULE_WRITES_PER_DAY` (1000). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
+it is off, `locked` for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240, counted in each web process, so twice that
+with the usual two), `MODULE_WRITES_PER_MINUTE` (30) and `MODULE_WRITES_PER_DAY` (1000; both counted in the database). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
 `GET /api/admin/modules/<id>/audit` returns the newest 200, a 7-day summary and `kept_days` (Admin › Features ›
-Activity). Text changes save a version named "<module> (module)".
+Activity). Text changes save a version named "<module> (module)". When a note has more than `MAX_VERSIONS_PER_NOTE`, the ones
+after the first of an app's changes in a row go first, so a module or AI app that saves often doesn't push out what people
+wrote.
 
 People agree with `POST /api/modules/<id>/consent` `{"allow": true, "permissions": [...]}`: what the question on their
 screen listed, and only that is kept (`custom.granted` in `/me`). They are asked for `custom.permissions`: the ones in the
@@ -892,7 +906,9 @@ transaction, ones with `after_commit` after it. Two use it:
   (60) after the first. The `main` worker sends them from its own thread, signed as
   [Standard Webhooks](https://www.standardwebhooks.com) describes (HMAC-SHA256), and tries again after 30 s, 2 min,
   10 min, 1 h, 4 h and 4 h. `app/safe_http.py` makes the request: public addresses only, checked and pinned at the same
-  lookup, no redirects, 10 seconds. `MODULE_WEBHOOK_ALLOW_PRIVATE` lifts that for local tests; never set it in
+  lookup, no redirects, 10 seconds in all, and it is over with the status: the answer's body isn't read. Trouble with one
+  message is logged and leaves the others alone, and a slow receiver gives up its turn after 10 seconds.
+  `MODULE_WEBHOOK_ALLOW_PRIVATE` lifts that for local tests; never set it in
   production.
 
 | Method | Path | Body | Returns |

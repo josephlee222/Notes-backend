@@ -134,9 +134,13 @@ def _thin_versions(note, limit):
     """Bring the note back to limit versions. Dropping the oldest would let one busy evening push out last
     week's text, so the one that goes is the one whose neighbours are closest together for its age: versions
     stay close together near now and get further apart the older they are. One with a lot of text that was deleted
-    right after it is the last to have it, and counts for five. The newest and oldest stay."""
+    right after it is the last to have it, and counts for five. The newest and oldest stay.
+
+    An app that saves over and over goes first (a version's source is the app that was about to change it): of its
+    changes in a row the first is kept, which is the text from before it began, and the ones after it go before anyone's
+    own versions do."""
     size = db.func.length(NoteVersion.content).label("size")
-    rows = db.session.query(NoteVersion.id, NoteVersion.created_at, size).filter(
+    rows = db.session.query(NoteVersion.id, NoteVersion.created_at, NoteVersion.source, size).filter(
         NoteVersion.note_id == note.id).order_by(NoteVersion.created_at.desc(), NoteVersion.id.desc()).all()
     drop = []
 
@@ -145,8 +149,12 @@ def _thin_versions(note, limit):
         room = (newer.created_at - older.created_at) / (rows[0].created_at - it.created_at + timedelta(minutes=10))
         return room * 5 if _far_shorter(it.size, newer.size) else room
 
+    def in_a_run(i):
+        return rows[i].source and rows[i].source == rows[i + 1].source
+
     while len(rows) > max(limit, 2):
-        drop.append(rows.pop(min(range(1, len(rows) - 1), key=room)).id)
+        middle = range(1, len(rows) - 1)
+        drop.append(rows.pop(min([i for i in middle if in_a_run(i)] or middle, key=room)).id)
     if drop:
         NoteVersion.query.filter(NoteVersion.id.in_(drop)).delete()
 

@@ -97,6 +97,34 @@ def test_old_versions_get_further_apart_instead_of_going(app, client, user_h):
     assert evening[0] == 199 and max(gaps[:3]) <= 4 and evening[-1] < 60, evening  # wider apart further back
 
 
+def test_an_app_that_saves_a_lot_doesnt_push_out_what_people_wrote(app, client, user_h):
+    """A module or AI app saves a version each time. Of its changes in a row, the ones after the first go first."""
+    app.config["MAX_VERSIONS_PER_NOTE"] = 20
+    nid = make(client, user_h, "")
+    with app.app_context():
+        note, now = db.session.get(Note, nid), utcnow()
+
+        def change(text, minutes, source=None):  # the version holds what was there before
+            snapshot(note, now + timedelta(minutes=minutes), force=True, source=source)
+            note.content = text
+        for i in range(10):  # someone writes, for an hour
+            change(f"mine {i}", i * 6)
+        for i in range(120):  # and then a board takes over, twice a minute
+            change(f"board {i}", 60 + i / 2, "Kanban (module)")
+        change("mine again", 125)
+        change("and more", 131)
+        for i in range(120):  # another one after it: its first version is what the person wrote last
+            change(f"deck {i}", 140 + i / 2, "Flashcards (module)")
+        db.session.commit()
+        left = [(v.content, v.source) for v in note.versions]
+    assert len(left) == 20
+    texts = [t for t, _ in left]
+    assert [t for t in texts if "mine" in t or t == "and more"] == \
+        ["and more", "mine again"] + [f"mine {i}" for i in reversed(range(10))]
+    assert ("and more", "Flashcards (module)") in left and ("mine 9", "Kanban (module)") in left
+    assert left[0] == ("deck 118", "Flashcards (module)")
+
+
 def test_deleted_text_stays_in_history_through_a_long_evening(app, client, user_h):
     nid = make(client, user_h, "text")
     with app.app_context():
