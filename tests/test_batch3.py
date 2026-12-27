@@ -92,7 +92,7 @@ def test_ocr(app, client, user_h):
     assert up["ocr_status"] == "pending"
     n = _note(client, user_h, title="Receipt", content=f"![r]({up['url']})")
     since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
-    with app.app_context(), mock.patch("pytesseract.image_to_string", return_value="TOTAL  $42.00\nCoffee Shop"):
+    with app.app_context(), mock.patch("app.ocr.extract_text", return_value="TOTAL $42.00 Coffee Shop"):
         assert process_pending_ocr() == 1
     got = client.get(f"/api/uploads/{up['id']}", headers=user_h).get_json()
     assert got["ocr_status"] == "done" and got["ocr_text"] == "TOTAL $42.00 Coffee Shop"

@@ -74,6 +74,23 @@ def register_cli(app):
         if not apply and found["notes"]:
             click.echo("Nothing has changed yet. To take them out: flask clean-text --apply")
 
+    @app.cli.command("read-pictures")
+    @click.option("--write", is_flag=True, help="Do it. Without it, only count.")
+    def read_pictures(write):
+        """Read the text in the pictures of all notes again, after a change of OCR_LANG or of how they are read."""
+        from .models import Image
+        from .ocr import read_again
+
+        if not current_app.config["OCR_ENABLED"]:
+            raise click.ClickException("OCR_ENABLED is off: nothing reads pictures.")
+        waiting = Image.query.filter_by(ocr_status="pending").count()
+        found = read_again(write)
+        if write:
+            click.echo(f"{found + waiting} pictures wait for the slow worker now. It reads about 5 a minute, the newest first.")
+        else:
+            click.echo(f"{found} pictures in notes can be read again, {waiting} are waiting to be read. Nothing has changed "
+                       "yet. To read them again: flask read-pictures --write")
+
     @app.cli.command("bootstrap-admin")
     def bootstrap_admin():
         """Create an admin from ADMIN_USERNAME/ADMIN_PASSWORD if none exists."""

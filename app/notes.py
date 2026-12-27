@@ -40,7 +40,7 @@ def refresh_ocr_text(note):
     One query covers both."""
     names = [] if note.encrypted else list(dict.fromkeys(UPLOAD_REF.findall(note.content or "")))
     imgs = Image.query.filter(Image.filename.in_(names)).all() if names else []
-    text = "\n".join(i.ocr_text for i in imgs if i.ocr_status == "done" and i.ocr_text)
+    text = "\n".join(i.ocr_text for i in imgs if i.ocr_text)  # (also of one that waits to be read again)
     note.ocr_text = text or None
     sizes = {i.filename: [i.width, i.height] for i in imgs if i.width and i.height}
     note.image_sizes_json = json.dumps(sizes, separators=(",", ":")) if sizes else None

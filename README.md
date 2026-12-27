@@ -41,7 +41,7 @@ pip install pytest && pytest -q
 | `VAPID_SUBJECT` | `https://notes.cat2.link` | `mailto:` or https contact for push services. |
 | `REMINDER_POLL_SECONDS` | `30` | How often the worker checks for due reminders. |
 
-| `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). |
+| `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). `OCR_LANG` is what a picture is read as first; what that can't make sense of is read as Japanese and Chinese too, if those language packs are installed (they are in the container). |
 | `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB, uploads and custom modules. |
 | `BACKUP_DIR` | `$DATA_DIR/backups` | Where archives are written (`/backups` volume in production). |
 | `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep (the newest ones, and the last one of each of that many days). |
@@ -318,7 +318,9 @@ they were made from: see "Locked notes" under live editing below.
 
 OCR: image uploads get `ocr_status` (`pending` → `done` / `failed`; `skipped` for audio) and `ocr_text`, and each
 note's `ocr_text` holds the text of the images it embeds. `?q=` search includes it. When OCR finishes, affected notes
-show up in the next `?since`.
+show up in the next `?since`. After a change of `OCR_LANG` or of how pictures are read, `flask read-pictures` counts the
+pictures in notes and `flask read-pictures --write` has the slow worker read them again, about 5 a minute, newest first.
+A picture keeps the text it has until a new reading finds one.
 
 ### Template marketplace
 
