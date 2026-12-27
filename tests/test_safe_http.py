@@ -95,6 +95,17 @@ def test_dripping_server_is_cut_off(server, start):
     assert wait_for(lambda: slots_free() == 2)
 
 
+@pytest.mark.parametrize("start", [OK + b"Content-Length: 9999\r\n\r\n", OK + b"\r\n",
+                                   OK + b"Transfer-Encoding: chunked\r\n\r\n"], ids=["body", "unknown length", "chunked"])
+def test_a_post_is_over_with_the_status(server, start):
+    """What a webhook's or push receiver writes after that doesn't matter, so nobody waits for it."""
+    s = server(lambda conn: drip(conn, start))
+    began = time.monotonic()
+    answer = safe_http.post(s.url, b"{}", {}, timeout=5, allow_private=True)
+    assert (answer.status, answer.body) == (200, b"") and time.monotonic() - began < 1
+    assert s.closed.wait(3)
+
+
 def test_slow_name_lookup_has_the_same_deadline(monkeypatch):
     go = threading.Event()
 

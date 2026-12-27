@@ -1,7 +1,9 @@
 """Serves custom modules' files on their own origin (MODULES_EXT_ORIGIN, e.g. notes-ext.cat2.link).
 
 Coolify routes every domain of the app to gunicorn, so requests for that host arrive here like the API's (the same
-way as mcp_proxy.py). Paths are /<module id>/<version>/<file>; only installed versions exist on disk. A separate
+way as mcp_proxy.py). Paths are /<module id>/<version>/<stamp>/<file>, where the stamp says which package the version was
+installed from, so that a file may be kept for good; only installed versions exist on disk. A page that is still open from
+before a version was replaced, or before addresses had a stamp, gets the files that are there now. A separate
 origin keeps a module away from the app's storage and its sign-in token; the headers keep each module to its own
 files, pictures uploaded to Notes and the hosts its module.json declares, and let only the app frame it.
 
@@ -9,7 +11,6 @@ That holds back mistakes and nosy libraries, not a module that means harm: one t
 on (browsers don't let a page switch WebRTC off yet, and a picture's address can be written into a note). So the apps
 tell people to use only modules they trust; don't promise more anywhere.
 """
-import json
 import os
 import re
 from urllib.parse import urlparse
@@ -18,9 +19,9 @@ from werkzeug.security import safe_join
 from werkzeug.wrappers import Response
 from werkzeug.wsgi import wrap_file
 
-from . import FILE_TYPES, ID_RE, VERSION_RE
+from . import FILE_TYPES, ID_RE, VERSION_RE, installed, stamp
 
-PATH_RE = re.compile(r"^/([a-z][a-z0-9-]{2,31})/([^/]{1,40})/(.*)$")
+PATH_RE = re.compile(rf"/({ID_RE.pattern})/([^/]{{1,40}})/(?:([0-9a-f]{{12}})/)?(.*)")
 COMMON = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -34,18 +35,19 @@ COMMON = {
 
 def module_csp(origin, module_id, version, network, uploads, frame_ancestors):
     """The policy for one module's pages: its own files only (by path), plus the hosts it declared and, for pictures,
-    the ones uploaded to Notes (`uploads`, the address they are under)."""
+    the ones uploaded to Notes (`uploads`, the address they are under). WebAssembly runs, eval() doesn't. A page without
+    an origin can't start a worker from an address, so workers come from a blob: (which keeps to this policy too)."""
     own = f"{origin}/{module_id}/{version}/"
     hosts = "".join(f" {host}" for host in network)
     return "; ".join([
         "default-src 'none'",
-        f"script-src {own}",
+        f"script-src {own} 'wasm-unsafe-eval'",
         f"style-src {own} 'unsafe-inline'",
         f"img-src {own} data: blob: {uploads}{hosts}",
         f"font-src {own} data:",
         f"media-src {own} blob:",
         f"connect-src {own}{hosts}",
-        f"worker-src {own}",
+        f"worker-src {own} blob:",
         "frame-src 'none'",
         "object-src 'none'",
         "base-uri 'none'",
@@ -63,24 +65,12 @@ class ExtHost:
         self.modules_dir = modules_dir
         self.uploads = uploads
         self.frame_ancestors = frame_ancestors
-        self._manifests = {}
 
     def __call__(self, environ, start_response):
         host = (environ.get("HTTP_HOST") or "").split(":")[0].lower()
         if host != self.host:
             return self.app(environ, start_response)
         return self.serve(environ)(environ, start_response)
-
-    def _manifest(self, folder):
-        path = os.path.join(folder, "module.json")
-        mtime = os.path.getmtime(path)
-        hit = self._manifests.get(folder)
-        if hit and hit[0] == mtime:
-            return hit[1]
-        with open(path, encoding="utf-8") as f:
-            m = json.load(f)
-        self._manifests[folder] = (mtime, m)
-        return m
 
     def _plain(self, status, text):
         return Response(text + "\n", status=status, headers={**COMMON, "Content-Type": "text/plain; charset=utf-8",
@@ -89,24 +79,24 @@ class ExtHost:
     def serve(self, environ):
         if environ.get("REQUEST_METHOD") not in ("GET", "HEAD"):
             return self._plain(405, "Method not allowed")
-        m = PATH_RE.match(environ.get("PATH_INFO") or "")
+        m = PATH_RE.fullmatch(environ.get("PATH_INFO") or "")
         if not m:
             return self._plain(404, "Notes modules")
-        module_id, version, rel = m.groups()
-        if not ID_RE.match(module_id) or not VERSION_RE.match(version):
+        module_id, version, asked, rel = m.groups()
+        folder = safe_join(self.modules_dir, module_id, version) if VERSION_RE.fullmatch(version) else None
+        manifest = folder and installed(folder)
+        if not manifest:
             return self._plain(404, "Not found")
-        folder = safe_join(self.modules_dir, module_id, version)
-        if not folder or not os.path.isfile(os.path.join(folder, "module.json")):
-            return self._plain(404, "Not found")
-        manifest = self._manifest(folder)
         rel = rel or manifest.get("entry", "index.html")
         ext = os.path.splitext(rel)[1].lower()
         path = safe_join(folder, *rel.split("/"))
         if rel == "module.json" or ext not in FILE_TYPES or not path or not os.path.isfile(path):
             return self._plain(404, "Not found")
+        # What is at the address of a package never changes. Any other address (an open page from before this one was
+        # installed) may lead to another package tomorrow, so nobody may keep what is there now.
+        final = asked == stamp(manifest)
         headers = {**COMMON, "Content-Type": FILE_TYPES[ext],
-                   # A version's files never change (an update is a new version path).
-                   "Cache-Control": "public, max-age=31536000, immutable",
+                   "Cache-Control": "public, max-age=31536000, immutable" if final else "no-store",
                    "Content-Security-Policy": module_csp(self.origin, module_id, version, manifest.get("network", []),
                                                          self.uploads, self.frame_ancestors)}
         if ext in (".html",):
@@ -114,7 +104,7 @@ class ExtHost:
             # (a removed module is gone from the app at once either way). no-transform keeps Cloudflare
             # from rewriting them (Rocket Loader, the analytics beacon): the page's CSP would block what it adds,
             # and Rocket Loader stops the module's own scripts from running.
-            headers["Cache-Control"] = "private, max-age=300, no-transform"
+            headers["Cache-Control"] = "private, max-age=300, no-transform" if final else "no-store, no-transform"
         f = open(path, "rb")
         headers["Content-Length"] = str(os.fstat(f.fileno()).st_size)
         resp = Response(wrap_file(environ, f), headers=headers, direct_passthrough=True)
