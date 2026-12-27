@@ -61,8 +61,8 @@ def subscribe(user):
     data = request.get_json(silent=True) or {}
     sub = data.get("subscription") if isinstance(data.get("subscription"), dict) else data
     endpoint = sub.get("endpoint")
-    keys = sub.get("keys") or {}
-    if not endpoint or not keys.get("p256dh") or not keys.get("auth"):
+    keys = sub.get("keys")
+    if not endpoint or not isinstance(keys, dict) or not all(isinstance(keys.get(k), str) and keys[k] for k in ("p256dh", "auth")):
         raise APIError("Invalid push subscription")
     _check_endpoint(endpoint)
     existing = PushSubscription.query.filter_by(endpoint=endpoint).first()
@@ -80,8 +80,9 @@ def subscribe(user):
 @login_required
 def unsubscribe(user):
     data = request.get_json(silent=True) or {}
-    endpoint = data.get("endpoint") or (data.get("subscription") or {}).get("endpoint")
-    if not endpoint:
+    sub = data.get("subscription")
+    endpoint = data.get("endpoint") or (sub.get("endpoint") if isinstance(sub, dict) else None)
+    if not endpoint or not isinstance(endpoint, str):
         raise APIError("endpoint is required")
     PushSubscription.query.filter_by(endpoint=endpoint, user_id=user.id).delete()
     db.session.commit()
