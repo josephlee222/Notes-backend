@@ -567,7 +567,8 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
   memory, so not across a restart). A subscription answered with 404 or 410 is removed.
 - Not rung, only marked as sent: reminders more than a day late (a note taken out of the trash), those of disabled
   accounts, and those due while Reminders is off. A new note whose reminder is from before its own `updated_at` (an
-  import) starts with `reminder_sent: true`.
+  import) starts with `reminder_sent: true`, and one that is set to a time already past (more than five minutes before
+  the change, e.g. cleared and put back with Undo) gets it too.
 
 ### Images
 
