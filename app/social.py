@@ -474,11 +474,14 @@ def remove_comment(user, note, cid):
 
 
 # ---- link previews for crawlers (Open Graph) -------------------------------
+# A crawler asks for everyone who will see the preview, in no language of its own. So it is made of the owner's words only:
+# titles, names and text, nothing like "3 notes by".
 
 from html import escape as _esc  # noqa: E402
 
 IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
 SITE = "Cloud Notepad"
+OG_TITLES = 6  # more than fit in a preview
 
 
 def _abs_image(content):
@@ -494,26 +497,26 @@ def _abs_image(content):
     return None
 
 
-def _og_page(title, description, url, og_type="website", image=None, status=200):
+def _og_page(title, description="", url="", og_type="website", image=None, status=200):
     desc = " ".join((description or "").split())
     if len(desc) > 160:
         desc = desc[:159].rstrip() + "…"
     t, d, u = _esc(title), _esc(desc), _esc(url)
     meta = [
-        f'<meta name="description" content="{d}">',
         f'<meta property="og:title" content="{t}">',
-        f'<meta property="og:description" content="{d}">',
         f'<meta property="og:type" content="{og_type}">',
         f'<meta property="og:url" content="{u}">',
         f'<meta property="og:site_name" content="{SITE}">',
         f'<meta name="twitter:card" content="{"summary_large_image" if image else "summary"}">',
         f'<meta name="twitter:title" content="{t}">',
-        f'<meta name="twitter:description" content="{d}">',
     ]
+    if desc:
+        meta += [f'<meta {name} content="{d}">' for name in ('name="description"', 'property="og:description"',
+                                                             'name="twitter:description"')]
     if image:
         meta += [f'<meta property="og:image" content="{_esc(image)}">',
                  f'<meta name="twitter:image" content="{_esc(image)}">']
-    html = ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+    html = ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
             f"<title>{t}</title>" + "".join(meta) + f'<link rel="canonical" href="{u}">'
             + f'</head><body><h1>{t}</h1><p>{d}</p><p><a href="{u}">{u}</a></p></body></html>')
     resp = current_app.response_class(html, status=status, mimetype="text/html")
@@ -522,8 +525,7 @@ def _og_page(title, description, url, og_type="website", image=None, status=200)
 
 
 def _og_not_found():
-    return _og_page(f"Not found · {SITE}", "This page doesn't exist or is no longer public.",
-                    current_app.config["FRONTEND_URL"], status=404)
+    return _og_page(SITE, url=current_app.config["FRONTEND_URL"], status=404)
 
 
 def _og_guard(fn):
@@ -552,9 +554,8 @@ def _name(u):
 @_og_guard
 def og_user(username):
     u = _public_user(username, og=True)
-    n = u.notebooks.count()
-    return _og_page(f"{_name(u)} · {SITE}", f"{n} public notebook{'s' if n != 1 else ''} by {_name(u)}",
-                    _front(f"/u/{u.username}"))
+    books = u.notebooks.order_by(Notebook.published_at.desc()).limit(OG_TITLES)
+    return _og_page(f"{_name(u)} · {SITE}", " · ".join(nb.title for nb in books), _front(f"/u/{u.username}"))
 
 
 @bp.get("/public/og/u/<username>/<slug>")
@@ -562,9 +563,11 @@ def og_user(username):
 def og_notebook(username, slug):
     u = _public_user(username, og=True)
     nb = _public_nb(u, slug)
-    count = _in_notebook(nb).count()
-    desc = nb.description.strip() or f"{count} note{'s' if count != 1 else ''}"
-    return _og_page(f"{nb.title} · by {_name(u)}", desc, _front(f"/u/{u.username}/{nb.slug}"))
+    desc = nb.description.strip()
+    if not desc:
+        notes = _in_notebook(nb).filter(Note.title != "").order_by(Note.edited_at.desc()).limit(OG_TITLES)
+        desc = " · ".join(n.title for n in notes)
+    return _og_page(f"{nb.title} · {_name(u)}", desc, _front(f"/u/{u.username}/{nb.slug}"))
 
 
 @bp.get("/public/og/u/<username>/<slug>/<note_id>")
@@ -576,6 +579,6 @@ def og_note(username, slug, note_id):
     note = _in_notebook(nb).filter(Note.id == note_id.lower()).first()
     if note is None:
         raise APIError("Not found", 404)
-    return _og_page(note.title or "Untitled note", plain_snippet(note.content, 200, " "),
+    return _og_page(note.title or f"{nb.title} · {_name(u)}", plain_snippet(note.content, 200, " "),
                     _front(f"/u/{u.username}/{nb.slug}/{note.id}"), og_type="article",
                     image=_abs_image(note.content))

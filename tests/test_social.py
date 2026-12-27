@@ -146,9 +146,10 @@ def test_public_preview_and_og(app, client, user_h):
 
     r = client.get("/api/public/og/u/alice")
     assert r.status_code == 200 and r.mimetype == "text/html"
-    assert "<title>alice · Cloud Notepad</title>" in r.text and "1 public notebook by alice" in r.text
+    assert "<title>alice · Cloud Notepad</title>" in r.text and 'og:description" content="Recipes"' in r.text
     r = client.get("/api/public/og/u/alice/recipes").text
-    assert "<title>Recipes · by alice</title>" in r and 'content="1 note"' in r and 'og:type" content="website"' in r
+    assert "<title>Recipes · alice</title>" in r and 'og:type" content="website"' in r
+    assert 'og:description" content="Pad &quot;thai&quot; &lt;b&gt;"' in r  # (no description of its own: its notes)
     assert f'<link rel="canonical" href="{app.config["FRONTEND_URL"]}/u/alice/recipes">' in r
     r = client.get(f"/api/public/og/u/alice/recipes/{n['id']}").text
     assert "<title>Pad &quot;thai&quot; &lt;b&gt;</title>" in r and "<b>" not in r
@@ -158,8 +159,11 @@ def test_public_preview_and_og(app, client, user_h):
     assert f'og:url" content="{app.config["FRONTEND_URL"]}/u/alice/recipes/{n["id"]}"' in r
     assert client.get(f"/api/public/og/u/alice/recipes/notes/{n['id']}").status_code == 200
     nf = client.get("/api/public/og/u/alice/nope")
-    assert nf.status_code == 404 and nf.mimetype == "text/html" and "Not found" in nf.text
+    assert nf.status_code == 404 and nf.mimetype == "text/html" and "<title>Cloud Notepad</title>" in nf.text
+    assert "description" not in nf.text
     assert client.get(f"/api/public/og/u/alice/recipes/{uuid.uuid4()}").status_code == 404
+    untitled = _note(client, user_h, title="", content="", tags=["Recipes"])
+    assert "<title>Recipes · alice</title>" in client.get(f"/api/public/og/u/alice/recipes/{untitled['id']}").text
     client.delete(f"/api/notebooks/{nb['id']}", headers=user_h)
     social._hits.clear()
 
