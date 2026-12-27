@@ -30,7 +30,7 @@ def heartbeat_path(kind):
 
 def beat(kind):
     path = heartbeat_path(kind)
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}"  # (there are several live servers)
     with open(tmp, "w") as f:
         f.write(str(time.time()))
     os.replace(tmp, path)
