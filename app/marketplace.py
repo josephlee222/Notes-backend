@@ -69,9 +69,10 @@ def browse(user):
     if request.args.get("category"):
         query = query.filter(TemplateListing.category == request.args["category"].lower())
     if request.args.get("sort", "popular") == "new":
-        query = query.order_by(TemplateListing.created_at.desc())
+        query = query.order_by(TemplateListing.created_at.desc(), TemplateListing.id)
     else:
-        query = query.order_by(TemplateListing.installs.desc(), TemplateListing.created_at.desc())
+        # (The id settles what is left, so that no template is on two pages, or on none.)
+        query = query.order_by(TemplateListing.installs.desc(), TemplateListing.created_at.desc(), TemplateListing.id)
     total = query.count()
     items = query.offset((page - 1) * per_page).limit(per_page).all()
     counts = dict(db.session.query(TemplateListing.category, db.func.count()).filter(
@@ -201,11 +202,17 @@ def install(user, listing_id):
 @login_required
 @requires_module("marketplace")
 def report(user, listing_id):
+    """Reported until an admin dismisses it. The reason is one of the app's own sentences, what the person wrote about it
+    on the lines after that, or both left out."""
     item = _get_listing(listing_id, user)
     data = request.get_json(silent=True) or {}
-    if item.reports.filter_by(user_id=user.id).first() is None:
-        db.session.add(TemplateReport(listing_id=item.id, user_id=user.id, reason=str(data.get("reason") or "")[:500]))
-        db.session.commit()
+    reason = str(data.get("reason") or "").strip()[:500]
+    mine = item.reports.filter_by(user_id=user.id).first()
+    if mine is None:
+        db.session.add(TemplateReport(listing_id=item.id, user_id=user.id, reason=reason))
+    elif reason:
+        mine.reason = reason  # said again, with more to it perhaps
+    db.session.commit()
     return jsonify({"ok": True}), 201
 
 
@@ -214,14 +221,18 @@ def report(user, listing_id):
 @bp.get("/admin/marketplace")
 @admin_required
 def admin_list(admin):
+    """All templates, or only those that were reported (reported=1) and that are or aren't hidden (hidden=1 or 0)."""
     page, per_page = _page_args()
     query = _search(request.args.get("q"), include_hidden=True)
     if request.args.get("reported", "").lower() in ("1", "true"):
         query = query.filter(TemplateListing.reports.any())
+    if request.args.get("hidden") in ("0", "1"):
+        query = query.filter(TemplateListing.hidden.is_(request.args["hidden"] == "1"))
     total = query.count()
-    items = query.order_by(TemplateListing.created_at.desc()).offset((page - 1) * per_page).limit(per_page).all()
+    items = (query.order_by(TemplateListing.created_at.desc(), TemplateListing.id)
+             .offset((page - 1) * per_page).limit(per_page).all())
     listings = [i.to_dict(admin=True) for i in items]
-    return jsonify({"templates": listings, "listings": listings, "total": total, "page": page})
+    return jsonify({"templates": listings, "listings": listings, "total": total, "page": page, "per_page": per_page})
 
 
 @bp.patch("/admin/marketplace/<listing_id>")

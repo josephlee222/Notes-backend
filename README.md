@@ -332,7 +332,7 @@ note stay out of it: `tags` are only those sent on purpose.
 | DELETE | `/api/marketplace/<id>` | | `{ok}` (author or admin) |
 | POST | `/api/marketplace/<id>/install` | | template, `installs` incremented (the client creates the note) |
 | POST | `/api/marketplace/<id>/report` | `{reason}` | 201 `{ok}` |
-| GET | `/api/admin/marketplace?q=&reported=true` | | `{templates}` with `report_count`, `reports` (admin) |
+| GET | `/api/admin/marketplace?q=&reported=1&hidden=0&page=&per_page=` | | `{templates, total, page, per_page}` with `report_count`, `reports: [{user_id, reason, created_at}]`; `hidden=1` or `0`: only hidden ones, or none of them (admin) |
 | PATCH | `/api/admin/marketplace/<id>` | `{hidden?, clear_reports?, category?}` | template (admin) |
 | DELETE | `/api/admin/marketplace/<id>` | | `{ok}` (admin) |
 

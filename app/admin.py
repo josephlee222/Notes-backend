@@ -88,6 +88,8 @@ def update_user(admin, user_id):
     demoting = ("is_admin" in data and not data["is_admin"]) or ("is_active" in data and not data["is_active"])
     if demoting and user.is_admin and _other_admins(user) == 0:
         raise APIError("Cannot remove the last active admin", 400)
+    if demoting and user.id == admin.id:  # nobody shuts themselves out by accident, whoever else is an admin
+        raise APIError("You cannot take away your own admin rights or disable your own account", 400)
     if "is_admin" in data:
         user.is_admin = bool(data["is_admin"])
     if "is_active" in data:
