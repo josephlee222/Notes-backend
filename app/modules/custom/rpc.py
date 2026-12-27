@@ -24,6 +24,10 @@ Methods (the ones marked 2 came with host API 2, and so did the fields with a *)
   labels.list  labels.read  {} -> {labels: [{name, count}]}
   labels.rename 2 notes.write  {from, to} -> {changed}: on all the person's notes, with the labels under it
   storage.*    storage      small JSON values the module keeps for this person (storage.py)
+A picture isn't JSON, so it has an address of its own (permission uploads): POST /api/ext/<module id>/uploads, the file in
+the multipart field "file" -> {id, url, width, height, size, mime_type}. It is one of the person's files like those in their
+notes: it counts towards their quota, and is deleted some time after nothing uses it (file_uses.py; what the module keeps in
+storage counts as a use, so it has to keep the url there or put it in a note).
 Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*;
 in lists an excerpt instead of the text, and image* (the address of the first picture, or null). `template` says whether
 it is a note template.
@@ -109,10 +113,10 @@ def _limited(user, module_id, kind):
     cfg = current_app.config
     if not _take_slot((user.id, module_id), cfg["MODULE_CALLS_PER_MINUTE"]):
         return f"Too many requests: the limit is {cfg['MODULE_CALLS_PER_MINUTE']} a minute"
-    if kind == "write":
+    if kind in ("write", "upload"):  # changes to notes, and new files: as many of each
         now = utcnow()
         q = ModuleAudit.query.filter(ModuleAudit.user_id == user.id, ModuleAudit.module_id == module_id,
-                                     ModuleAudit.kind == "write", ModuleAudit.outcome == "ok")
+                                     ModuleAudit.kind == kind, ModuleAudit.outcome == "ok")
         if q.filter(ModuleAudit.created_at > now - timedelta(minutes=1)).count() >= cfg["MODULE_WRITES_PER_MINUTE"]:
             return f"Too many changes: the limit is {cfg['MODULE_WRITES_PER_MINUTE']} a minute"
         if q.filter(ModuleAudit.created_at > now - timedelta(days=1)).count() >= cfg["MODULE_WRITES_PER_DAY"]:
@@ -381,6 +385,42 @@ def rpc(user, module_id):
     if method not in METHODS:
         raise RpcError(f"Unknown method {method[:40]}", 404, code="unknown_method")
     handler, perm, kind = METHODS[method]
+    return _run(user, row, method, perm, kind, lambda ctx: handler(user, params, ctx))
+
+
+@bp.post("/ext/<module_id>/uploads")
+@login_required
+def add_upload(user, module_id):
+    """A picture the module adds to the person's files (see the top of this file)."""
+    row = _package(user, module_id)
+    return _run(user, row, "uploads.add", "uploads", "upload", lambda ctx: _save_picture(user, ctx))
+
+
+def _save_picture(user, ctx):
+    from ...uploads import HEAD_BYTES, _image_dict, sniff_audio
+
+    file = request.files.get("file")
+    if file is None:
+        raise RpcError("Send the picture in the multipart field \"file\"")
+    head = file.stream.read(HEAD_BYTES)
+    file.stream.seek(0)
+    not_one = RpcError("Only PNG, JPEG, GIF and WebP pictures can be uploaded here", 415, code="not_a_picture")
+    if sniff_audio(head):
+        raise not_one  # (save_upload takes sound, too)
+    try:
+        img = svc.save_upload(user, file.stream, file.filename or "picture")
+    except svc.QuotaFull as e:
+        raise RpcError(e.message, e.status, code="quota_full") from None
+    except APIError as e:
+        raise (not_one if e.status == 415 else e) from None
+    ctx["count"] = 1
+    made = _image_dict(img, ocr=False)
+    return {k: made[k] for k in ("id", "url", "width", "height", "size", "mime_type")}
+
+
+def _run(user, row, method, perm, kind, work):
+    """The answer to a module's call, when the module may make it. work(ctx) does it. Every call is written down."""
+    module_id = row.module_id
     if perm not in row.manifest["permissions"]:
         _audit(user, module_id, row.version, method, kind, "denied")
         raise RpcError(f"{row.name} didn't ask for {perm} in its module.json", 403, code="not_declared")
@@ -393,7 +433,7 @@ def rpc(user, module_id):
         raise RpcError(why, 429, code="rate_limited")
     ctx = {"module_id": module_id, "source": f"{row.name} (module)", "note_id": None, "count": 0}
     try:
-        result = handler(user, params, ctx)
+        result = work(ctx)
     except APIError as e:
         _audit(user, module_id, row.version, method, kind, "conflict" if e.status == 409 else "error",
                ctx["note_id"], ctx["count"])

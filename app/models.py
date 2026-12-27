@@ -714,7 +714,7 @@ class ModuleAudit(db.Model):
     module_id = db.Column(db.String(40), nullable=False)
     version = db.Column(db.String(40), nullable=True)
     method = db.Column(db.String(40), nullable=False)
-    kind = db.Column(db.String(8), nullable=False)  # read | write (notes) | store (its own data) | hook (webhooks)
+    kind = db.Column(db.String(8), nullable=False)  # read | write (notes) | store (its own data) | upload | hook (webhooks)
     outcome = db.Column(db.String(16), nullable=False)  # ok | denied | limited | error | conflict
     note_id = db.Column(db.String(36), nullable=True)
     count = db.Column(db.Integer, nullable=False, default=0)

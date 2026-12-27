@@ -11,8 +11,8 @@ module.json:
   name       shown to people (1 to 60 characters); summary: optional, up to 200
   version    semver (1.2.3); hostApi: the slot and SDK contract it was built for (HOST_APIS)
   entry      the page the apps open (default index.html); icon: optional .svg or .png in the package
-  permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), events (hear
-             of note changes while open), webhooks ("ui" is implied)
+  permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), uploads (add
+             pictures to the person's files, rpc.py), events (hear of note changes while open), webhooks ("ui" is implied)
   slots      where it shows, each {type, entry?}: page, panel and note_action (title), codeblock (language; title and
              template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
   network    https origins it may connect to and load pictures from (ext_host.py); people are asked about each host
@@ -45,7 +45,7 @@ ID_RE = re.compile(r"[a-z][a-z0-9-]{2,31}")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z.-]{1,20})?")
 LANG_RE = re.compile(r"[a-z][a-z0-9-]{0,29}")
 PORT = r"(?::([1-9][0-9]{0,4}))?"
-PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "events", "webhooks")
+PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads", "events", "webhooks")
 SLOT_TYPES = ("page", "settings", "panel", "codeblock", "note_action", "command")
 # Longest starting text for a new code block.
 MAX_TEMPLATE = 2000

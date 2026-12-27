@@ -70,6 +70,38 @@ def test_first_value_saved_twice_at_once(app, client, user_h, store, monkeypatch
     assert ok(client, user_h, "storage.get", key="order")["value"] == 2 and len(calls) == 2
 
 
+def test_only_over_what_was_read(client, user_h, store):
+    """With updated_at a value isn't written over what another device kept there meanwhile."""
+    first = ok(client, user_h, "storage.set", key="b", value=1, updated_at=None)["updated_at"]
+    r = call(client, user_h, "storage.set", key="b", value=9, updated_at=None)  # it was read before there was one
+    assert r.status_code == 409 and r.get_json()["code"] == "conflict"
+    assert r.get_json()["value"] == 1 and r.get_json()["updated_at"] == first
+    second = ok(client, user_h, "storage.set", key="b", value=2, updated_at=first)["updated_at"]
+    assert second != first
+    assert call(client, user_h, "storage.set", key="b", value=9, updated_at=first).get_json()["value"] == 2
+    ok(client, user_h, "storage.set", key="b", value=3)  # without it the last write wins, as ever
+    ok(client, user_h, "storage.delete", key="b")
+    gone = call(client, user_h, "storage.set", key="b", value=9, updated_at=second)
+    assert gone.status_code == 409 and gone.get_json()["value"] is None and gone.get_json()["updated_at"] is None
+    assert ok(client, user_h, "storage.get", key="b")["value"] is None
+
+
+def test_two_saves_over_the_same_value_at_once(client, user_h, store, monkeypatch):
+    """What is written over is read behind the database's write lock, so a save that lands just before it is seen."""
+    start = ok(client, user_h, "storage.set", key="b", value="start")["updated_at"]
+    real = storage.write_lock
+
+    def write_lock():
+        with db.engine.begin() as other:
+            other.execute(db.update(ModuleData).values(value_json='"theirs"', updated_at=utcnow()))
+        real()
+
+    monkeypatch.setattr(storage, "write_lock", write_lock)
+    r = call(client, user_h, "storage.set", key="b", value="mine", updated_at=start)
+    assert r.status_code == 409 and r.get_json()["value"] == "theirs"
+    assert ok(client, user_h, "storage.get", key="b")["value"] == "theirs"
+
+
 def test_bad_requests(client, user_h, store):
     for params in ({}, {"key": ""}, {"key": 5}, {"key": "x" * 129}, {"key": "a\nb"}):
         assert call(client, user_h, "storage.get", **params).status_code == 400, params

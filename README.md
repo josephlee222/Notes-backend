@@ -892,9 +892,16 @@ update changed what is asked. `{"allow": false}` takes it all back.
 
 **Saved data** (`storage.py`, permission `storage`): `storage.get`, `storage.list`, `storage.set` and `storage.delete` keep
 small JSON values by key in `module_data`, per person and module: 1,000 keys and `MODULE_STORAGE_KB` (1024) in all, then
-413 `storage_full` with `used` and `limit`. The data stays while the module is off, goes along in the person's export
+413 `storage_full` with `used` and `limit`. `storage.set` with the `updated_at` of what was read (or `null` for nothing) answers
+409 `conflict`, with the `value` and `updated_at` of now, when another device kept something there since. The data stays while the module is off, goes along in the person's export
 (`modules/<id>.json`) and is deleted by the person (`DELETE /api/modules/<id>/data`) or with the module. The module lists
 show how much there is (`saved`).
+
+**Pictures** (permission `uploads`): `POST /api/ext/<id>/uploads` (multipart, `file`) adds a PNG, JPEG, GIF or WebP to the
+person's files and answers `{"result": {"id", "url", "width", "height", "size", "mime_type"}}`; anything else is 415
+`not_a_picture`, and a full quota 413 `quota_full`. Uploads have the same limits a minute and a day as changes to notes,
+counted on their own. The module keeps the `url` in its saved data: that counts as a use, so the nightly clean-up leaves the
+file alone, and Settings › Storage names the module. What it no longer keeps goes like any unused file.
 
 **Note changes** (`app/note_events.py`): SQLAlchemy session events collect which notes a transaction created, changed or
 deleted, whoever did it (app, AI apps, modules, live editing). Listeners registered with `before_commit` run inside that
