@@ -13,6 +13,7 @@ from pydantic import Field
 from app.extensions import db
 from app.models import Note, NoteComment, NoteVersion, iso, prefetch_notes, utcnow
 from app.modules import MODULES
+from app.search_index import widths
 from app.services import notes as svc
 from app.social import public_places
 from app.utils import APIError, parse_dt
@@ -130,8 +131,8 @@ def _squeeze(text):
 
 def _find(text, query):
     """Where query is in text: the whole of it, or else its longest word that is there. None without any."""
-    for term in (query.strip(), *sorted(query.split(), key=len, reverse=True)):
-        m = re.search(re.escape(term), text, re.I) if term else None
+    for term in filter(None, (query.strip(), *sorted(query.split(), key=len, reverse=True))):
+        m = re.search("|".join(map(re.escape, widths(term))), text, re.I)
         if m:
             return m.start()
     return None
