@@ -400,7 +400,7 @@ def _ask(manifest, active, expected, back):
 
 def install(data, admin, builtin_ids, expected=None, sure=False):
     """Install a package: a new module, or a version of one that then takes the place of the one that runs (which is kept,
-    to undo it). What people chose, agreed to and saved stays. Returns its ModulePackage.
+    to undo it). What people chose, agreed to and saved stays. Returns its {id, version}.
 
     expected: the module it should be a version of. sure: the admin was asked and wants it. Otherwise AskFirst says when it
     is another module, an older version or the very one that runs, which it replaces: that has its own address (stamp).
@@ -436,7 +436,7 @@ def install(data, admin, builtin_ids, expected=None, sure=False):
             db.session.commit()
         for old in dropped:
             shutil.rmtree(package_dir(mid, old), ignore_errors=True)
-        return row
+        return {"id": mid, "version": version}  # not the row: another admin may remove it as soon as the lock is free
 
 
 def use_previous(module_id):

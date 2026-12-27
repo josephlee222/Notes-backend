@@ -310,6 +310,32 @@ def test_a_repaired_package_has_its_own_address(client, admin_h, user_h, app):
     assert served(broken + "app.js") == ("broken", forever)
 
 
+def test_a_file_asked_for_while_its_package_goes(client, admin_h, user_h, app, monkeypatch):
+    from app.modules.custom import ext_host
+    look = ext_host.installed
+
+    def then(change):
+        def installed(folder):
+            monkeypatch.setattr(ext_host, "installed", look)
+            found = look(folder)
+            assert change().status_code < 300
+            return found
+        monkeypatch.setattr(ext_host, "installed", installed)
+
+    def served():
+        r = client.get(base + "app.js", headers=HOST)
+        return r.status_code, r.data.decode(), r.headers["Cache-Control"]
+
+    install(client, admin_h, package(files={"index.html": "", "app.js": "old"}))
+    base = base_of(client, user_h)
+    then(lambda: install(app.test_client(), admin_h, package(files={"index.html": "", "app.js": "new"}), sure="1"))
+    assert served() == (200, "new", "no-store")  # a browser would have kept it for good as the old one's
+
+    base = base_of(client, user_h)
+    monkeypatch.setattr(ext_host, "open", lambda *a: open(os.path.join(app.config["MODULES_DIR"], "gone")), raising=False)
+    assert served() == (404, "Not found\n", "no-store")
+
+
 def test_modules_installed_before_addresses_had_a_stamp(client, admin_h, user_h, app):
     """Their folders say nothing about the package: they stay at the address they had, so open pages and browsers go on."""
     assert install(client, admin_h, package()).status_code == 201
@@ -401,6 +427,29 @@ def test_two_installs_at_once(client, admin_h, user_h, app):
     [t.join() for t in threads]
     assert sorted(codes) == [201, 409, 409, 409]
     assert client.get(base_of(client, user_h), headers=HOST).status_code == 200
+
+
+def test_another_admin_removes_it_at_the_same_time(client, admin_h, app, monkeypatch):
+    """Between saving and answering, or while the list is read: the answer is right, and nobody gets a 500."""
+    import app.modules as modules
+    from app.modules import custom
+
+    listed = modules.admin_summary
+
+    def removed_first():
+        assert custom.remove("kanban")
+        return listed()
+    monkeypatch.setattr(modules, "admin_summary", removed_first)
+    r = install(client, admin_h, package())
+    assert r.status_code == 201 and r.get_json()["installed"] == {"id": "kanban", "version": "1.0.0"}
+    monkeypatch.undo()
+
+    assert install(client, admin_h, package()).status_code == 201
+    packages = custom.active_packages
+    answers = [lambda: packages(), dict]  # there for the first look, gone for the second
+    monkeypatch.setattr(custom, "active_packages", lambda: (answers.pop(0) if answers else dict)())
+    r = client.get("/api/admin/modules", headers=admin_h)
+    assert r.status_code == 200 and "kanban" not in [m["id"] for m in r.get_json()]
 
 
 def test_note_slots_reach_the_apps(client, admin_h, user_h):

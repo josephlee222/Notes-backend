@@ -94,6 +94,20 @@ def test_a_picture_without_text_is_read_once(app, tmp_path, tesseract):
     assert _read(app, tmp_path) == "" and calls == ["eng"]
 
 
+@pytest.mark.parametrize("ink, behind", [("black", 255), ("white", 0), ("#1a237e", 255)])
+def test_what_is_written_on_nothing_can_be_told_from_it(app, tmp_path, monkeypatch, ink, behind):
+    seen, path = [], os.path.join(tmp_path, "p.png")
+    monkeypatch.setattr(ocr, "_best_reading", lambda im: seen.append((im.getpixel((2, 2)), im.getpixel((20, 20)))) or "")
+    im = Picture.new("RGBA", (40, 40), (0, 0, 0, 0))
+    im.paste(ink, (10, 10, 30, 30))
+    im.save(path)
+    ocr.extract_text(path)
+    im.quantize(8).save(path)  # a palette with one colour that is nothing
+    ocr.extract_text(path)
+    assert [nothing for nothing, _ in seen] == [behind] * 2
+    assert all(abs(nothing - written) > 128 for nothing, written in seen)
+
+
 def test_search_finds_chinese_and_japanese(app, client, user_h, tesseract):
     tesseract[0].update(READ)
     n = _note(client, user_h, _upload(client, user_h))

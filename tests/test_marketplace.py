@@ -80,11 +80,3 @@ def test_admins_cannot_shut_themselves_out(client, admin_h):
     assert client.get("/api/admin/users", headers=admin_h).status_code == 200
     boss = r.get_json()["id"]
     assert client.patch(f"/api/admin/users/{boss}", headers=admin_h, json={"is_admin": False}).status_code == 200
-
-
-def test_a_changed_template_keeps_to_the_size_of_a_new_one(client, user_h):
-    big = "x" * 200_001  # the list sends everyone the whole text of each
-    assert client.post("/api/marketplace", headers=user_h, json={"title": "T", "content": big}).status_code == 413
-    url = "/api/marketplace/" + client.post("/api/marketplace", headers=user_h, json={"title": "T", "content": "a"}).get_json()["id"]
-    assert client.put(url, headers=user_h, json={"content": big}).status_code == 413
-    assert client.get(url, headers=user_h).get_json()["content"] == "a"

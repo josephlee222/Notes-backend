@@ -280,6 +280,8 @@ def admin_summary():
     users_on = Counter(mid for mine in chosen.values() for mid, s in _states(mods, pol, mine).items() if s["enabled"])
     out = []
     for mid, m in mods.items():
+        if m.custom and mid not in packages:
+            continue  # another admin removed it a moment ago
         entry = {"id": mid, "name": m.name, "policy": pol[mid], "default_policy": m.default_policy,
                  "requires": list(m.requires), "users_on": users_on[mid], "users_total": len(chosen)}
         if m.custom:
@@ -364,13 +366,13 @@ def admin_install(admin):
     if not data:
         raise APIError("Send the module's zip file")
     try:
-        row = install(data, admin, set(ALL_MODULES), expected=request.form.get("for") or None,
-                      sure=request.form.get("sure") == "1")
+        done = install(data, admin, set(ALL_MODULES), expected=request.form.get("for") or None,
+                       sure=request.form.get("sure") == "1")
     except AskFirst as e:
         return jsonify({"error": str(e), **e.about}), 409
     except PackageError as e:
         raise APIError(str(e), 422) from None
-    return jsonify({"installed": {"id": row.module_id, "version": row.version}, "modules": admin_summary()}), 201
+    return jsonify({"installed": done, "modules": admin_summary()}), 201
 
 
 @bp.post("/admin/modules/packages/<module_id>/undo")

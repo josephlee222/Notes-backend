@@ -156,7 +156,7 @@ def update_listing(user, listing_id):
     if data.get("resync") and item.source_note_id:
         note = db.session.get(Note, item.source_note_id)
         if note and note.user_id == user.id and not note.encrypted and not note.purged:
-            item.title, item.content, item.color = note.title or item.title, note.content, note.color
+            item.title, item.content, item.color = note.title or item.title, _content(note.content), note.color
     if "title" in data:
         title = str(data["title"] or "").strip()[:255]
         if not title:
