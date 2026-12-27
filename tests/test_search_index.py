@@ -58,6 +58,21 @@ def test_finds_what_people_read(app, client, user_h):
     assert len(list(as_written("a_b_c_d_e_f"))) == 32
 
 
+def test_finds_both_widths_of_letters_and_digits(app, client, user_h):
+    """午前９時 finds 午前9時 and the other way round, with the index and without; other words still don't."""
+    notes = {"Narrow": "午前9時にABC会議室", "Wide": "午後９時にＡＢＣ会館", "カタログ": "x"}
+    for title, content in notes.items():
+        client.post("/api/notes", json={"title": title, "content": content}, headers=user_h)
+    found = {"午前９時": ["Narrow"], "午後9時": ["Wide"], "９時": ["Narrow", "Wide"], "9時": ["Narrow", "Wide"], "ａｂｃ会": ["Narrow", "Wide"],
+             "abc会": ["Narrow", "Wide"], "ｶﾀﾛｸﾞ": ["カタログ"], "ﾛｸﾞ": ["カタログ"], "8時": [], "午前８時": []}
+    for indexed in (False, True):
+        if indexed:
+            with app.app_context():
+                ensure_search_index()
+        for q, titles in found.items():
+            assert sorted(_titles(client, user_h, q)) == sorted(titles), (q, indexed)
+
+
 def test_index_follows_edits_and_repairs_itself(app, client, user_h):
     with app.app_context():
         ensure_search_index()

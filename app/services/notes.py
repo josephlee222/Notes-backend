@@ -44,12 +44,13 @@ def _has_words(viewer, tags, words):
     from .. import search_index as index
 
     def scanned(word):
-        return db.or_(index.contains(Note.title, word), index.text_contains(Note.content, word),
-                      index.contains(tags, index.as_stored(word)), index.contains(Note.ocr_text, word))
+        return db.or_(*(found for w in index.widths(word) for found in (
+            index.contains(Note.title, w), index.text_contains(Note.content, w),
+            index.contains(tags, index.as_stored(w)), index.contains(Note.ocr_text, w))))
 
     # Words of 3+ characters go through the full-text index when there is one; shorter ones (and every word without
     # the index) scan with LIKE. Both match substrings, whatever the case.
-    indexed = [w for w in words if len(w) >= index.MIN_TERM] if index.available() else []
+    indexed = [w for w in words if min(map(len, index.widths(w))) >= index.MIN_TERM] if index.available() else []
     found = [scanned(w) for w in words if w not in indexed]
     if indexed:
         # The index knows the labels of a note's owner. A note shared with the viewer is found by the viewer's own.
@@ -86,7 +87,7 @@ def get_note(user, note_id, need="view"):
 def search(user, text=None, label=None, archived=None, is_template=None, shared_with_me=None, updated_after=None,
            limit=20, offset=0, within_labels=None, title=None, nested=True):
     from ..notes import mine_col
-    from ..search_index import contains
+    from ..search_index import contains, widths
     q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.purged.is_(False))
     q = filter_notes(q, user, label=label, text=text, archived=archived, is_template=is_template, nested=nested,
                      within=within_labels)
@@ -94,7 +95,7 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
         # Locked notes never match a search; they only show up in plain listings.
         q = q.filter(Note.locked.is_(False), Note.encrypted.is_(None))
     if title:
-        q = q.filter(contains(Note.title, title))
+        q = q.filter(db.or_(*(contains(Note.title, t) for t in widths(title))))
     if shared_with_me is True:
         q = q.filter(Note.user_id != user.id)
     elif shared_with_me is False:

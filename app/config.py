@@ -47,6 +47,8 @@ class Config:
     # A sync also looks this many seconds further back than it was asked to: a note being saved during the last one
     # has a time from before it, but wasn't there to be seen yet.
     SYNC_OVERLAP = float(os.environ.get("SYNC_OVERLAP", "10"))
+    # Ask search engines to leave public notebooks out of their results.
+    PUBLIC_NOINDEX = _bool("PUBLIC_NOINDEX", False)
     TRASH_RETENTION_DAYS = int(os.environ.get("TRASH_RETENTION_DAYS", "30"))
     # Uploads that nothing has used for this many days are deleted (app/file_uses.py); 0 keeps them for ever. At least 7:
     # for that long a device may still put an upload in the note it was made for (uploads/store.js in the web app).

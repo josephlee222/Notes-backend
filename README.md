@@ -34,6 +34,7 @@ pip install pytest && pytest -q
 | `MAX_UPLOAD_MB` | `25` | |
 | `DEFAULT_STORAGE_QUOTA_MB` | `100` | Image quota for new users; `0` = unlimited. |
 | `FRONTEND_URL` | `https://notes.cat2.link` | Used for share links (`/s/<share_id>`). |
+| `PUBLIC_NOINDEX` | `false` | `true` asks search engines to leave public notebooks out of their results (`X-Robots-Tag: noindex`). |
 | `TRASH_RETENTION_DAYS` | `30` | Deleted notes are purged after this. |
 | `UNUSED_FILES_DAYS` | `30` | Uploads that nothing has used for this many days are deleted (see [Unused files](#unused-files)); at least 7. `0` turns it off. |
 | `VERSION_INTERVAL_SECONDS` / `MAX_VERSIONS_PER_NOTE` | `300` / `50` | Version history throttle and cap. |
@@ -290,7 +291,7 @@ to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
 Filter the list with `?tag=`, `?archived=true|false`, `?is_template=true|false`, and search with
 `?q=words` (case-insensitive, every word must match title, content, tags or the text in its pictures; `3*4` also finds
-the `3\*4` the editor writes for it). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+the `3\*4` the editor writes for it, and `午前９時` also `午前9時`). Checklists are plain Markdown (`- [ ]` / `- [x]`).
 
 `created_by_app` is the name of the AI app (MCP connection or access token) that created the note, or `null`.
 It is set once when the note is created over MCP and can't be changed through the API.

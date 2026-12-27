@@ -307,7 +307,7 @@ def authorize():
 
 def _load_request(token):
     try:
-        data = _serializer().loads(token or "", max_age=REQUEST_MAX_AGE)
+        data = _serializer().loads(token if isinstance(token, str) else "", max_age=REQUEST_MAX_AGE)
     except BadSignature:
         raise APIError("This sign-in link has expired. Go back to the app and try connecting again.", 400)
     client = db.session.get(OAuthClient, data["c"])
@@ -412,7 +412,7 @@ def consent(user):
 def _form():
     if request.form:
         return request.form
-    return request.get_json(silent=True) or {}
+    return {k: v for k, v in (request.get_json(silent=True) or {}).items() if isinstance(v, str)}
 
 
 def _token_response(payload):

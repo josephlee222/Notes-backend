@@ -291,7 +291,7 @@ def _preview(content, max_chars=600, max_lines=10):
 def _public_response(payload):
     resp = jsonify(payload)
     resp.headers["Cache-Control"] = "public, max-age=60"
-    resp.headers["X-Robots-Tag"] = "noindex" if current_app.config.get("PUBLIC_NOINDEX", False) else "all"
+    resp.headers["X-Robots-Tag"] = "noindex" if current_app.config["PUBLIC_NOINDEX"] else "all"
     return resp
 
 
@@ -510,6 +510,8 @@ def _og_page(title, description="", url="", og_type="website", image=None, statu
             + f'</head><body><h1>{t}</h1><p>{d}</p><p><a href="{u}">{u}</a></p></body></html>')
     resp = current_app.response_class(html, status=status, mimetype="text/html")
     resp.headers["Cache-Control"] = "public, max-age=60"
+    if current_app.config["PUBLIC_NOINDEX"]:
+        resp.headers["X-Robots-Tag"] = "noindex"
     return resp
 
 
