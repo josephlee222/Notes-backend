@@ -107,6 +107,14 @@ def publish(user):
     return jsonify(publish_listing(user, request.get_json(silent=True) or {}).to_dict()), 201
 
 
+def _content(value):
+    if not isinstance(value, str) or not value.strip():
+        raise APIError("content is required")
+    if len(value) > 200_000:
+        raise APIError("Template content is too large", 413)
+    return value
+
+
 def new_listing(user, data):
     """The template publish_listing would save, with every check made (AI apps show a preview first)."""
     note = None
@@ -115,13 +123,9 @@ def new_listing(user, data):
         if note.encrypted:
             raise APIError("Encrypted notes cannot be published", 409)
     title = str(data.get("title") or (note.title if note else "") or "").strip()[:255]
-    content = data.get("content") if "content" in data else (note.content if note else "")
     if not title:
         raise APIError("title is required")
-    if not isinstance(content, str) or not content.strip():
-        raise APIError("content is required")
-    if len(content) > 200_000:
-        raise APIError("Template content is too large", 413)
+    content = _content(data["content"] if "content" in data else note and note.content)
     if user.templates.filter(TemplateListing.created_at > utcnow().replace(hour=0, minute=0, second=0)).count() >= 50:
         raise APIError("Daily publishing limit reached", 429)
     item = TemplateListing(
@@ -161,9 +165,7 @@ def update_listing(user, listing_id):
     if "description" in data:
         item.description = str(data["description"] or "")[:2000]
     if "content" in data:
-        if not isinstance(data["content"], str) or not data["content"].strip():
-            raise APIError("content is required")
-        item.content = data["content"]
+        item.content = _content(data["content"])
     if "tags" in data:
         item.tags = clean_tags(data["tags"])
     if "color" in data:
