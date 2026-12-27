@@ -229,5 +229,26 @@
   "mine": "**a:** b and **Note:**&#x74;ext",
   "theirs": "**a:&#x20;**&#x62; and **Note:**&#x74;ext, more",
   "merged": "**a:&#x20;**&#x62; and **Note:**&#x74;ext, more"
+ },
+ {
+  "name": "own typing in front of a word, saved half-way",
+  "base": "It was cold.\n\nBye",
+  "mine": "It was very nicold.\n\nBye",
+  "theirs": "It was very nice and cold.\n\nBye",
+  "merged": "It was very nice and cold.\n\nBye"
+ },
+ {
+  "name": "own typing in front of a word, with another line changed",
+  "base": "It was cold.\n\nBye",
+  "mine": "It was very nice acold.\n\nBye then",
+  "theirs": "It was verycold.\n\nBye",
+  "merged": "It was very nice acold.\n\nBye then"
+ },
+ {
+  "name": "two people typing in front of the same word",
+  "base": "It was cold.",
+  "mine": "It was verycold.",
+  "theirs": "It was tercold.",
+  "merged": "It was verycold.\nIt was tercold."
  }
 ]
