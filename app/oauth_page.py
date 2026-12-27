@@ -65,6 +65,7 @@ def error_page(reason, details=None, status=400):
     more = f"<p lang=en style='font:.875rem ui-monospace,monospace;overflow-wrap:anywhere'>{html.escape(details)}</p>" if details else ""
     body = (f"<!doctype html><html lang={lang}><meta charset=utf-8><meta name=viewport content='width=device-width'>"
             f"<meta name=color-scheme content='light dark'><title>{say['heading']}</title>"
-            f"<body style='font:1rem/1.6 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1.25rem'>"
+            f"<body style='font:1rem/1.6 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1.25rem;"
+            f"text-wrap:pretty;word-break:{'auto-phrase' if lang == 'ja' else 'normal'}'>"
             f"<h1 style='font-size:1.25rem;line-height:1.4'>{say['heading']}</h1><p>{say[reason]}</p>{more}</body></html>")
     return body, status, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Vary": "Accept-Language"}
