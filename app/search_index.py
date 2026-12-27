@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from itertools import product
 
 from sqlalchemy import func, or_, text
@@ -106,6 +107,17 @@ def _quoted(term):
     return '"' + term.replace('"', '""') + '"'
 
 
+_WIDE = {c: c + 0xFEE0 for c in range(0x21, 0x7F)}  # 9 and A to ９ and Ａ
+
+
+def widths(term):
+    """term, and what it is with its letters, digits and signs all narrow and all wide: Japanese and Chinese keyboards write
+    both, so someone who types 午前９時 finds 午前9時, and the other way round. (Texts are indexed as they are written, so
+    one that mixes the two is found only the way it is written.)"""
+    narrow = unicodedata.normalize("NFKC", term)
+    return list(dict.fromkeys((term, narrow, narrow.translate(_WIDE))))
+
+
 _ESCAPED = set("\\`*_[<&~$|(!@:")
 MAX_ESCAPED = 5
 
@@ -127,7 +139,7 @@ def as_written(term):
 def match_expr(terms):
     """An FTS5 MATCH expression requiring every term (each a quoted string, so punctuation is literal)."""
     def one(term):
-        ways = [_quoted(s) for s in as_written(term)]
+        ways = [_quoted(s) for w in widths(term) for s in as_written(w)]
         if as_stored(term) != term:
             ways.append(f"tags : {_quoted(as_stored(term))}")
         return ways[0] if len(ways) == 1 else f"({' OR '.join(ways)})"

@@ -171,6 +171,68 @@ def test_a_receiver_in_trouble_gets_one_try_a_refused_note_doesnt_hold_up_the_re
     assert len(board.got) == 3 and len(waiting(app)) == 1
 
 
+@pytest.fixture
+def other(client, admin_h, user_h, app, board):
+    """A second module with a webhook, "Other", at an address of the test's choice."""
+    def start(url):
+        r = install(client, admin_h, package(manifest(id="other", name="Other", permissions=["webhooks"], webhook={"url": url})))
+        assert r.status_code == 201, r.get_json()
+        client.put("/api/admin/modules/other", headers=admin_h, json={"policy": "default_on"})
+        allow(client, user_h, "other")
+    return start
+
+
+def test_trouble_with_one_message_is_its_own(client, admin_h, user_h, app, board, other, monkeypatch):
+    """Whatever goes wrong with a message, the others go out once, and their results are kept."""
+    other("http://localhost:1/x")
+    real, bad = safe_http.post, new_note(client, user_h, title="Odd")
+    good = new_note(client, user_h, title="Fine")
+
+    def post(url, body, *a, **k):
+        if "localhost:1" in url:
+            raise ValueError("Port out of range 0-65535")
+        return real(url, body, *a, **k)
+    monkeypatch.setattr(safe_http, "post", post)
+    data = webhooks._data
+    monkeypatch.setattr(webhooks, "_data", lambda row, *a: 1 / 0 if row.note_id == bad["id"] else data(row, *a))
+    assert run(app) == 4
+    assert [b["data"]["note"]["title"] for b in bodies(board)] == ["Fine"]
+    with app.app_context():
+        assert sorted((d.module_id, d.note_id == bad["id"], d.attempts) for d in ModuleDelivery.query) == \
+            [("kanban", True, 1), ("other", False, 1), ("other", True, 1)]
+        # (The good one is told in its history, once.)
+        assert [(a.module_id, a.note_id, a.outcome) for a in ModuleAudit.query] == [("kanban", good["id"], "ok")]
+    # The test button says so, too, instead of an internal error.
+    r = client.post("/api/admin/modules/other/webhook/test", headers=admin_h)
+    assert r.status_code == 200 and r.get_json()["ok"] is False and "log" in r.get_json()["error"]
+    # And when the cause is gone, what waited is sent.
+    monkeypatch.setattr(webhooks, "_data", data)
+    run(app, after=31)
+    assert [b["data"]["note"]["title"] for b in bodies(board)] == ["Fine", "Odd"]
+
+
+def test_results_that_cant_be_kept_are_one_modules_own(client, user_h, app, board, other, monkeypatch):
+    other(f"{board.url}/other")
+    new_note(client, user_h)
+    keep = webhooks._note_results
+    monkeypatch.setattr(webhooks, "_note_results", lambda mid, *a: 1 / 0 if mid == "other" else keep(mid, *a))
+    run(app)
+    assert len(board.got) == 2
+    with app.app_context():
+        assert [d.module_id for d in ModuleDelivery.query] == ["other"]
+
+
+def test_a_slow_receiver_lets_the_others_go_on(client, user_h, app, board, monkeypatch):
+    """It gets a turn like everyone, and what is left goes to the back of the line."""
+    monkeypatch.setattr(webhooks, "TURN", 0)
+    for i in range(3):
+        new_note(client, user_h, title=str(i))
+    for sent in (1, 2, 3):
+        run(app, after=0 if sent > 1 else 11)
+        assert len(board.got) == sent and [a for *_, a in waiting(app)] == [0] * (3 - sent)
+    assert sorted(b["data"]["note"]["title"] for b in bodies(board)) == ["0", "1", "2"]
+
+
 def test_a_change_while_sending_is_sent_too(client, user_h, app, board, monkeypatch):
     n = new_note(client, user_h)
     real = webhooks._send
@@ -283,6 +345,9 @@ def test_test_message_new_secret_and_removal(client, admin_h, user_h, app, board
     ({"webhook": {"url": "https://user@hooks.example.com/"}}, "https address"),
     ({"webhook": {"url": "https://hooks.example.com/a#b"}}, "https address"),
     ({"webhook": {"url": "https://hooks.example.com/a b"}}, "https address"),
+    ({"webhook": {"url": "https://hooks.example.com:99999/x"}}, "https address"),
+    ({"webhook": {"url": "https://hooks.example.com:0/x"}}, "https address"),
+    ({"webhook": {"url": "https://hooks.example.com/x\n"}}, "https address"),
     ({"webhook": {"url": "https://hooks.example.com/", "events": ["note.read"]}}, "events"),
     ({"webhook": {"url": "https://hooks.example.com/", "events": []}}, "events"),
     ({"webhook": {"url": "https://hooks.example.com/", "include": "all"}}, "include"),

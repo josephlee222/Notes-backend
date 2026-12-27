@@ -47,6 +47,8 @@ class Config:
     # A sync also looks this many seconds further back than it was asked to: a note being saved during the last one
     # has a time from before it, but wasn't there to be seen yet.
     SYNC_OVERLAP = float(os.environ.get("SYNC_OVERLAP", "10"))
+    # Ask search engines to leave public notebooks out of their results.
+    PUBLIC_NOINDEX = _bool("PUBLIC_NOINDEX", False)
     TRASH_RETENTION_DAYS = int(os.environ.get("TRASH_RETENTION_DAYS", "30"))
     # Uploads that nothing has used for this many days are deleted (app/file_uses.py); 0 keeps them for ever. At least 7:
     # for that long a device may still put an upload in the note it was made for (uploads/store.js in the web app).
@@ -151,7 +153,8 @@ class Config:
     MODULE_MAX_ZIP_MB = float(os.environ.get("MODULE_MAX_ZIP_MB", "10"))
     MODULE_MAX_UNZIPPED_MB = float(os.environ.get("MODULE_MAX_UNZIPPED_MB", "25"))
     MODULE_MAX_FILES = int(os.environ.get("MODULE_MAX_FILES", "500"))
-    # Calls custom modules make for the signed-in person (app/modules/custom/rpc.py), per person and module.
+    # Calls custom modules make for the signed-in person (app/modules/custom/rpc.py), per person and module. Calls are
+    # counted in each web process (WEB_WORKERS), so that many times as many get through; changes are counted together.
     MODULE_CALLS_PER_MINUTE = int(os.environ.get("MODULE_CALLS_PER_MINUTE", "240"))
     MODULE_WRITES_PER_MINUTE = int(os.environ.get("MODULE_WRITES_PER_MINUTE", "30"))
     MODULE_WRITES_PER_DAY = int(os.environ.get("MODULE_WRITES_PER_DAY", "1000"))

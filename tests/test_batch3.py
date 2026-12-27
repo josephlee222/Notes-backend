@@ -9,8 +9,11 @@ from PIL import Image
 
 from app.backups import maybe_run_backups
 from app.extensions import db
-from app.models import BackupRun, utcnow
+from app.models import BackupRun, Note, utcnow
 from app.ocr import process_pending_ocr
+from app.services import notes as svc
+
+from .acting import as_person
 
 
 def _reg(client, name):
@@ -24,24 +27,21 @@ def _note(client, h, **kw):
     return r.get_json()
 
 
-def test_bulk(client, user_h):
+def test_many_notes_erased_at_once(client, user_h):
     a, b = _note(client, user_h, title="a"), _note(client, user_h, title="b")
     bob_h = _reg(client, "bob")
     other = _note(client, bob_h, title="bob's")
-    ids = [a["id"], b["id"], other["id"]]
-    r = client.post("/api/notes/bulk", headers=user_h, json={"ids": ids, "action": "add_tags", "value": ["x", "y"]}).get_json()
-    assert len(r["notes"]) == 2 and r["errors"][0]["id"] == other["id"]
-    assert all(n["tags"] == ["x", "y"] for n in r["notes"])
-    for action, value, check in [("archive", None, lambda n: n["archived"]), ("pin", None, lambda n: n["pinned"]),
-                                 ("color", "red", lambda n: n["color"] == "red"),
-                                 ("remove_tags", ["x"], lambda n: n["tags"] == ["y"]),
-                                 ("set_folder", "F", lambda n: n["folder"] is None and n["tags"] == ["y", "F"]),
-                                 ("add_tags", ["f", "Z"], lambda n: n["tags"] == ["y", "F", "Z"]),
-                                 ("delete", None, lambda n: n["deleted"]), ("restore", None, lambda n: not n["deleted"]),
-                                 ("purge", None, lambda n: n["purged"])]:
-        r = client.post("/api/notes/bulk", headers=user_h, json={"ids": ids[:2], "action": action, "value": value})
-        assert r.status_code == 200 and all(check(n) for n in r.get_json()["notes"]), action
-    assert client.post("/api/notes/bulk", headers=user_h, json={"ids": ids, "action": "nope"}).status_code == 400
+    client.post(f"/api/notes/{other['id']}/collaborators", headers=bob_h, json={"username": "alice", "permission": "edit"})
+    body = {"ids": [a["id"], b["id"], other["id"], str(uuid.uuid4())], "action": "purge"}
+    r = client.post("/api/notes/bulk", headers=user_h, json=body).get_json()
+    assert all(n["purged"] and n["title"] == "" for n in r["notes"]) and len(r["notes"]) == 2
+    assert [(e["id"], e["status"]) for e in r["errors"]] == [(body["ids"][2], 403), (body["ids"][3], 404)]
+    r = client.post("/api/notes/bulk", headers=user_h, json=body).get_json()  # once more: the answer had got lost
+    assert r["notes"] == [] and [e["status"] for e in r["errors"]] == [410, 410, 403, 404]
+    assert client.get(f"/api/notes/{other['id']}", headers=bob_h).get_json()["title"] == "bob's"
+    for wrong in ({}, {"ids": [], "action": "purge"}, {"ids": "x", "action": "purge"}, {"ids": [a["id"]], "action": "delete"},
+                  {"ids": ["x"] * 501, "action": "purge"}):
+        assert client.post("/api/notes/bulk", headers=user_h, json=wrong).status_code == 400
 
 
 def test_links(client, user_h):
@@ -49,10 +49,8 @@ def test_links(client, user_h):
     _note(client, user_h, title="Ref by title", content="see [[project plan]] and [[Other]]")
     _note(client, user_h, title="Ref by id", content=f"see [[{target['id']}|alias]]")
     _note(client, user_h, title="No ref", content="project plan without brackets")
-    bl = client.get(f"/api/notes/{target['id']}/backlinks", headers=user_h).get_json()["notes"]
-    assert {n["title"] for n in bl} == {"Ref by title", "Ref by id"}
-    assert client.get("/api/notes/resolve?title=PROJECT%20PLAN", headers=user_h).get_json()["id"] == target["id"]
-    assert client.get("/api/notes/resolve?title=missing", headers=user_h).status_code == 404
+    found = as_person(client, user_h, lambda user: svc.backlinks(user, db.session.get(Note, target["id"])))
+    assert {n.title for n in found} == {"Ref by title", "Ref by id"}
 
 
 def test_encryption(app, client, user_h):
@@ -92,9 +90,9 @@ def test_ocr(app, client, user_h):
     assert up["ocr_status"] == "pending"
     n = _note(client, user_h, title="Receipt", content=f"![r]({up['url']})")
     since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
-    with app.app_context(), mock.patch("pytesseract.image_to_string", return_value="TOTAL  $42.00\nCoffee Shop"):
+    with app.app_context(), mock.patch("app.ocr.extract_text", return_value="TOTAL $42.00 Coffee Shop"):
         assert process_pending_ocr() == 1
-    got = client.get(f"/api/uploads/{up['id']}", headers=user_h).get_json()
+    (got,) = client.get("/api/uploads", headers=user_h).get_json()["images"]
     assert got["ocr_status"] == "done" and got["ocr_text"] == "TOTAL $42.00 Coffee Shop"
     changed = client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]
     assert changed[0]["id"] == n["id"] and "Coffee" in changed[0]["ocr_text"]
@@ -105,17 +103,19 @@ def test_ocr(app, client, user_h):
     assert a["ocr_status"] == "skipped"
 
 
-def test_calendar(client, user_h):
+def test_reminders_and_notes_of_a_time(client, user_h):
     soon = (utcnow() + timedelta(days=3)).isoformat() + "Z"
     far = (utcnow() + timedelta(days=90)).isoformat() + "Z"
     _note(client, user_h, title="soon", reminder_at=soon)
     _note(client, user_h, title="far", reminder_at=far)
-    r = client.get("/api/calendar", headers=user_h).get_json()
-    assert [n["title"] for n in r["reminders"]] == ["soon"] and len(r["notes"]) == 2
-    start = (utcnow() + timedelta(days=80)).isoformat() + "Z"
-    end = (utcnow() + timedelta(days=100)).isoformat() + "Z"
-    r = client.get(f"/api/calendar?from={start}&to={end}", headers=user_h).get_json()
-    assert [n["title"] for n in r["reminders"]] == ["far"] and r["notes"] == []
+
+    def between(days, until):
+        start, end = utcnow() + timedelta(days=days), utcnow() + timedelta(days=until)
+        return [[n.title for n in as_person(client, user_h, lambda user: find(user, start, end))]
+                for find in (svc.reminders_between, svc.written_between)]
+
+    assert between(-31, 31) == [["soon"], ["far", "soon"]]
+    assert between(80, 100) == [["far"], []]
 
 
 def test_publishing_a_template_keeps_its_labels_private(client, user_h):
@@ -130,6 +130,14 @@ def test_publishing_a_template_keeps_its_labels_private(client, user_h):
     # Labels chosen for the template itself are published, and stay when the note is copied again.
     client.put(url, headers=user_h, json={"tags": ["letters"]})
     assert client.put(url, headers=user_h, json={"resync": True}).get_json()["tags"] == ["letters"]
+
+
+def test_a_published_template_keeps_to_the_limits(client, user_h):
+    item = client.post("/api/marketplace", headers=user_h, json={"title": "Letter", "content": "Dear"}).get_json()
+    url = f"/api/marketplace/{item['id']}"
+    for content, code in (("x" * 200_001, 413), (" ", 400), (["x"], 400)):
+        assert client.put(url, headers=user_h, json={"content": content}).status_code == code
+    assert client.get(url, headers=user_h).get_json()["content"] == "Dear"
 
 
 def test_marketplace(client, user_h, admin_h):
@@ -194,7 +202,7 @@ def test_backups(app, client, admin_h, user_h, tmp_path):
     mtime = os.path.getmtime(bdir / "uploads" / up1["filename"])
 
     # second run: the existing image is not copied again; a new one is
-    client.delete(f"/api/uploads/{up1['id']}", headers=user_h)
+    client.post("/api/uploads/delete", headers=user_h, json={"ids": [up1["id"]]})
     up2 = client.post("/api/uploads", headers=user_h, data={"file": (_png(), "q.png")},
                       content_type="multipart/form-data").get_json()
     import time

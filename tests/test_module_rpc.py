@@ -211,6 +211,8 @@ def test_rate_limit_and_audit(client, app, user_h, admin_h, board):
 def test_remove_drops_grants(client, admin_h, user_h, board):
     allow(client, user_h)
     client.delete("/api/admin/modules/packages/kanban", headers=admin_h)
+    r = call(client, user_h, "labels.list")
+    assert (r.status_code, r.get_json()["code"]) == (404, "no_module")  # how a page of it that is open finds out
     install(client, admin_h, package(manifest(permissions=PERMS)))
     client.put("/api/admin/modules/kanban", headers=admin_h, json={"policy": "default_on"})
     assert me_module(client, user_h, "kanban")["custom"]["granted"] == []
@@ -250,6 +252,11 @@ def test_list_nested_labels_tasks_and_dates(client, user_h, board):
     # Note templates aren't in the app's lists of notes either.
     template = client.post("/api/notes", headers=user_h, json={"title": "Card", "tags": ["Board/To do"], "is_template": True})
     assert template.status_code == 201 and titles(label="Board", nested=True) == ["Deep", "Plain", "Todo"]
+    assert titles(label="Board", nested=True, templates=True) == ["Card", "Deep", "Plain", "Todo"]
+    notes = call(client, user_h, "notes.list", templates=True).get_json()["result"]["notes"]
+    assert [n["title"] for n in notes if n["template"]] == ["Card"]
+    assert call(client, user_h, "notes.get", id=template.get_json()["id"]).get_json()["result"]["note"]["template"] is True
+    assert call(client, user_h, "notes.list", templates=1).status_code == 400
     assert titles(label="Bo_rd", nested=True) == [] and titles(label="%", nested=True) == []
     assert call(client, user_h, "notes.list", nested="yes").status_code == 400
     assert call(client, user_h, "notes.list", limit=200).status_code == 200

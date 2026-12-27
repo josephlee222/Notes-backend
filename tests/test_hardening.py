@@ -2,8 +2,10 @@ import os
 import time
 import uuid
 
+import pytest
 from sqlalchemy import event
 
+from app import worker
 from app.extensions import db
 
 from .conftest import login
@@ -82,8 +84,6 @@ def test_admin_password_reset_signs_user_out(client, admin_h, user_h):
 
 
 def test_health_reports_workers(app, client, tmp_path):
-    from app import worker
-
     app.config.update(WORKER_CHECK_ENABLED=True, WORKER_HEARTBEAT_DIR=str(tmp_path), WORKER_STALE_SECONDS=60)
     worker.STARTED_AT = time.time() - 3600
     r = client.get("/api/health")
@@ -124,3 +124,37 @@ def test_api_responses_are_not_cached(client):
     res = client.get("/api/config")
     assert res.headers["Cache-Control"] == "no-store"
     assert "Authorization" in res.headers.get("Vary", "")
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/push/subscribe", {"endpoint": "https://push.example.com/1", "keys": "p256dh auth"}),
+    ("/api/push/subscribe", {"endpoint": "https://push.example.com/1", "keys": {"p256dh": 1, "auth": ["a"]}}),
+    ("/api/push/unsubscribe", {"endpoint": ["https://push.example.com/1"]}),
+    ("/api/push/unsubscribe", {"subscription": 1}),
+    ("/api/oauth/consent", {"request": 1}),
+    ("/oauth/token", {"grant_type": "refresh_token", "refresh_token": 1}),
+])
+def test_values_of_the_wrong_kind_are_refused(client, user_h, path, body):
+    assert client.post(path, headers=user_h, json=body).status_code == 400
+
+
+def test_revoking_what_is_no_token_does_nothing(client):
+    for token in (1, ["a"], "not-a-token"):
+        assert client.post("/oauth/revoke", json={"token": token}).status_code == 200
+
+
+def test_two_processes_may_beat_at_once(app, tmp_path, monkeypatch):
+    """There are several live servers and one heartbeat for all: nothing goes wrong when another one is in the middle of it."""
+    app.config["WORKER_HEARTBEAT_DIR"] = str(tmp_path)
+    replace, others = os.replace, [1234567]
+
+    def meanwhile(*a):
+        if others:
+            monkeypatch.setattr(os, "getpid", others.pop)
+            worker.beat("live")
+        replace(*a)
+    monkeypatch.setattr(os, "replace", meanwhile)
+    with app.app_context():
+        worker.beat("live")
+        assert worker.worker_status()["live"]["ok"]
+    assert [p.name for p in tmp_path.glob("*.hb*")] == ["notes-worker-live.hb"]

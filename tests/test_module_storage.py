@@ -134,9 +134,6 @@ def test_in_the_export_and_gone_with_the_account(client, user_h, store, app):
     r = client.get("/api/export", headers=user_h)
     with zipfile.ZipFile(io.BytesIO(r.data)) as z:
         assert json.loads(z.read("modules/kanban.json")) == {"order": {"Done": ["é"]}}
-    r = client.post("/api/import", headers=user_h, data={"file": (io.BytesIO(r.data), "e.zip")},
-                    content_type="multipart/form-data")
-    assert r.get_json() == {"imported": 0}
     with app.app_context():
         db.session.delete(User.query.filter_by(username="alice").one())
         db.session.commit()

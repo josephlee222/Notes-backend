@@ -1,5 +1,10 @@
 import uuid
 
+from app.extensions import db
+from app.models import Note, prefetch_notes
+from app.social import build_graph
+
+from .acting import as_person
 from .conftest import login
 
 
@@ -20,16 +25,17 @@ def test_graph(client, user_h):
     c = _note(client, user_h, title="Gamma", content="[[Alpha]] [[Alpha]]")
     _note(client, user_h, title="Secret", content="[[Alpha]]", encrypted="x")
     _note(client, user_h, title="Old", content="[[Alpha]]", archived=True)
-    g = client.get("/api/graph", headers=user_h).get_json()
-    assert {n["title"] for n in g["nodes"]} == {"Alpha", "Beta", "Gamma"}
-    edges = {(e["source"], e["target"]) for e in g["edges"]}
-    assert edges == {(a["id"], b["id"]), (a["id"], c["id"]), (b["id"], a["id"]), (c["id"], a["id"])}
-    assert g["unresolved"] == [{"source": a["id"], "title": "Missing"}]
-    alpha = next(n for n in g["nodes"] if n["id"] == a["id"])
-    assert alpha["links_out"] == 2 and alpha["links_in"] == 2
-    g = client.get("/api/graph?label=proj", headers=user_h).get_json()
-    assert len(g["nodes"]) == 2 and len(g["edges"]) == 2
-    assert len(client.get("/api/graph?include_archived=true", headers=user_h).get_json()["nodes"]) == 4
+
+    def graph(**q):
+        shown, edges, unresolved, links_out, links_in = as_person(client, user_h, lambda user: build_graph(user, **q))
+        return ({n.title for n in shown}, {(e["source"], e["target"]) for e in edges}, unresolved,
+                (links_out[a["id"]], links_in[a["id"]]))
+
+    links = {(a["id"], b["id"]), (a["id"], c["id"]), (b["id"], a["id"]), (c["id"], a["id"])}
+    assert graph() == ({"Alpha", "Beta", "Gamma"}, links, [{"source": a["id"], "title": "Missing"}], (2, 2))
+    titles, links, *_ = graph(label="proj")
+    assert len(titles) == len(links) == 2
+    assert len(graph(include_archived=True)[0]) == 4
 
 
 def test_public_notebooks(app, client, user_h):
@@ -133,6 +139,49 @@ def test_comments(client, user_h):
     assert client.post(f"/api/notes/{enc['id']}/comments", headers=user_h, json={"body": "x"}).status_code == 409
 
 
+def test_only_open_comments_are_counted(app, client, user_h):
+    from app.note_rows import note_dicts
+    bob_h = _reg(client, "bob")
+    n = _note(client, user_h, title="Plan", content="text")
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    url = f"/api/notes/{n['id']}/comments"
+    first = client.post(url, headers=bob_h, json={"body": "one"}).get_json()["id"]
+    client.post(url, headers=bob_h, json={"body": "two"})
+
+    def counts(note):
+        return note["comment_count"], note["comment_total"]
+
+    def synced(change):
+        """What the owner's other devices hear of the note after change()."""
+        since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+        assert change().status_code == 200
+        return [counts(x) for x in client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]]
+
+    assert counts(client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()) == (2, 2)
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"resolved": True})) == [(1, 2)]
+    # said again, or a word changed: nothing to count anew
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"resolved": True})) == []
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"body": "one!"})) == []
+    # the same number wherever a note comes from
+    assert counts(client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()) == (1, 2)
+    with app.app_context():
+        assert counts(note_dicts(Note.query.filter_by(id=n["id"]), None)[0]) == (1, 2)
+        assert counts(prefetch_notes([db.session.get(Note, n["id"])], None)[0].to_dict()) == (1, 2)
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"resolved": False})) == [(2, 2)]
+    assert synced(lambda: client.delete(f"{url}/{first}", headers=bob_h)) == [(1, 1)]
+
+
+def test_resolving_for_an_ai_app_is_synced_too(app, client, user_h):
+    from app.services import notes as svc
+    n = _note(client, user_h, title="Plan", content="text")
+    c = client.post(f"/api/notes/{n['id']}/comments", headers=user_h, json={"body": "one"}).get_json()
+    since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+    with app.app_context():
+        note = db.session.get(Note, n["id"])
+        svc.set_comment_resolved(note.user, note, c["id"], True)
+    assert [x["comment_count"] for x in client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]] == [0]
+
+
 def test_public_preview_and_og(app, client, user_h):
     from app import social
     social._hits.clear()
@@ -146,9 +195,10 @@ def test_public_preview_and_og(app, client, user_h):
 
     r = client.get("/api/public/og/u/alice")
     assert r.status_code == 200 and r.mimetype == "text/html"
-    assert "<title>alice · Cloud Notepad</title>" in r.text and "1 public notebook by alice" in r.text
+    assert "<title>alice · Cloud Notepad</title>" in r.text and 'og:description" content="Recipes"' in r.text
     r = client.get("/api/public/og/u/alice/recipes").text
-    assert "<title>Recipes · by alice</title>" in r and 'content="1 note"' in r and 'og:type" content="website"' in r
+    assert "<title>Recipes · alice</title>" in r and 'og:type" content="website"' in r
+    assert 'og:description" content="Pad &quot;thai&quot; &lt;b&gt;"' in r  # (no description of its own: its notes)
     assert f'<link rel="canonical" href="{app.config["FRONTEND_URL"]}/u/alice/recipes">' in r
     r = client.get(f"/api/public/og/u/alice/recipes/{n['id']}").text
     assert "<title>Pad &quot;thai&quot; &lt;b&gt;</title>" in r and "<b>" not in r
@@ -158,10 +208,21 @@ def test_public_preview_and_og(app, client, user_h):
     assert f'og:url" content="{app.config["FRONTEND_URL"]}/u/alice/recipes/{n["id"]}"' in r
     assert client.get(f"/api/public/og/u/alice/recipes/notes/{n['id']}").status_code == 200
     nf = client.get("/api/public/og/u/alice/nope")
-    assert nf.status_code == 404 and nf.mimetype == "text/html" and "Not found" in nf.text
+    assert nf.status_code == 404 and nf.mimetype == "text/html" and "<title>Cloud Notepad</title>" in nf.text
+    assert "description" not in nf.text
     assert client.get(f"/api/public/og/u/alice/recipes/{uuid.uuid4()}").status_code == 404
+    untitled = _note(client, user_h, title="", content="", tags=["Recipes"])
+    assert "<title>Recipes · alice</title>" in client.get(f"/api/public/og/u/alice/recipes/{untitled['id']}").text
     client.delete(f"/api/notebooks/{nb['id']}", headers=user_h)
     social._hits.clear()
+
+
+def test_search_engines_may_be_asked_to_stay_away(app, client, user_h):
+    client.post("/api/notebooks", headers=user_h, json={"label": "Trips"})
+    pages = ["/api/public/u/alice", "/api/public/u/alice/trips", "/api/public/og/u/alice", "/api/public/og/u/alice/trips"]
+    assert [client.get(p).headers.get("X-Robots-Tag") for p in pages] == ["all", "all", None, None]
+    app.config["PUBLIC_NOINDEX"] = True
+    assert [client.get(p).headers.get("X-Robots-Tag") for p in pages] == ["noindex"] * 4
 
 
 def test_og_has_separate_generous_limit(app, client, user_h):

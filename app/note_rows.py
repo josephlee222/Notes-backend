@@ -7,7 +7,7 @@ collaborator and comment counts and the viewer's permission with one query each.
 import json
 
 from .extensions import db
-from .models import Note, NoteCollaborator, NoteComment, User, iso
+from .models import Note, NoteCollaborator, User, comment_counts, comment_fields, iso
 
 # Columns read for each note, in to_dict() order where it matters.
 _COLS = (Note.id, Note.user_id, Note.archived, Note.color, Note.is_template, Note.locked, Note.encrypted,
@@ -44,9 +44,7 @@ def note_dicts(query, viewer):
     ids = [r.id for r in rows]
     counts = _by_note(lambda c: db.select(NoteCollaborator.note_id, db.func.count())
                       .where(NoteCollaborator.note_id.in_(c)).group_by(NoteCollaborator.note_id), ids)
-    comments = _by_note(lambda c: db.select(NoteComment.note_id, db.func.count())
-                        .where(NoteComment.note_id.in_(c), NoteComment.deleted_at.is_(None))
-                        .group_by(NoteComment.note_id), ids)
+    comments = comment_counts(ids)
     vid = viewer.id if viewer is not None else None
     shared = [r.id for r in rows if r.user_id != vid] if vid is not None else []
     # A collaborator sees their own pin, archive, colour, labels and reminder (see NoteCollaborator).
@@ -75,7 +73,7 @@ def note_dicts(query, viewer):
             "owner_name": names.get(r.user_id),
             "permission": perm,
             "collaborator_count": counts.get(r.id, 0),
-            "comment_count": comments.get(r.id, 0),
+            **comment_fields(comments.get(r.id)),
             "archived": p.archived,
             "color": p.color,
             "is_template": r.is_template,

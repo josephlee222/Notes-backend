@@ -30,31 +30,30 @@ pip install pytest && pytest -q
 | `ALLOW_REGISTRATION` | `true` | Public sign-up on/off. |
 | `CORS_ORIGINS` | `https://notes.cat2.link,http://localhost:5173` | Comma-separated. |
 | `PUBLIC_URL` | derived from request | Base for absolute image URLs, e.g. `https://notes-api.cat2.link`. |
-| `JWT_EXPIRES_DAYS` | `30` | |
+| `JWT_EXPIRES_DAYS` | `30` | A device is signed out when it hasn't been used for this long. |
 | `MAX_UPLOAD_MB` | `25` | |
 | `DEFAULT_STORAGE_QUOTA_MB` | `100` | Image quota for new users; `0` = unlimited. |
 | `FRONTEND_URL` | `https://notes.cat2.link` | Used for share links (`/s/<share_id>`). |
+| `PUBLIC_NOINDEX` | `false` | `true` asks search engines to leave public notebooks out of their results (`X-Robots-Tag: noindex`). |
 | `TRASH_RETENTION_DAYS` | `30` | Deleted notes are purged after this. |
 | `UNUSED_FILES_DAYS` | `30` | Uploads that nothing has used for this many days are deleted (see [Unused files](#unused-files)); at least 7. `0` turns it off. |
 | `VERSION_INTERVAL_SECONDS` / `MAX_VERSIONS_PER_NOTE` | `300` / `50` | Version history throttle and cap. |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web Push keys. Generate with `flask generate-vapid`. |
 | `VAPID_SUBJECT` | `https://notes.cat2.link` | `mailto:` or https contact for push services. |
 | `REMINDER_POLL_SECONDS` | `30` | How often the worker checks for due reminders. |
-
-| `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). |
+| `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). `OCR_LANG` is what a picture is read as first; what that can't make sense of is read as Japanese and Chinese too, if those language packs are installed (they are in the container). |
 | `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB, uploads and custom modules. |
 | `BACKUP_DIR` | `$DATA_DIR/backups` | Where archives are written (`/backups` volume in production). |
 | `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep (the newest ones, and the last one of each of that many days). |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
-
 | `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. The per-username count is per address, so guesses from elsewhere can't lock the owner out. |
 | `LOGIN_MAX_PER_USERNAME_ALL` / `LOGIN_TURN_SECONDS` | `40` / `10` | Failed logins for one username across all addresses. Past it, addresses that have signed in to that account before (kept 90 days) go on as usual, others that failed are blocked, and new ones share one try every `LOGIN_TURN_SECONDS`. IPv6 addresses count by their /64 everywhere. |
 | `PASSWORD_MIN_LENGTH` | `8` | For new passwords. Shorter ones from before keep working. |
 | `WEB_WORKERS` / `WEB_THREADS` | `2` / `16` | gunicorn's processes and the threads of each: that many requests can be under way at once. |
 | `RETIRED_CLIENT_AGENTS` | `okhttp/` | User-agent prefixes of retired apps (the old Android app): they can sign in and read, but writes get 410. Empty turns it off. |
 | `TRUST_CF_CONNECTING_IP` | `true` | Use Cloudflare's `CF-Connecting-IP` as the visitor IP. |
+| `LIVE_WS_ENABLED` / `LIVE_PORT` / `LIVE_WORKERS` | `true` / `8002` / `2` | The live server for WebSockets (see [Live editing](#live-editing)): on or off, its port inside the container and how many processes it has. |
 | `WORKER_CHECK_ENABLED` / `WORKER_STALE_SECONDS` | `true` in Docker / `300` | `/api/health` returns 503 if a worker heartbeat is stale. |
-
 | `MCP_ENABLED` | `true` | Starts the MCP server for AI apps. Admins can also switch it off at runtime in the Admin hub. |
 | `MCP_RESOURCE_URL` | `https://notes-mcp.cat2.link/mcp` | The MCP endpoint's public URL; OAuth tokens are bound to it. |
 | `OAUTH_ISSUER` | `https://notes-api.cat2.link` | This API's public origin, the OAuth issuer for AI apps. |
@@ -229,7 +228,7 @@ every language. New passwords: at least 8 chars.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/auth/me` | | `user` |
+| GET | `/api/auth/me` | | `user`, with a new `token` to use from now on when the request's own is over 7 days old: only a device nobody uses for `JWT_EXPIRES_DAYS` is signed out |
 | PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?, push_endpoint?}` | `user` |
 | DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data. People its notes were shared with get `revoked: true` for them at their next sync (the same when an admin deletes it) |
 | POST | `/api/auth/logout-all` | `{keep_current?: true, push_endpoint?}` | `{ok, token?}`: signs out every other device |
@@ -290,24 +289,18 @@ Notes also accept `tags` (string array) and `reminder_at` (ISO or null). Labels 
 **Folders were merged into labels:** `folder` is always `null` now. If an old client sends a folder it is added
 to `tags` instead, and existing folders were converted by a migration.
 Notes also accept `archived`, `color` (string or null), `is_template` and `locked`.
-Filter the list with `?tag=`, `?folder=`, `?archived=true|false`, `?is_template=true|false`, and search with
+Filter the list with `?tag=`, `?archived=true|false`, `?is_template=true|false`, and search with
 `?q=words` (case-insensitive, every word must match title, content, tags or the text in its pictures; `3*4` also finds
-the `3\*4` the editor writes for it). Checklists are plain Markdown (`- [ ]` / `- [x]`).
+the `3\*4` the editor writes for it, and `午前９時` also `午前9時`). Checklists are plain Markdown (`- [ ]` / `- [x]`).
 
 `created_by_app` is the name of the AI app (MCP connection or access token) that created the note, or `null`.
 It is set once when the note is created over MCP and can't be changed through the API.
 
-### Bulk actions, links, calendar, encryption
+### Emptying Trash, links, encryption
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/notes/bulk` | `{ids, action, value?}` | `{notes: [updated], errors: [{id, error, status}]}` |
-| GET | `/api/notes/<id>/backlinks` | | `{notes: [{id, title, updated_at, edited_at}]}`, last edited first |
-| GET | `/api/notes/resolve?title=X` | | note (by case-insensitive title or id; the last edited of several), 404 if none |
-| GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/edited in range]}` (default ±31 days) |
-
-Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags` / `remove_tags` (value: string[]),
-`set_folder` (value, now adds it as a label), `delete`, `restore`, `purge` (the last four need ownership). Up to 500 ids.
+| POST | `/api/notes/bulk` | `{ids, action: "purge"}`, up to 500 ids | erases these notes for good (their owner only): `{notes: [erased], errors: [{id, error, status}]}` |
 
 Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
 
@@ -318,7 +311,9 @@ they were made from: see "Locked notes" under live editing below.
 
 OCR: image uploads get `ocr_status` (`pending` → `done` / `failed`; `skipped` for audio) and `ocr_text`, and each
 note's `ocr_text` holds the text of the images it embeds. `?q=` search includes it. When OCR finishes, affected notes
-show up in the next `?since`.
+show up in the next `?since`. After a change of `OCR_LANG` or of how pictures are read, `flask read-pictures` counts the
+pictures in notes and `flask read-pictures --write` has the slow worker read them again, about 5 a minute, newest first.
+A picture keeps the text it has until a new reading finds one.
 
 ### Template marketplace
 
@@ -336,7 +331,7 @@ note stay out of it: `tags` are only those sent on purpose.
 | DELETE | `/api/marketplace/<id>` | | `{ok}` (author or admin) |
 | POST | `/api/marketplace/<id>/install` | | template, `installs` incremented (the client creates the note) |
 | POST | `/api/marketplace/<id>/report` | `{reason}` | 201 `{ok}` |
-| GET | `/api/admin/marketplace?q=&reported=true` | | `{templates}` with `report_count`, `reports` (admin) |
+| GET | `/api/admin/marketplace?q=&reported=1&hidden=0&page=&per_page=` | | `{templates, total, page, per_page}` with `report_count`, `reports: [{user_id, reason, created_at}]`; `hidden=1` or `0`: only hidden ones, or none of them (admin) |
 | PATCH | `/api/admin/marketplace/<id>` | `{hidden?, clear_reports?, category?}` | template (admin) |
 | DELETE | `/api/admin/marketplace/<id>` | | `{ok}` (admin) |
 
@@ -398,6 +393,12 @@ dropped). History keeps the text from before a live session, then one version ev
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
 `/presence` still works for clients without live editing.
 
+**Live server.** `live_server/` is a process of its own (`uvicorn live_server.asgi:app` on `LIVE_PORT`). Its WebSocket
+`/api/notes/<id>/live/ws` carries the same exchange as `POST /live` and says at once what is new (`live_server/hub.py` has
+the messages and close codes); `/api/events/ws` says that some notes changed (see Custom modules). The web app's nginx sends
+both there (`LIVE_UPSTREAM`), and editors ask with `POST /live` while there is no socket. `/api/health` checks its heartbeat
+(`workers.live`).
+
 **Offline edits and `base_content`.** A `PUT` (or a sync upsert) may send `base_title` / `base_content`: the
 text the client last got from the server. When the note changed on the server since then, the server merges
 the client's edit into the current text instead of overwriting it (or, if the client's `updated_at` is older,
@@ -420,11 +421,10 @@ of a lock gets the same `409`, while a pin or label from there goes in. Locking 
 session and its sharing; from then on History keeps encrypted versions (`encrypted` in a version). Without a
 base (earlier versions of the web app) an edit is taken as it comes and what it replaces is kept as a version.
 
-### Graph, public notebooks, comments
+### Public notebooks, comments
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/graph?label=&include_archived=false` | | `{nodes: [{id, title, tags, color, updated_at, links_out, links_in}], edges: [{source, target}], unresolved: [{source, title}]}` |
 | GET | `/api/notebooks` | | `{notebooks: [{id, label, slug, title, description, url, note_count, published_at, updated_at}]}` |
 | POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook. Without a slug the next free one made from the label (`cafe`, `cafe-2`; `notebook` when it has no Latin letters). 409 `slug_taken` for a slug you gave that is taken, or the same label again |
 | PATCH | `/api/notebooks/<id>` | `{title?, description?, slug?}` | notebook |
@@ -436,7 +436,6 @@ base (earlier versions of the web app) an edit is taken as it comes and what it 
 | POST | `/api/notes/<id>/comments` | `{body, anchor?}` | 201 comment |
 | PATCH | `/api/notes/<id>/comments/<cid>` | `{body}` (author) or `{resolved}` (owner/editor) | comment |
 | DELETE | `/api/notes/<id>/comments/<cid>` | | `{ok}` (author or note owner) |
-
 | GET | `/api/public/og/u/<username>[/<slug>[/<note_id>]]` | | `text/html` link-preview page (Open Graph / Twitter tags) for crawlers |
 
 Public notebook notes also include `preview`: the raw Markdown cut to 10 lines / 600 characters.
@@ -451,26 +450,21 @@ something keeps it out all the same. Public endpoints allow any origin, are cach
 
 Comment = `{id, note_id, user_id, username, display_name, body, anchor, resolved, created_at, updated_at, mine, can_edit, can_delete, can_resolve}`.
 Anyone with view access can read and post; encrypted notes return 409. Deleted comments are tombstones:
-`?since=` returns them with `deleted: true` and an empty body. Notes carry `comment_count`, and adding
-or deleting a comment bumps the note in `?since`.
+`?since=` returns them with `deleted: true` and an empty body. Notes carry `comment_count` (the ones not resolved
+yet) and `comment_total` (with the resolved ones), and adding, resolving, reopening or deleting a comment bumps the note in `?since`.
 
-### Tags and folders
+### Labels
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/tags` | | `{tags: [{name, count}], folders: []}` |
-| POST | `/api/tags/rename` | `{from, to}` | `{updated, merged, notebooks, apps}`: case-insensitive; also renames nested `from/...` labels, and their pins and colours |
-| DELETE | `/api/tags/<name>[?recursive=true]` | | `{updated}`: removes the label (and nested ones with `recursive`) |
 | GET | `/api/labels/uses` | | `{notebooks: [{id, label, title, slug, url}], apps: [{id, name, labels}]}`: what else names a label |
 | POST | `/api/labels/moved` | `{from, to, notebooks, apps, recursive?}` or `{undo}` | `{notebooks, apps, undo}` |
 
-The old `/api/folders/...` routes are aliases of the tag routes.
-
-Public notebooks and AI connections limited to labels name a label too. The rename above takes them along (`notebooks`,
-`apps`: how many) unless other notes had the new name already (`merged`: how many), because then the two labels become one
-and following would publish those notes or show them to the app. Deleting a label never unpublishes anything.
-The web app changes labels note by note, offline too, and then calls `/api/labels/moved`: `notebooks: true` and `apps: true`
-say what goes along, for the label and everything nested under it. `to: null` means deleted: `notebooks: true` unpublishes
+Public notebooks and AI connections limited to labels name a label too. When an AI app or a custom module renames a label
+(`rename_label` in `app/services/notes.py`: whatever its case, with the labels nested under it), they go along unless other
+notes had the new name already, because then the two labels become one and following would publish those notes or show them
+to the app. The web app changes labels note by note, offline too, and then calls `/api/labels/moved`: `notebooks: true` and
+`apps: true` say what goes along, for the label and everything nested under it. `to: null` means deleted: `notebooks: true` unpublishes
 the notebook of the label (with `recursive: true` also the ones of labels nested under it), and limits stay, since an app
 without a label in its limit would see every note. Sending the answer's `undo` back restores exactly that; a notebook whose
 address was taken meanwhile comes back at the next free one.
@@ -496,7 +490,8 @@ after they were added: what the owner took out before sharing it is not theirs t
 |---|---|---|
 | GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, encrypted, created_at, size}]}` newest first; with `?brief=1` `preview` (the first 200 characters) instead of a `content` that isn't empty |
 | GET | `/api/notes/<id>/versions/<vid>` | version |
-| POST | `/api/notes/<id>/versions/<vid>/restore` | note (current text is saved as a version first) |
+
+The web app restores a version by saving its title and text (`PUT`); AI apps have `restore_version`.
 
 ### Clean-up of stored notes
 
@@ -514,10 +509,10 @@ minutes wait for the next run. A second run changes nothing.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/trash` | `{notes: [... with purge_at], retention_days}` |
-| POST | `/api/notes/<id>/restore` | note (410 if purged). `PUT` with `deleted: false` also restores. |
 | DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note. A note that isn't in Trash and has text, history or collaborators goes to Trash instead (`deleted`, not `purged`), unless `?trashed=1` says the person deleted it from Trash |
-| DELETE | `/api/trash` | `{purged: n}` |
+| DELETE | `/api/trash` | `{purged: n}`. Only earlier versions of the web app use it: it now names the notes it erases (`/api/notes/bulk`) |
+
+`DELETE /api/notes/<id>` moves a note to Trash and `PUT` with `deleted: false` takes it out again.
 
 A note that is written in while it is in Trash, on a device that hadn't heard of that, stays there with the new words. Its
 `deleted_at` becomes now, so they are kept for the full `TRASH_RETENTION_DAYS`, and so does its `edited_at`: when the two
@@ -528,33 +523,22 @@ A purged note stays as a tombstone (`deleted: true, purged: true`) so other devi
 Everything else is wiped: title and text, labels and settings, the encrypted text, versions, live editing's copy, comments,
 the text and sizes of its pictures. Writes to a purged note are ignored.
 
-### Export and import
+### Export
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/export` | | zip: `notes/<title>.md` with YAML front matter (id, title, tags, pinned, archived, `is_template`, color, `reminder_at`, `created_at`, `edited_at`, `updated_at`), plus `images/`, `modules/` and `notes.json`, which says what wrote it. Locked notes are named in `left-out.txt`: the server can't read them |
-| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names], not_locked?: [titles]}` |
 
-The web app makes and reads its own exports (Settings, Export notes and Import notes): those can hold locked notes that
-are unlocked, and pictures and files with links that work in other apps. Both read each other's, except that this import
-leaves out the files of a web app export (`files/`) and names them in `skipped`, and can't lock notes that were locked:
-they come in readable and are named in `not_locked`.
-
-Imports always create new notes, dated as they were last edited (`edited_at`, or `updated_at` in older exports). An
-export comes back as it was: colour, archive, templates, untitled notes and every space. Reminders that have passed
-don't, and other settings in the front matter of a file stay in the note's text. Images in an export zip are
-re-uploaded, by the same rules as `/api/uploads?kind=file`, and links rewritten. Notes are saved 50 at a time, so others
-can save in between. A zip may hold 20,000 files and unpack to 300 MB and 200 times its own size (413); a note may have
-2,000,000 characters, and each file as well as the zip itself `MAX_UPLOAD_MB`. Files that are too large, damaged or
-don't fit in the person's storage are left out and named in `skipped`.
+The web app makes its own exports (Settings, Export notes): those can hold locked notes that are unlocked, and pictures and
+files with links that work in other apps. Its import (Settings, Import notes) reads both. This one also has the files no note
+uses, and what custom modules keep (`modules/<id>.json`), which no import reads back.
 
 ### Reminders (Web Push)
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | POST | `/api/push/subscribe` | PushSubscription JSON, bare or as `{subscription}`; the endpoint must be https and public | 201 `{ok}` |
-| POST | `/api/push/unsubscribe` (or `DELETE /api/push/subscribe`) | `{endpoint}` | `{ok}` |
-| POST | `/api/push/test` | | `{sent}` |
+| POST | `/api/push/unsubscribe` | `{endpoint}` | `{ok}` |
 
 When `reminder_at` passes, every subscription of the note's owner (or of the collaborator whose reminder it is) gets one
 push with payload `{title, body, note_id, at: "<reminder_at>", url: "/note/<id>", tag: "reminder-<id>"}`, and the note's
@@ -567,7 +551,8 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
   memory, so not across a restart). A subscription answered with 404 or 410 is removed.
 - Not rung, only marked as sent: reminders more than a day late (a note taken out of the trash), those of disabled
   accounts, and those due while Reminders is off. A new note whose reminder is from before its own `updated_at` (an
-  import) starts with `reminder_sent: true`.
+  import) starts with `reminder_sent: true`, and one that is set to a time already past (more than five minutes before
+  the change, e.g. cleared and put back with Undo) gets it too.
 
 ### Images
 
@@ -577,7 +562,6 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
 | GET | `/api/uploads` | | `{images: [...]}` for the current user, newest first |
 | GET | `/api/uploads?uses=1` | | The same list for the Storage page, and `{storage_used, storage_quota, unused_files_days}` |
 | POST | `/api/uploads/delete` | `{ids}` (at most 1,000) | `{deleted: [ids], storage_used}`; ids that aren't there are skipped |
-| DELETE | `/api/uploads/<id>` | | `{ok: true}` |
 
 `orphaned_at`: since when nothing has used the file, or null (see [Unused files](#unused-files)). With `?uses=1` each file
 has `used_in`, the places the person can be told about, and `delete_on`, the day an unused one will be deleted (null when
@@ -798,8 +782,8 @@ Pinned labels, label colours, the label sort order and labels without a note fol
 Colours are one of red, orange, amber, green, teal, blue, purple, pink, grey. Pins are de-duplicated ignoring
 case; at most 500 pins and colours in all. `extra` holds labels that aren't on a note yet, at most 500; web apps from before
 Dec 2026 keep those on the device. They would send an outdated list back, so it is only in the answer with `?extra=1`.
-Renaming a label (`POST /api/tags/rename` or the MCP `rename_label` tool) moves its pin, colour and empty labels, and those
-of nested labels, along with it. Public notebook and public note responses include `label_colors` for the notebook's label
+Renaming a label with the MCP `rename_label` tool or in a custom module moves its pin, colour and empty labels, and those of
+nested labels, along with it (the web app does that itself). Public notebook and public note responses include `label_colors` for the notebook's label
 and labels nested under it.
 
 
@@ -828,8 +812,7 @@ A module is also off while a module it requires is off. `GET /api/auth/me` (and 
 | PUT | `/api/admin/modules/<id>` | `{policy}` | the admin list |
 
 Turning a module off never deletes data; it hides the feature in the apps and refuses its API with 403
-`{code: "module_disabled", module, reason}` (`/api/graph` for Graph, `/api/marketplace…` for the marketplace,
-`/api/calendar` for Calendar, `/api/push/subscribe` and `/test` for Reminders, `/api/notebooks…` for Public
+`{code: "module_disabled", module, reason}` (`/api/marketplace…` for the marketplace, `/api/push/subscribe` for Reminders, `/api/notebooks…` for Public
 notebooks, `/api/notes/<id>/comments…` for Comments, `POST /api/uploads?kind=file` for File attachments and audio
 uploads for Voice notes). Diagrams and Maths have nothing to refuse on the server: notes are text, and the apps show a
 diagram or formula as its source while the module is off. Public notebook pages (`/api/public/u/…`, OG pages) follow
@@ -852,21 +835,32 @@ themselves are ordinary notes, so they keep syncing.
 ### Custom modules
 
 Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
-(multipart `file`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before the last update) and
-`DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
+(multipart `file`, and optionally `for` and `sure`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before
+the last update) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
 `hostApi`, entry, icon, permissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
-types, file count and unpacked size are checked, and nothing in it runs on the server. Files go to
-`MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
+types, file count and unpacked size are checked (422 with a sentence for the admin), and nothing in it runs on the server.
+Files go to `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
 version's files are missing, it has no `base`, Admin lists it with `files_missing`, and installing the same zip again
 brings the files back with everything else as it was.
+A package that may not be the one the admin means installs nothing until the same request comes with `sure=1`. Without it the
+answer is 409 `{"error", "code", "name", "version", "installed"}`: `other_module` (the zip holds another module than `for`,
+the id of the one being updated), `older` (than the version that runs) or `same_version` (as the one that runs; this one then
+takes its place, and data, choices and the version before stay). `name` and `version` are the zip's, `installed` is the
+version that runs of the module in the zip, or null.
+
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
 version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
 the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new
 blocks), `panel` and `note_action` (with a `title`); `settings` and `command` are accepted and not shown yet.
 
 `app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
-`https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<file>`, each page with a CSP that allows
-only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
+`https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<stamp>/<file>`. The stamp is the start of the
+zip's SHA-256, so a repaired package with the same version number has addresses of its own, and files may be kept for good
+(`immutable`). Other addresses of an installed version (an old stamp, or none, from a page that is still open) get the files
+that are there now, with `no-store`. A version installed before addresses had a stamp has none in its folder's `module.json`
+and stays at `/<id>/<version>/`; server versions from before that serve every folder there, so going back is safe. Each page
+has a CSP that allows only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
+WebAssembly and workers from a `blob:` (not `eval`),
 `frame-ancestors` = the web app (`FRONTEND_URL` and the https `CORS_ORIGINS`), `nosniff`,
 `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so their own scripts load cross-origin), no
 cookies. That keeps a module's mistakes in, not one that means harm: a module that may read notes can still pass them on
@@ -878,13 +872,16 @@ Modules never hold the person's token. They ask the app (postMessage), and the a
 `notes.create`, `notes.update` (optional `updated_at` check, 409 `conflict`), `labels.list`, and since host API 2
 (`HOST_APIS`) `notes.updateMany` (labels, colour, pin, archive and reminder of up to 200 notes in one save), `labels.rename`
 and `nested` in `notes.list` (a label with the ones under it). Lists carry an excerpt, checklist counts, the next due date,
-the reminder (while Reminders is on) and the first picture instead of the text. How a note is organised is each person's
+the reminder (while Reminders is on) and the first picture instead of the text, and leave note templates out unless the module
+sends `templates: true`. How a note is organised is each person's
 own, so that can change on notes shared to view as well. The server refuses with 403
 `consent_needed` until the person agreed, `not_declared` for permissions the manifest didn't list, `module_disabled` when
-it is off, `locked` for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240), `MODULE_WRITES_PER_MINUTE` (30) and
-`MODULE_WRITES_PER_DAY` (1000). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
+it is off, `locked` for locked notes, and 429 past `MODULE_CALLS_PER_MINUTE` (240, counted in each web process, so twice that
+with the usual two), `MODULE_WRITES_PER_MINUTE` (30) and `MODULE_WRITES_PER_DAY` (1000; both counted in the database). Calls are logged in `module_audit` (ids and counts, kept `MCP_AUDIT_RETENTION_DAYS`);
 `GET /api/admin/modules/<id>/audit` returns the newest 200, a 7-day summary and `kept_days` (Admin › Features ›
-Activity). Text changes save a version named "<module> (module)".
+Activity). Text changes save a version named "<module> (module)". When a note has more than `MAX_VERSIONS_PER_NOTE`, the ones
+after the first of an app's changes in a row go first, so a module or AI app that saves often doesn't push out what people
+wrote.
 
 People agree with `POST /api/modules/<id>/consent` `{"allow": true, "permissions": [...]}`: what the question on their
 screen listed, and only that is kept (`custom.granted` in `/me`). They are asked for `custom.permissions`: the ones in the
@@ -914,7 +911,9 @@ transaction, ones with `after_commit` after it. Two use it:
   (60) after the first. The `main` worker sends them from its own thread, signed as
   [Standard Webhooks](https://www.standardwebhooks.com) describes (HMAC-SHA256), and tries again after 30 s, 2 min,
   10 min, 1 h, 4 h and 4 h. `app/safe_http.py` makes the request: public addresses only, checked and pinned at the same
-  lookup, no redirects, 10 seconds. `MODULE_WEBHOOK_ALLOW_PRIVATE` lifts that for local tests; never set it in
+  lookup, no redirects, 10 seconds in all, and it is over with the status: the answer's body isn't read. Trouble with one
+  message is logged and leaves the others alone, and a slow receiver gives up its turn after 10 seconds.
+  `MODULE_WEBHOOK_ALLOW_PRIVATE` lifts that for local tests; never set it in
   production.
 
 | Method | Path | Body | Returns |

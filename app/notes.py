@@ -12,7 +12,6 @@ from .locked import check_edit, ciphertext, text_hash
 from .models import (AccessRevocation, Image, prefetch_notes, Note, NoteCollaborator, NoteLiveDoc, NotePresence, NoteVersion,
                      TemplateListing, User, iso, utcnow)
 from .note_rows import note_dicts
-from .modules import requires_module
 from .search_index import contains
 from .utils import APIError, login_required, parse_dt
 
@@ -40,7 +39,7 @@ def refresh_ocr_text(note):
     One query covers both."""
     names = [] if note.encrypted else list(dict.fromkeys(UPLOAD_REF.findall(note.content or "")))
     imgs = Image.query.filter(Image.filename.in_(names)).all() if names else []
-    text = "\n".join(i.ocr_text for i in imgs if i.ocr_status == "done" and i.ocr_text)
+    text = "\n".join(i.ocr_text for i in imgs if i.ocr_text)  # (also of one that waits to be read again)
     note.ocr_text = text or None
     sizes = {i.filename: [i.width, i.height] for i in imgs if i.width and i.height}
     note.image_sizes_json = json.dumps(sizes, separators=(",", ":")) if sizes else None
@@ -135,9 +134,13 @@ def _thin_versions(note, limit):
     """Bring the note back to limit versions. Dropping the oldest would let one busy evening push out last
     week's text, so the one that goes is the one whose neighbours are closest together for its age: versions
     stay close together near now and get further apart the older they are. One with a lot of text that was deleted
-    right after it is the last to have it, and counts for five. The newest and oldest stay."""
+    right after it is the last to have it, and counts for five. The newest and oldest stay.
+
+    An app that saves over and over goes first (a version's source is the app that was about to change it): of its
+    changes in a row the first is kept, which is the text from before it began, and the ones after it go before anyone's
+    own versions do."""
     size = db.func.length(NoteVersion.content).label("size")
-    rows = db.session.query(NoteVersion.id, NoteVersion.created_at, size).filter(
+    rows = db.session.query(NoteVersion.id, NoteVersion.created_at, NoteVersion.source, size).filter(
         NoteVersion.note_id == note.id).order_by(NoteVersion.created_at.desc(), NoteVersion.id.desc()).all()
     drop = []
 
@@ -146,8 +149,12 @@ def _thin_versions(note, limit):
         room = (newer.created_at - older.created_at) / (rows[0].created_at - it.created_at + timedelta(minutes=10))
         return room * 5 if _far_shorter(it.size, newer.size) else room
 
+    def in_a_run(i):
+        return rows[i].source and rows[i].source == rows[i + 1].source
+
     while len(rows) > max(limit, 2):
-        drop.append(rows.pop(min(range(1, len(rows) - 1), key=room)).id)
+        middle = range(1, len(rows) - 1)
+        drop.append(rows.pop(min([i for i in middle if in_a_run(i)] or middle, key=room)).id)
     if drop:
         NoteVersion.query.filter(NoteVersion.id.in_(drop)).delete()
 
@@ -280,8 +287,9 @@ OWNER_FIELDS = ("folder", "is_template", "locked", "encrypted")
 # The settings of a note that a client says it had before (base_settings), so that what it changed can be told from
 # what it only didn't know yet.
 SETTINGS = (*PERSONAL_FIELDS, "is_template", "deleted")
-# A new note whose reminder is from before its last edit comes from an import: the reminder stays on it but has had its
-# turn. One made offline still rings when it arrives late, since its reminder was ahead when it was written.
+# A reminder that was set to a time already past has had its turn and never rings: on a new note it comes from an import,
+# on another one it was put back with Undo after it had rung. One made offline still rings when it arrives late, since it
+# was ahead when it was written.
 PAST_REMINDER = timedelta(minutes=5)
 # What an edit of a locked note says about its text.
 LOCKED_TEXT = ("title", "content", "locked", "encrypted", "base_title", "base_content", "base_encrypted", "sent_hashes")
@@ -303,13 +311,16 @@ def _clean_setting(name, value, held):
 def _write_settings(target, values, now, at=None):
     """Write clean SETTINGS that are new to target (a Note, or a NoteCollaborator with its PERSONAL_FIELDS).
     at: when they were changed on the person's device; default now."""
+    had = target.reminder_at
     for name, value in values.items():
         if name == "deleted":
             target.deleted_at = now if value else None
         else:
             setattr(target, name, value)
-        if name == "reminder_at":
-            target.reminder_sent_at = None
+        if name == "reminder_at" and value:  # (taken away, it keeps the mark that it rang, for when Undo puts it back)
+            when, rang = at or now, target.reminder_sent_at
+            undone = not had and rang and value <= rang <= when
+            target.reminder_sent_at = now if undone or value < when - PAST_REMINDER else None
     if values and isinstance(target, NoteCollaborator):
         target.settings_at = now  # the server's time: their ?since sync goes by it
     elif "color" in values or "reminder_at" in values:  # (only these are ever compared by it, see changed_settings)
@@ -519,8 +530,7 @@ def list_notes(user):
     from .services.notes import filter_notes
 
     flags = {f: request.args[f].lower() in ("1", "true") for f in ("archived", "is_template") if f in request.args}
-    q = filter_notes(q, user, label=request.args.get("tag"), folder=request.args.get("folder"),
-                     text=request.args.get("q"), **flags)
+    q = filter_notes(q, user, label=request.args.get("tag"), text=request.args.get("q"), **flags)
     out = note_dicts(q.order_by(mine_col(user, "pinned").desc(), Note.edited_at.desc()), user)
     seen = {n["id"] for n in out}
     for nid in dict.fromkeys(revoked):
@@ -689,8 +699,7 @@ def _upsert(user, note, data, note_id=None):
         note.created_at = min(created, now) if created else now
         note.title, note.content, note.tags_json = "", "", "[]"
         _apply(note, data, now, is_new=True)
-        if note.reminder_at and note.reminder_at < note.updated_at - PAST_REMINDER:
-            note.reminder_sent_at = now
+        note.reminder_sent_at = now if note.reminder_at and note.reminder_at < note.updated_at - PAST_REMINDER else None
         db.session.add(note)
         db.session.commit()
         return jsonify(note.to_dict()), 201
@@ -732,16 +741,14 @@ def _upsert(user, note, data, note_id=None):
 @bp.delete("/notes/<note_id>")
 @login_required
 def delete_note(user, note_id):
+    from .services.notes import trash
+
     note = _get_owned(user, note_id)
     write_lock(note)
-    now = utcnow()
     if request.args.get("permanent", "").lower() in ("1", "true"):
-        delete_for_good(note, now)
+        delete_for_good(note, utcnow())
     else:
-        if note.deleted_at is None:
-            note.deleted_at = now
-        note.updated_at = now
-        _touch(note, now)
+        trash(user, note)
     db.session.commit()
     return jsonify(note.to_dict())
 
@@ -757,12 +764,6 @@ def delete_permanent(user, note_id):
 
 
 # ---- trash -----------------------------------------------------------------
-
-def _trash_query(user):
-    return Note.query.filter(
-        Note.user_id == user.id, Note.deleted_at.isnot(None), Note.purged.is_(False)
-    )
-
 
 def purge_expired_trash(now=None):
     now = now or utcnow()
@@ -790,39 +791,19 @@ def tidy_after_update():
     db.session.commit()
 
 
-@bp.get("/trash")
-@login_required
-def list_trash(user):
-    days = current_app.config["TRASH_RETENTION_DAYS"]
-    out = note_dicts(_trash_query(user).order_by(Note.deleted_at.desc()), user)
-    for d in out:
-        d["purge_at"] = iso(parse_dt(d["deleted_at"]) + timedelta(days=days))
-    return jsonify({"notes": out, "retention_days": days})
-
-
 @bp.delete("/trash")
 @login_required
 def empty_trash(user):
+    """How earlier versions of the web app empty Trash (a page may still be open). It now names the notes it means
+    (/notes/bulk), because others may have come into Trash since."""
+    from .services.notes import trash_list
+
     now = utcnow()
-    notes = _trash_query(user).all()
-    for n in notes:
-        purge(n, now)
+    notes = trash_list(user)
+    for note, _ in notes:
+        purge(note, now)
     db.session.commit()
     return jsonify({"purged": len(notes)})
-
-
-@bp.post("/notes/<note_id>/restore")
-@login_required
-def restore_note(user, note_id):
-    note = _get_owned(user, note_id)
-    if note.purged:
-        raise APIError("Note was permanently deleted", 410)
-    now = utcnow()
-    note.deleted_at = None
-    note.updated_at = now
-    _touch(note, now)
-    db.session.commit()
-    return jsonify(note.to_dict())
 
 
 # ---- versions --------------------------------------------------------------
@@ -846,14 +827,6 @@ def get_version(user, note_id, version_id):
     from .services.notes import version_for
 
     return jsonify(version_for(user, _get_note(user, note_id), version_id).to_dict())
-
-
-@bp.post("/notes/<note_id>/versions/<int:version_id>/restore")
-@login_required
-def restore_version(user, note_id, version_id):
-    from .services import notes as service
-
-    return jsonify(service.restore_version(user, _get_note(user, note_id, "edit"), version_id).to_dict())
 
 
 # ---- sharing ---------------------------------------------------------------
@@ -896,39 +869,6 @@ def get_shared(share_id):
         "author_name": note.user.display_name or note.user.username,
         "author": note.user.display_name or note.user.username,
     })
-
-
-# ---- tags & folders --------------------------------------------------------
-
-@bp.get("/tags")
-@bp.get("/folders")
-@login_required
-def list_tags(user):
-    from .services.notes import labels
-
-    return jsonify({"tags": [{"name": name, "count": count} for name, count in labels(user)], "folders": []})
-
-
-@bp.post("/tags/rename")
-@bp.post("/folders/rename")
-@login_required
-def rename_tag(user):
-    """Rename a label (case-insensitive). Nested labels ("old/child") are renamed too."""
-    from .services.notes import rename_label
-
-    data = request.get_json(silent=True) or {}
-    done = rename_label(user, data.get("from"), data.get("to"))
-    return jsonify({"updated": done.pop("notes"), **done})
-
-
-@bp.delete("/tags/<path:name>")
-@bp.delete("/folders/<path:name>")
-@login_required
-def delete_tag(user, name):
-    """Remove a label from all notes (case-insensitive). ?recursive=true also removes "name/..." labels."""
-    from .services.notes import delete_label
-
-    return jsonify({"updated": delete_label(user, name, request.args.get("recursive", "").lower() in ("1", "true"))})
 
 
 # ---- collaboration ---------------------------------------------------------
@@ -1000,145 +940,31 @@ def leave_presence(user, note_id):
     return jsonify({"ok": True})
 
 
-# ---- bulk actions ----------------------------------------------------------
-
-# Access each action needs. The "view" ones change only the caller's own settings (PERSONAL_FIELDS).
-BULK_ACTIONS = {
-    "archive": "view", "unarchive": "view", "pin": "view", "unpin": "view", "color": "view",
-    "add_tags": "view", "remove_tags": "view", "set_folder": "owner",
-    "delete": "owner", "restore": "owner", "purge": "owner",
-}
-
+# ---- many notes at once ----------------------------------------------------
 
 @bp.post("/notes/bulk")
 @login_required
 def bulk(user):
+    """{ids, action: "purge"}: erase these notes for good. This is how the web app empties Trash."""
     data = request.get_json(silent=True) or {}
-    ids, action, value = data.get("ids"), data.get("action"), data.get("value")
+    ids = data.get("ids")
     if not isinstance(ids, list) or not ids:
         raise APIError("ids must be a non-empty array")
     if len(ids) > MAX_NOTES:
         raise APIError(f"At most {MAX_NOTES} notes per request")
-    if action not in BULK_ACTIONS:
-        raise APIError("Unknown action. Use one of: " + ", ".join(BULK_ACTIONS))
-    if action in ("add_tags", "remove_tags"):
-        value = clean_tags(value if isinstance(value, list) else [value] if isinstance(value, str) else None)
-    if action == "set_folder":
-        value = clean_folder(value)
-    if action == "color" and value is not None and not isinstance(value, str):
-        raise APIError("value must be a colour string or null")
+    if data.get("action") != "purge":
+        raise APIError("Unknown action. Use one of: purge")
     write_lock()
     now = utcnow()
     updated, errors = [], []
     for raw in ids:
         try:
-            note = _get_note(user, raw, BULK_ACTIONS[action])
+            note = _get_owned(user, raw)
             if note.purged:
                 raise APIError("Note was permanently deleted", 410)
-            if BULK_ACTIONS[action] == "view":
-                target = note.settings_for(user)
-                if action in ("archive", "unarchive"):
-                    change = {"archived": action == "archive"}
-                elif action in ("pin", "unpin"):
-                    change = {"pinned": action == "pin"}
-                elif action == "color":
-                    change = {"color": value}
-                elif action == "add_tags":
-                    change = {"tags": target.tags + value}
-                else:
-                    drop = {v.lower() for v in value}
-                    change = {"tags": [t for t in target.tags if t.lower() not in drop]}
-                apply_personal(target, change, now)
-                if target is not note:
-                    updated.append(note)
-                    continue
-            elif action == "set_folder":
-                note.tags = fold_folder(note.tags, value)
-                note.folder = None
-            elif action == "delete":
-                note.deleted_at = note.deleted_at or now
-            elif action == "restore":
-                note.deleted_at = None
-            elif action == "purge":
-                purge(note, now)
-            note.updated_at = now
-            _touch(note, now)
+            purge(note, now)
             updated.append(note)
         except APIError as e:
             errors.append({"id": str(raw), "error": e.message, "status": e.status})
     db.session.commit()
     return jsonify({"notes": [n.to_dict() for n in prefetch_notes(updated, user)], "errors": errors})
-
-
-# ---- links & backlinks -----------------------------------------------------
-
-def _live_accessible(user):
-    return _accessible_query(user).filter(Note.deleted_at.is_(None), Note.encrypted.is_(None))
-
-
-@bp.get("/notes/<note_id>/backlinks")
-@login_required
-def backlinks(user, note_id):
-    from .services.notes import backlinks as find
-
-    note = _get_note(user, note_id)
-    return jsonify({"notes": [{"id": n.id, "title": n.title, "updated_at": iso(n.updated_at),
-                               "edited_at": iso(n.edited_at or n.updated_at)}
-                              for n in find(user, note)]})
-
-
-@bp.get("/notes/resolve")
-@login_required
-def resolve(user):
-    title = (request.args.get("title") or "").strip()
-    if not title:
-        raise APIError("title is required")
-    try:
-        nid = str(uuid.UUID(title))
-        n = db.session.get(Note, nid)
-        if n and n.permission_for(user) and n.deleted_at is None:
-            return jsonify(n.to_dict())
-    except ValueError:
-        pass
-    n = _live_accessible(user).filter(db.func.lower(Note.title) == title.lower()) \
-        .order_by(Note.edited_at.desc()).first()
-    if n is None:
-        raise APIError("No note with that title", 404)
-    return jsonify(n.to_dict())
-
-
-# ---- calendar --------------------------------------------------------------
-
-def calendar_queries(user, start, end):
-    """(query for notes with reminders in the range, query for notes created or edited in it)."""
-    base = _accessible_query(user).filter(Note.deleted_at.is_(None))
-    when = mine_col(user, "reminder_at")
-    reminders = with_personal(base, user).filter(when >= start, when <= end).order_by(when)
-    notes = base.filter(db.or_(Note.created_at.between(start, end), Note.edited_at.between(start, end))) \
-        .order_by(Note.edited_at.desc()).limit(1000)
-    return reminders, notes
-
-
-def calendar_range(user, start, end):
-    """(notes with reminders in the range, notes created or edited in it), as Note objects."""
-    reminders, notes = calendar_queries(user, start, end)
-    return prefetch_notes(reminders.all(), user), prefetch_notes(notes.all(), user)
-
-
-@bp.get("/calendar")
-@login_required
-@requires_module("calendar")
-def calendar(user):
-    now = utcnow()
-    start = parse_dt(request.args.get("from"), "from") or (now - timedelta(days=31))
-    end = parse_dt(request.args.get("to"), "to") or (now + timedelta(days=31))
-    if end < start:
-        raise APIError("'to' must be after 'from'")
-    if end - start > timedelta(days=400):
-        raise APIError("Range is limited to 400 days")
-    reminders, notes = calendar_queries(user, start, end)
-    return jsonify({
-        "from": iso(start), "to": iso(end),
-        "reminders": note_dicts(reminders, user),
-        "notes": note_dicts(notes, user),
-    })

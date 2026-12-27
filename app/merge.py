@@ -133,9 +133,22 @@ def _words_meet(old, m, t):
 def _lines_meet(old, m, t):
     if old and len(old) == len(m) == len(t) == 1 and not (_holds(m, t) or _holds(t, m)):
         line = _line(old[0], m[0], t[0])
+        if line is None:
+            line = _typed_on(old[0], m[0], t[0])
         if line is not None:
             return [line]
     return _both(m, t)
+
+
+def _typed_on(base, m, t):
+    """The line of the side that is further, when both put something in at the same place and one of the two is how the other
+    begins: the same typing, seen earlier and later. (Right before a word it is one word with that, which _line can't tell
+    apart: "very ni" and "very" in front of "cold" make "very nicold" and "verycold".)"""
+    (p, s), (q, r) = _ends(base, m), _ends(base, t)
+    if p != q or s != r or p + s < len(base):
+        return None
+    a, b = m[p:len(m) - s], t[p:len(t) - s]
+    return m if a.startswith(b) else t if b.startswith(a) else None
 
 
 def _line(base, m, t):

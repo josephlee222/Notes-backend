@@ -24,7 +24,7 @@ import logging
 import secrets
 import time
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 from urllib.parse import urlsplit
 
@@ -43,9 +43,12 @@ RETRY_AFTER = (30, 120, 600, 3600, 4 * 3600, 4 * 3600)
 SECRET_PREFIX = "whsec_"
 BATCH = 100
 AT_ONCE = 4  # modules sent to at the same time
+TURN = 10  # seconds after which a module with a slow receiver lets the others go on; what is left goes next time
 
 # How sending went. final: don't try this message again. busy: the receiver has trouble, so let the rest wait too.
 Sent = namedtuple("Sent", "ok why final busy")
+# Something here went wrong with a message, which says nothing about the ones after it.
+OURS = Sent(False, "This message couldn't be sent; the server's log says why", final=False, busy=False)
 
 
 def host_of(url):
@@ -178,10 +181,15 @@ def _body(event, at, data):
 
 
 def _send(message, allow_private):
+    if message is None:
+        return OURS
     try:
         answer = safe_http.post(message["url"], message["body"], message["headers"], allow_private=allow_private)
     except safe_http.Refused as e:
         return Sent(False, str(e), final=False, busy=True)
+    except Exception:  # noqa: BLE001 - one message must not stop the others
+        log.exception("sending a webhook to %s failed", message["url"])
+        return OURS
     if 200 <= answer.status < 300:
         return Sent(True, None, final=False, busy=False)
     return Sent(False, f"Answered with status {answer.status}", final=answer.status == 410,
@@ -214,21 +222,25 @@ def deliver_due(now=None):
         return 0
     hooks = {h.module_id: h for h in ModuleHook.query.filter(ModuleHook.active.is_(True))}
     packages = active_packages()
-    queues, dropped = {}, []  # module id -> [(row facts, message)]
+    queues, dropped = {}, []  # module id -> [(row facts, message, or None when it couldn't be made)]
     for mid in {r.module_id for r in rows}:
         mine = [r for r in rows if r.module_id == mid]
         hook = packages[mid].manifest.get("webhook") if mid in packages and mid in hooks else None
         agreed = _agreed(db.session, mid, hook_permission(hook), {r.user_id for r in mine}) if hook else set()
         users = {u.id: u for u in User.query.filter(User.id.in_(agreed), User.is_active.is_(True))} if agreed else {}
         for r in mine:
-            data = _data(r, hook, users[r.user_id], mid) if r.user_id in users else None
-            if data is None:
-                dropped.append((r.id, r.rev))
-                continue
-            body = _body(f"note.{r.kind}", r.changed_at, data)
+            message = None
+            try:
+                data = _data(r, hook, users[r.user_id], mid) if r.user_id in users else None
+                if data is None:
+                    dropped.append((r.id, r.rev))
+                    continue
+                message = _message(hook["url"], hooks[mid].secret, f"msg_{r.uid}_{r.rev}",
+                                   _body(f"note.{r.kind}", r.changed_at, data))
+            except Exception:  # noqa: BLE001 - one note must not stop the others
+                log.exception("making a webhook message for %s failed", mid)
             queues.setdefault(mid, []).append(
-                ({"id": r.id, "rev": r.rev, "attempts": r.attempts, "user_id": r.user_id, "note_id": r.note_id},
-                 _message(hook["url"], hooks[mid].secret, f"msg_{r.uid}_{r.rev}", body)))
+                ({"id": r.id, "rev": r.rev, "attempts": r.attempts, "user_id": r.user_id, "note_id": r.note_id}, message))
     for row_id, rev in dropped:
         _done(row_id, rev)
     versions = {mid: packages[mid].version for mid in queues}
@@ -237,19 +249,27 @@ def deliver_due(now=None):
     db.session.commit()  # nothing is held open while waiting for other servers
 
     def send_all(queue):
-        out = []
+        out, began = [], time.monotonic()
         for facts, message in queue:
             out.append((facts, _send(message, allow_private)))
-            if out[-1][1].busy:
+            if out[-1][1].busy or time.monotonic() - began > TURN:
                 break
         return out
 
     if queues:
         with ThreadPoolExecutor(max_workers=min(AT_ONCE, len(queues))) as pool:
-            results = dict(zip(queues, pool.map(send_all, queues.values()), strict=True))
-        for mid, sent in results.items():
-            _note_results(mid, versions[mid], sent, [f for f, _ in queues[mid][len(sent):]])
-        db.session.commit()
+            sending = {pool.submit(send_all, queue): mid for mid, queue in queues.items()}
+            # Each module's results are kept as soon as they are known, so nothing that happens to another one's sends
+            # these messages again.
+            for done in as_completed(sending):
+                mid = sending[done]
+                try:
+                    sent = done.result()
+                    _note_results(mid, versions[mid], sent, [f for f, _ in queues[mid][len(sent):]])
+                    db.session.commit()
+                except Exception:  # noqa: BLE001
+                    db.session.rollback()
+                    log.exception("keeping the webhook results of %s failed", mid)
     return count
 
 
@@ -277,9 +297,10 @@ def _note_results(module_id, version, sent, waiting):
             hook.last_ok_at, hook.last_error, hook.last_error_at = now, None, None
         elif hook is not None:
             hook.last_error, hook.last_error_at = why[:200], now
-    if waiting:
+    if waiting:  # for a receiver in trouble; for a slow one only to the back of the line
+        pause = RETRY_AFTER[0] if sent[-1][1].busy else 0
         ModuleDelivery.query.filter(ModuleDelivery.id.in_([f["id"] for f in waiting])).update(
-            {"due_at": now + timedelta(seconds=RETRY_AFTER[0])})
+            {"due_at": now + timedelta(seconds=pause)})
 
 
 def run(app, every=5):

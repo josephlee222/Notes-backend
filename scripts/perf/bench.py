@@ -49,7 +49,6 @@ async def main():
          'PUT note (edit)':lambda c,i:c.put(f'/api/notes/{nid}',json={'title':note['title'],'content':note['content']+f' {i}'},headers=H('ana')),
          'search q=garden 300':lambda c,i:c.get('/api/notes',params={'q':'garden review'},headers=H('ana')),
          'search q=garden 2000':lambda c,i:c.get('/api/notes',params={'q':'garden review'},headers=H('big')),
-         'graph 2000':lambda c,i:c.get('/api/graph',headers=H('big')),
          'comments list':lambda c,i:c.get(f'/api/notes/{SH}/comments',headers=H('ana')),
          'live poll idle (since=top)':None,
         }

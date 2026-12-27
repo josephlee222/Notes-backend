@@ -416,8 +416,26 @@ def test_restored_note_does_not_ring_for_last_week(app, client, user_h, service,
     device(user_h, "phone/ok")
     n = add_note(client, user_h, title="old", updated_at=ago(days=10), reminder_at=ago(days=9), deleted=True)
     ring(app)
-    client.post(f"/api/notes/{n['id']}/restore", headers=user_h)
+    client.put(f"/api/notes/{n['id']}", headers=user_h, json={"deleted": False})
     assert ring(app) == 1 and service.got == []
+
+
+def test_putting_a_passed_reminder_back_does_not_ring_again(app, client, user_h, service, device):
+    """"Done" on a reminder in the web app, then Undo."""
+    device(user_h, "phone/ok")
+    n = add_note(client, user_h, reminder_at=ago(hours=1), updated_at=ago(hours=2))
+    ring(app)
+    for at in (None, n["reminder_at"]):
+        r = client.post("/api/notes/settings", headers=user_h, json={"items": [{"id": n["id"], "reminder_at": at}]})
+        assert r.get_json()["notes"][0]["reminder_at"] == at
+    assert r.get_json()["notes"][0]["reminder_sent"] is True
+    ring(app)
+    assert to(service) == ["/phone/ok"]
+    # One that was set before its time and arrives after it (the phone was offline) still rings.
+    client.post("/api/notes/settings", headers=user_h, json={"items": [
+        {"id": n["id"], "reminder_at": ago(minutes=30), "settings_at": ago(minutes=50)}]})
+    ring(app)
+    assert to(service) == ["/phone/ok"] * 2
 
 
 def test_archived_note_rings(app, client, user_h, service, device):
@@ -463,3 +481,29 @@ def test_locked_note_keeps_its_secret(app, client, user_h, service, device):
     ring(app)
     [m] = service.got
     assert (m["title"], m["body"]) == ("Locked note", "Reminder")
+
+
+def test_undo_right_after_done_does_not_ring_again(app, client, user_h, service, device):
+    """Also in the first minutes, and for someone's own reminder on a note that is shared with them."""
+    device(user_h, "phone/ok")
+    bob = person(client, "bob")
+    device(bob, "bob/ok")
+    n = add_note(client, user_h)
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "view"})
+    just_now = ago(seconds=20)
+
+    def put(who, at):
+        items = [{"id": n["id"], "reminder_at": at}]
+        r = client.post("/api/notes/settings", headers=who, json={"items": items})
+        assert r.get_json()["notes"][0]["reminder_at"] == at
+
+    for who in (user_h, bob):
+        put(who, just_now)
+    assert ring(app) == 2
+    for who in (user_h, bob):
+        put(who, None)
+        put(who, just_now)
+    assert ring(app) == 0 and sorted(to(service)) == ["/bob/ok", "/phone/ok"]
+    # Later the same day it rings again.
+    put(user_h, ago(minutes=-10))
+    assert ring(app, timedelta(minutes=11)) == 1

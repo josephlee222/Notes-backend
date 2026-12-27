@@ -1,7 +1,5 @@
 """Files that nothing uses any more: when they go, everything that keeps them, and the list of where each is used."""
-import io
 import os
-import zipfile
 from datetime import datetime, timedelta
 
 import pytest
@@ -13,6 +11,7 @@ from app.live import _fresh_state
 from app.models import (AppSetting, Image, ModuleData, Note, NoteCollaborator, NoteComment, NoteLiveDoc, NoteVersion,
                         User, iso, utcnow)
 
+from .acting import restore_version
 from .test_file_kinds import picture
 from .test_live import Ed
 from .test_migrations import old  # noqa: F401 (fixture)
@@ -300,7 +299,6 @@ def file_hash(text):
 def test_a_file_that_is_marked_can_be_used_again(app, client, user_h, nights, photo):
     note = _note(client, user_h, content=text(photo))
     client.patch(f"/api/notes/{note['id']}", headers=user_h, json={"content": "without"})
-    export = client.get("/api/export", headers=user_h).data
 
     def mark():
         with app.app_context():
@@ -308,20 +306,15 @@ def test_a_file_that_is_marked_can_be_used_again(app, client, user_h, nights, ph
             db.session.commit()
     mark()
     version = client.get(f"/api/notes/{note['id']}/versions", headers=user_h).get_json()["versions"][0]
-    r = client.post(f"/api/notes/{note['id']}/versions/{version['id']}/restore", headers=user_h)
-    assert photo["filename"] in r.get_json()["content"]
+    assert photo["filename"] in restore_version(client, user_h, note["id"], version["id"])["content"]
     client.delete(f"/api/notes/{note['id']}", headers=user_h)
     mark()
-    client.post(f"/api/notes/{note['id']}/restore", headers=user_h)
+    client.put(f"/api/notes/{note['id']}", headers=user_h, json={"deleted": False})
     assert nights(2) == 0 and used_in(client, user_h, photo)["orphaned_at"] is None
-    # An import finds the file that is still there, and its links stay as they are.
+    # An import of a note that was erased finds the file that is still there.
     purge(client, user_h, note)
     mark()
-    zipped = io.BytesIO(export)
-    with zipfile.ZipFile(zipped, "a") as z:
-        z.writestr("notes/back.md", text(photo))
-    r = client.post("/api/import", headers=user_h, data={"file": (io.BytesIO(zipped.getvalue()), "e.zip")})
-    assert r.get_json()["imported"] == 2 and len(client.get("/api/uploads", headers=user_h).get_json()["images"]) == 1
+    _note(client, user_h, content=text(photo))
     assert nights(40) == 0 and there(client, photo)
 
 
@@ -411,8 +404,6 @@ def test_deleting_several(app, client, user_h):
     assert delete([a["id"]]).get_json()["deleted"] == []
     for wrong in (None, "x", [1], ["x"] * 1001):
         assert delete(wrong).status_code == 400
-    assert client.delete(f"/api/uploads/{bobs['id']}", headers=user_h).status_code == 404
-    assert client.delete(f"/api/uploads/{c['id']}", headers=user_h).get_json() == {"ok": True}
     assert client.post("/api/uploads/delete", json={"ids": []}).status_code == 401
 
 

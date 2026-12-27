@@ -224,7 +224,7 @@ def test_owner_settings_count_while_people_type(client, user_h):
     assert not put(bob_h, 2, locked=True)["locked"]  # not the owner
     assert put(user_h, 2, deleted=True)["deleted"]
     assert b.poll(409)["error"]
-    client.post(f"/api/notes/{nid}/restore", headers=user_h)
+    client.put(f"/api/notes/{nid}", headers=user_h, json={"deleted": False})
 
     b = Ed(client, bob_h, nid)
     b.poll()

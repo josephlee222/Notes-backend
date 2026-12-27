@@ -15,7 +15,6 @@ through Dynamic Client Registration.
 """
 import base64
 import hashlib
-import html
 import json
 import re
 import secrets
@@ -34,6 +33,7 @@ from .mcp_api import clean_label_limit
 from .mcp_auth import (DEFAULT_SCOPES, OFFLINE, SCOPES, clean_scopes, grant_problem, hash_token, issue_oauth_tokens,
                        mcp_globally_enabled, revoke_grant)
 from .models import AuthAttempt, McpGrant, McpToken, OAuthClient, OAuthCode, User, utcnow
+from .oauth_page import error_page
 from .utils import APIError, client_ip, login_required
 
 bp = Blueprint("oauth", __name__)
@@ -265,12 +265,7 @@ def _redirect_with(uri, **params):
     return uri + ("&" if "?" in uri else "?") + urlencode(params)
 
 
-def _error_page(message, status=400):
-    body = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-            f"<title>Can't connect</title><body style='font-family:system-ui;max-width:32rem;margin:3rem auto;"
-            f"padding:0 1rem;color:#222'><h1 style='font-size:1.3rem'>This app can't connect to Notes</h1>"
-            f"<p>{html.escape(message)}</p></body>")
-    return body, status, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+_REASONS = {"temporarily_unavailable": "busy", "slow_down": "often"}  # else the app's own description is wrong
 
 
 @bp.get("/oauth/authorize")
@@ -279,14 +274,15 @@ def authorize():
     try:
         client = get_client(a.get("client_id"))
     except OAuthError as e:
-        return _error_page(e.description, e.status)
+        reason = _REASONS.get(e.error)
+        return error_page(reason or "broken", None if reason else e.description, e.status)
     if client is None:
-        return _error_page("Unknown app (client_id). Remove the connector and add it again.")
+        return error_page("unknown")
     redirect_uri = a.get("redirect_uri")
     if not redirect_uri and len(client.redirect_uris) == 1:
         redirect_uri = client.redirect_uris[0]
     if not redirect_allowed(client, redirect_uri):
-        return _error_page("The app's redirect address is not registered for it.")
+        return error_page("address")
     state = a.get("state")
 
     def fail(error, description):
@@ -311,7 +307,7 @@ def authorize():
 
 def _load_request(token):
     try:
-        data = _serializer().loads(token or "", max_age=REQUEST_MAX_AGE)
+        data = _serializer().loads(token if isinstance(token, str) else "", max_age=REQUEST_MAX_AGE)
     except BadSignature:
         raise APIError("This sign-in link has expired. Go back to the app and try connecting again.", 400)
     client = db.session.get(OAuthClient, data["c"])
@@ -416,7 +412,7 @@ def consent(user):
 def _form():
     if request.form:
         return request.form
-    return request.get_json(silent=True) or {}
+    return {k: v for k, v in (request.get_json(silent=True) or {}).items() if isinstance(v, str)}
 
 
 def _token_response(payload):

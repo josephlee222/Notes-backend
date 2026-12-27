@@ -22,12 +22,12 @@ def test_defaults_and_user_switch(client, user_h):
     # Everything is on except AI apps, which waits until the person allows it (as "Allow AI apps" did).
     assert all(v["enabled"] == (k != "ai") and not v["locked"] and v["reason"] is None for k, v in m.items())
 
-    r = client.put("/api/modules/graph", headers=user_h, json={"enabled": False})
-    assert r.status_code == 200 and {x["id"]: x for x in r.get_json()}["graph"]["enabled"] is False
-    assert client.get("/api/graph", headers=user_h).get_json()["code"] == "module_disabled"
-    assert client.get("/api/graph", headers=user_h).status_code == 403
-    client.put("/api/modules/graph", headers=user_h, json={"enabled": True})
-    assert client.get("/api/graph", headers=user_h).status_code == 200
+    r = client.put("/api/modules/notebooks", headers=user_h, json={"enabled": False})
+    assert r.status_code == 200 and {x["id"]: x for x in r.get_json()}["notebooks"]["enabled"] is False
+    assert client.get("/api/notebooks", headers=user_h).get_json()["code"] == "module_disabled"
+    assert client.get("/api/notebooks", headers=user_h).status_code == 403
+    client.put("/api/modules/notebooks", headers=user_h, json={"enabled": True})
+    assert client.get("/api/notebooks", headers=user_h).status_code == 200
 
     assert client.put("/api/modules/nope", headers=user_h, json={"enabled": False}).status_code == 404
     assert client.put("/api/modules/graph", headers=user_h, json={"enabled": "no"}).status_code == 400
@@ -44,6 +44,19 @@ def test_requires(client, user_h):
     m = mods(client, user_h)
     assert m["templates"]["enabled"] and m["marketplace"]["enabled"]
     assert client.get("/api/marketplace", headers=user_h).status_code == 200
+
+
+def test_admin_counts_who_can_use_it(client, admin_h, user_h):
+    """A module isn't on for someone who has the one it needs off, whatever they or the admin chose for it."""
+    def on():
+        rows = {r["id"]: r["users_on"] for r in client.get("/api/admin/modules", headers=admin_h).get_json()}
+        return rows["templates"], rows["marketplace"]
+    assert on() == (2, 2)
+    client.put("/api/modules/templates", headers=user_h, json={"enabled": False})
+    assert on() == (1, 1)
+    client.put("/api/admin/modules/templates", headers=admin_h, json={"policy": "off"})
+    client.put("/api/admin/modules/marketplace", headers=admin_h, json={"policy": "always_on"})
+    assert on() == (0, 0)
 
 
 def test_admin_policy(client, admin_h, user_h):
@@ -156,7 +169,6 @@ def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
 
     off("calendar")
     assert call(mcp_client, token, "agenda")[1]
-    assert client.get("/api/calendar", headers=user_h).status_code == 403
     assert client.get(f"/api/notes/{n['id']}", headers=user_h).status_code == 200  # data stays
 
 

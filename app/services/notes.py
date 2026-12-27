@@ -17,8 +17,7 @@ from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComme
 from ..utils import APIError, find_user, write_upload
 
 
-def filter_notes(q, viewer, label=None, folder=None, text=None, archived=None, is_template=None, nested=True,
-                 within=None):
+def filter_notes(q, viewer, label=None, text=None, archived=None, is_template=None, nested=True, within=None):
     """Apply the list/search filters used by GET /api/notes and the MCP search tool.
 
     viewer: whose labels and archive state count: a collaborator has their own (order by theirs with mine_col).
@@ -27,8 +26,8 @@ def filter_notes(q, viewer, label=None, folder=None, text=None, archived=None, i
     """
     from ..notes import mine_col, with_personal
     q, tags = with_personal(q, viewer), mine_col(viewer, "tags_json")
-    for name in filter(None, (label, folder)):  # folders were merged into labels
-        q = q.filter(labelled(tags, name, nested))
+    if label:
+        q = q.filter(labelled(tags, label, nested))
     if within is not None:
         q = q.filter(db.or_(db.false(), *(labelled(tags, name) for name in within)))
     if archived is not None:
@@ -45,12 +44,13 @@ def _has_words(viewer, tags, words):
     from .. import search_index as index
 
     def scanned(word):
-        return db.or_(index.contains(Note.title, word), index.text_contains(Note.content, word),
-                      index.contains(tags, index.as_stored(word)), index.contains(Note.ocr_text, word))
+        return db.or_(*(found for w in index.widths(word) for found in (
+            index.contains(Note.title, w), index.text_contains(Note.content, w),
+            index.contains(tags, index.as_stored(w)), index.contains(Note.ocr_text, w))))
 
     # Words of 3+ characters go through the full-text index when there is one; shorter ones (and every word without
     # the index) scan with LIKE. Both match substrings, whatever the case.
-    indexed = [w for w in words if len(w) >= index.MIN_TERM] if index.available() else []
+    indexed = [w for w in words if min(map(len, index.widths(w))) >= index.MIN_TERM] if index.available() else []
     found = [scanned(w) for w in words if w not in indexed]
     if indexed:
         # The index knows the labels of a note's owner. A note shared with the viewer is found by the viewer's own.
@@ -87,7 +87,7 @@ def get_note(user, note_id, need="view"):
 def search(user, text=None, label=None, archived=None, is_template=None, shared_with_me=None, updated_after=None,
            limit=20, offset=0, within_labels=None, title=None, nested=True):
     from ..notes import mine_col
-    from ..search_index import contains
+    from ..search_index import contains, widths
     q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.purged.is_(False))
     q = filter_notes(q, user, label=label, text=text, archived=archived, is_template=is_template, nested=nested,
                      within=within_labels)
@@ -95,7 +95,7 @@ def search(user, text=None, label=None, archived=None, is_template=None, shared_
         # Locked notes never match a search; they only show up in plain listings.
         q = q.filter(Note.locked.is_(False), Note.encrypted.is_(None))
     if title:
-        q = q.filter(contains(Note.title, title))
+        q = q.filter(db.or_(*(contains(Note.title, t) for t in widths(title))))
     if shared_with_me is True:
         q = q.filter(Note.user_id != user.id)
     elif shared_with_me is False:
@@ -334,27 +334,12 @@ def rename_label(user, old, new):
     return {"notes": changed, "merged": len(others), "notebooks": followed["notebooks"], "apps": followed["apps"]}
 
 
-def delete_label(user, name, recursive=False):
-    """Take a label off everything the user has it on (recursive: the ones nested under it too). Returns how many notes
-    changed. A public notebook or AI connection that names it stays as it is: see label_uses.move."""
-    from ..label_prefs import remove_from_prefs
-    name = name.strip()
-
-    def gone(t):
-        return under(t, name) if recursive else t.lower() == name.lower()
-
-    write_lock(user)
-    changed = _change_labels([(target, [t for t in target.tags if not gone(t)]) for target in _labelled_by(user, name)])
-    remove_from_prefs(user, gone)
-    db.session.commit()
-    return changed
-
-
 def backlinks(user, note):
-    from ..notes import WIKI_LINK, _live_accessible
+    from ..notes import WIKI_LINK
     from ..search_index import contains
     names = [note.id] + ([note.title] if note.title and not note.encrypted else [])
-    q = _live_accessible(user).filter(Note.id != note.id, db.or_(*(contains(Note.content, "[[" + n) for n in names)))
+    q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.encrypted.is_(None), Note.id != note.id,
+                                      db.or_(*(contains(Note.content, "[[" + n) for n in names)))
     out = []
     targets = {note.id.lower(), (note.title or "").strip().lower()} - {""}
     for n in q.order_by(Note.edited_at.desc()).limit(200).all():
@@ -403,8 +388,10 @@ def set_comment_resolved(user, note, comment_id, resolved):
         raise APIError("Comment not found", 404)
     if note.permission_for(user) not in ("owner", "edit"):
         raise APIError("Only the owner or editors can resolve comments", 403)
+    now = utcnow()
     c.resolved = bool(resolved)
-    c.updated_at = utcnow()
+    c.updated_at = now
+    note.synced_at = now  # as for a new one
     db.session.commit()
     return c
 
@@ -424,7 +411,9 @@ def add_collaborator(user, note, username, permission="edit"):
     write_lock(note)  # the same person added twice at once is added once
     other = find_user(username)
     if other is None or not other.is_active:
-        raise APIError("User not found", 404)
+        err = APIError("User not found", 404)
+        err.code = "no_user"  # (not to be taken for a note that isn't here yet)
+        raise err
     if other.id == user.id:
         raise APIError("You already own this note", 400)
     now = utcnow()
@@ -569,6 +558,13 @@ def reminders_between(user, start, end):
     when = mine_col(user, "reminder_at")  # a collaborator's reminders are their own
     base = with_personal(accessible_query(user).filter(Note.deleted_at.is_(None)), user)
     return prefetch_notes(base.filter(when >= start, when <= end).order_by(when).all(), user)
+
+
+def written_between(user, start, end):
+    """The notes that were created or edited in this time, last edited first."""
+    found = accessible_query(user).filter(Note.deleted_at.is_(None), db.or_(
+        Note.created_at.between(start, end), Note.edited_at.between(start, end)))
+    return prefetch_notes(found.order_by(Note.edited_at.desc()).limit(1000).all(), user)
 
 
 def trash_list(user):

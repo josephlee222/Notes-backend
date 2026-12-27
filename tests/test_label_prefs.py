@@ -1,4 +1,5 @@
 """Label preferences (pins, colours, sort) and label colours on public notebooks."""
+from .acting import rename_label
 from .test_social import _note
 
 
@@ -25,8 +26,7 @@ def test_rename_moves_pins_and_colours(client, user_h):
     _note(client, user_h, title="x", content="x", tags=["Trips/Japan"])
     client.put("/api/me/label-prefs", headers=user_h, json={
         "pinned": ["Trips", "Trips/Japan", "Home"], "colors": {"trips": "teal", "trips/japan": "red", "home": "grey"}})
-    r = client.post("/api/tags/rename", headers=user_h, json={"from": "trips", "to": "Travel"})
-    assert r.status_code == 200, r.get_json()
+    rename_label(client, user_h, "trips", "Travel")
     prefs = client.get("/api/me/label-prefs", headers=user_h).get_json()
     assert prefs["pinned"] == ["Travel", "Travel/Japan", "Home"]
     assert prefs["colors"] == {"travel": "teal", "travel/japan": "red", "home": "grey"}

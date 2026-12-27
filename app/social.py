@@ -59,18 +59,6 @@ def build_graph(user, label=None, include_archived=False, keep=None):
     return shown, edges, unresolved, out_deg, in_deg
 
 
-@bp.get("/graph")
-@login_required
-@requires_module("graph")
-def graph(user):
-    shown, edges, unresolved, out_deg, in_deg = build_graph(
-        user, request.args.get("label"),
-        request.args.get("include_archived", "false").lower() in ("1", "true"))
-    nodes = [{"id": n.id, "title": n.title, "tags": n.settings_for(user).tags, "color": n.settings_for(user).color,
-              "updated_at": iso(n.edited_at or n.updated_at), "links_out": out_deg[n.id], "links_in": in_deg[n.id]} for n in shown]
-    return jsonify({"nodes": nodes, "edges": edges, "unresolved": unresolved[:1000]})
-
-
 # ---- public notebooks (owner side) -----------------------------------------
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$")
@@ -227,7 +215,6 @@ def publish_notebook(user):
 
 
 @bp.patch("/notebooks/<int:nb_id>")
-@bp.put("/notebooks/<int:nb_id>")
 @login_required
 @requires_module("notebooks")
 def update_notebook(user, nb_id):
@@ -304,7 +291,7 @@ def _preview(content, max_chars=600, max_lines=10):
 def _public_response(payload):
     resp = jsonify(payload)
     resp.headers["Cache-Control"] = "public, max-age=60"
-    resp.headers["X-Robots-Tag"] = "noindex" if current_app.config.get("PUBLIC_NOINDEX", False) else "all"
+    resp.headers["X-Robots-Tag"] = "noindex" if current_app.config["PUBLIC_NOINDEX"] else "all"
     return resp
 
 
@@ -425,7 +412,6 @@ def add_comment(user, note_id):
 
 
 @bp.patch("/notes/<note_id>/comments/<int:cid>")
-@bp.put("/notes/<note_id>/comments/<int:cid>")
 @login_required
 @requires_module("comments")
 def edit_comment(user, note_id, cid):
@@ -433,6 +419,7 @@ def edit_comment(user, note_id, cid):
     c = _get_comment(note, cid)
     perm = note.permission_for(user)
     data = request.get_json(silent=True) or {}
+    now = utcnow()
     if "body" in data:
         if c.user_id != user.id:
             raise APIError("Only the author can edit this comment", 403)
@@ -443,8 +430,10 @@ def edit_comment(user, note_id, cid):
     if "resolved" in data:
         if perm not in ("owner", "edit"):
             raise APIError("Only the owner or editors can resolve comments", 403)
-        c.resolved = bool(data["resolved"])
-    c.updated_at = utcnow()
+        if c.resolved != bool(data["resolved"]):
+            c.resolved = not c.resolved
+            _touch(note, now)  # so other devices see the new comment_count on their next sync
+    c.updated_at = now
     db.session.commit()
     return jsonify(c.to_dict(user, perm))
 
@@ -474,11 +463,14 @@ def remove_comment(user, note, cid):
 
 
 # ---- link previews for crawlers (Open Graph) -------------------------------
+# A crawler asks for everyone who will see the preview, in no language of its own. So it is made of the owner's words only:
+# titles, names and text, nothing like "3 notes by".
 
 from html import escape as _esc  # noqa: E402
 
 IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
 SITE = "Cloud Notepad"
+OG_TITLES = 6  # more than fit in a preview
 
 
 def _abs_image(content):
@@ -494,36 +486,37 @@ def _abs_image(content):
     return None
 
 
-def _og_page(title, description, url, og_type="website", image=None, status=200):
+def _og_page(title, description="", url="", og_type="website", image=None, status=200):
     desc = " ".join((description or "").split())
     if len(desc) > 160:
         desc = desc[:159].rstrip() + "…"
     t, d, u = _esc(title), _esc(desc), _esc(url)
     meta = [
-        f'<meta name="description" content="{d}">',
         f'<meta property="og:title" content="{t}">',
-        f'<meta property="og:description" content="{d}">',
         f'<meta property="og:type" content="{og_type}">',
         f'<meta property="og:url" content="{u}">',
         f'<meta property="og:site_name" content="{SITE}">',
         f'<meta name="twitter:card" content="{"summary_large_image" if image else "summary"}">',
         f'<meta name="twitter:title" content="{t}">',
-        f'<meta name="twitter:description" content="{d}">',
     ]
+    if desc:
+        meta += [f'<meta {name} content="{d}">' for name in ('name="description"', 'property="og:description"',
+                                                             'name="twitter:description"')]
     if image:
         meta += [f'<meta property="og:image" content="{_esc(image)}">',
                  f'<meta name="twitter:image" content="{_esc(image)}">']
-    html = ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+    html = ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
             f"<title>{t}</title>" + "".join(meta) + f'<link rel="canonical" href="{u}">'
             + f'</head><body><h1>{t}</h1><p>{d}</p><p><a href="{u}">{u}</a></p></body></html>')
     resp = current_app.response_class(html, status=status, mimetype="text/html")
     resp.headers["Cache-Control"] = "public, max-age=60"
+    if current_app.config["PUBLIC_NOINDEX"]:
+        resp.headers["X-Robots-Tag"] = "noindex"
     return resp
 
 
 def _og_not_found():
-    return _og_page(f"Not found · {SITE}", "This page doesn't exist or is no longer public.",
-                    current_app.config["FRONTEND_URL"], status=404)
+    return _og_page(SITE, url=current_app.config["FRONTEND_URL"], status=404)
 
 
 def _og_guard(fn):
@@ -552,9 +545,8 @@ def _name(u):
 @_og_guard
 def og_user(username):
     u = _public_user(username, og=True)
-    n = u.notebooks.count()
-    return _og_page(f"{_name(u)} · {SITE}", f"{n} public notebook{'s' if n != 1 else ''} by {_name(u)}",
-                    _front(f"/u/{u.username}"))
+    books = u.notebooks.order_by(Notebook.published_at.desc()).limit(OG_TITLES)
+    return _og_page(f"{_name(u)} · {SITE}", " · ".join(nb.title for nb in books), _front(f"/u/{u.username}"))
 
 
 @bp.get("/public/og/u/<username>/<slug>")
@@ -562,9 +554,11 @@ def og_user(username):
 def og_notebook(username, slug):
     u = _public_user(username, og=True)
     nb = _public_nb(u, slug)
-    count = _in_notebook(nb).count()
-    desc = nb.description.strip() or f"{count} note{'s' if count != 1 else ''}"
-    return _og_page(f"{nb.title} · by {_name(u)}", desc, _front(f"/u/{u.username}/{nb.slug}"))
+    desc = nb.description.strip()
+    if not desc:
+        notes = _in_notebook(nb).filter(Note.title != "").order_by(Note.edited_at.desc()).limit(OG_TITLES)
+        desc = " · ".join(n.title for n in notes)
+    return _og_page(f"{nb.title} · {_name(u)}", desc, _front(f"/u/{u.username}/{nb.slug}"))
 
 
 @bp.get("/public/og/u/<username>/<slug>/<note_id>")
@@ -576,6 +570,6 @@ def og_note(username, slug, note_id):
     note = _in_notebook(nb).filter(Note.id == note_id.lower()).first()
     if note is None:
         raise APIError("Not found", 404)
-    return _og_page(note.title or "Untitled note", plain_snippet(note.content, 200, " "),
+    return _og_page(note.title or f"{nb.title} · {_name(u)}", plain_snippet(note.content, 200, " "),
                     _front(f"/u/{u.username}/{nb.slug}/{note.id}"), og_type="article",
                     image=_abs_image(note.content))

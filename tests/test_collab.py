@@ -3,6 +3,10 @@ import uuid
 
 import pytest
 
+from app.services import notes as svc
+from app.utils import APIError, parse_dt
+
+from .acting import as_person, rename_label, restore_version
 from .conftest import login
 
 
@@ -49,6 +53,9 @@ def test_collaboration(client, user_h):
     assert r.status_code == 201
     client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "carol", "permission": "view"})
     assert client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "nobody"}).status_code == 404
+    # (the web app tells a person who isn't there from a note that isn't there yet)
+    assert client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "nobody"}).get_json()["code"] == "no_user"
+    assert "code" not in client.post("/api/notes/not-sent-yet/collaborators", headers=user_h, json={"username": "bob"}).get_json()
 
     got = client.get(f"/api/notes?since={since_bob}", headers=bob_h).get_json()["notes"]
     assert got[0]["id"] == n["id"] and got[0]["permission"] == "edit" and got[0]["owner_name"] == "alice"
@@ -133,25 +140,16 @@ def test_collaborators_organise_shared_notes_their_own_way(app, client, user_h):
     assert client.get("/api/notes?tag=Mine", headers=user_h).get_json()["notes"] == []
     assert client.get("/api/notes?archived=false", headers=bob_h).get_json()["notes"] == []
     assert [x["id"] for x in client.get("/api/notes?archived=false", headers=user_h).get_json()["notes"]] == [nid]
-    assert {"name": "Mine", "count": 1} in client.get("/api/tags", headers=bob_h).get_json()["tags"]
+    assert ("Mine", 1) in as_person(client, bob_h, svc.labels)
     # Text edits still reach the owner.
     client.put(f"/api/notes/{nid}", headers=bob_h, json={"content": "v2", "tags": ["Mine"]})
     assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["content"] == "v2"
-    # Bulk organise actions change only the caller's settings.
-    r = client.post("/api/notes/bulk", headers=bob_h, json={"ids": [nid], "action": "unpin"}).get_json()
-    assert r["errors"] == [] and r["notes"][0]["pinned"] is False
-    client.post("/api/notes/bulk", headers=user_h, json={"ids": [nid], "action": "pin"})
-    assert client.get(f"/api/notes/{nid}", headers=bob_h).get_json()["pinned"] is False
-    assert client.get(f"/api/notes/{nid}", headers=user_h).get_json()["pinned"] is True
-    r = client.post("/api/notes/bulk", headers=bob_h, json={"ids": [nid], "action": "delete"}).get_json()
-    assert r["errors"][0]["status"] == 403
     # Renaming a label renames bob's own label on the shared note.
-    assert client.post("/api/tags/rename", headers=bob_h, json={"from": "Mine", "to": "Ours"}).get_json()["updated"] == 1
+    assert rename_label(client, bob_h, "Mine", "Ours")["notes"] == 1
     assert client.get(f"/api/notes/{nid}", headers=bob_h).get_json()["tags"] == ["Ours"]
     # Direct edits (as AI apps make): personal fields are allowed, owner-only ones refused with a reason.
     from app.extensions import db
     from app.models import Note, User
-    from app.services import notes as svc
     from app.utils import APIError
     with app.app_context():
         bob = User.query.filter_by(username="bob").first()
@@ -183,9 +181,9 @@ def test_view_only_collaborator_settings_and_reminders(app, client, user_h):
     assert r.status_code == 200
     got = r.get_json()
     assert got["pinned"] is True and got["tags"] == ["Reading"] and got["content"] == "x"
-    cal = client.get("/api/calendar", headers=carol_h).get_json()
-    assert [x["id"] for x in cal["reminders"]] == [nid]
-    assert client.get("/api/calendar", headers=user_h).get_json()["reminders"] == []
+    at = parse_dt(soon)
+    assert [x.id for x in as_person(client, carol_h, lambda user: svc.reminders_between(user, at, at))] == [nid]
+    assert as_person(client, user_h, lambda user: svc.reminders_between(user, at, at)) == []
     with app.app_context():
         assert send_due_reminders() == 1
         assert send_due_reminders() == 0
@@ -233,14 +231,17 @@ def test_old_versions_of_a_shared_note(app, client, user_h):
     assert versions(people["bob"]) == {k: everything[k] for k in ("the offer, sent", "the offer")}
     private = f"{url}/versions/{everything['salary 90k, private']}"
     assert client.get(private, headers=people["bob"]).status_code == 404
-    assert client.post(f"{private}/restore", headers=people["bob"]).status_code == 404
+    with pytest.raises(APIError, match="not found"):
+        restore_version(client, people["bob"], n["id"], everything["salary 90k, private"])
     sent = f"{url}/versions/{everything['the offer, sent']}"
-    assert client.post(f"{sent}/restore", headers=people["bob"]).get_json()["content"] == "the offer, sent"
+    assert restore_version(client, people["bob"], n["id"], everything["the offer, sent"])["content"] == "the offer, sent"
     for path in (f"{url}/versions", f"{url}/versions?brief=1", sent):
         assert client.get(path, headers=people["carol"]).status_code == 403
-    assert client.post(f"{sent}/restore", headers=people["carol"]).status_code == 403
+    with pytest.raises(APIError) as e:
+        restore_version(client, people["carol"], n["id"], everything["the offer, sent"])
+    assert e.value.status == 403
     assert client.get(private, headers=user_h).get_json()["content"] == "salary 90k, private"
-    assert client.post(f"{private}/restore", headers=user_h).get_json()["content"] == "salary 90k, private"
+    assert restore_version(client, user_h, n["id"], everything["salary 90k, private"])["content"] == "salary 90k, private"
     # Taken away and added again: from then on.
     bob_id = next(c["user_id"] for c in client.get(f"{url}/collaborators", headers=user_h).get_json()["collaborators"]
                   if c["username"] == "bob")

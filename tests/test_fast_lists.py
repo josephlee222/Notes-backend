@@ -43,13 +43,9 @@ def test_note_dicts_match_to_dict(app, client, user_h):
         assert {d["permission"] for d in note_dicts(q, None)} == {"owner"}
         db.session.rollback()
 
-    # The endpoints that use it still answer the same shapes.
+    # The endpoint that uses it still answers the same shape.
     full = client.get("/api/notes?include_deleted=true", headers=user_h).get_json()
     assert len(full["notes"]) == 7 and full["server_time"].endswith("Z")
-    trash = client.get("/api/trash", headers=user_h).get_json()
-    assert [n["title"] for n in trash["notes"]] == ["n4"] and trash["notes"][0]["purge_at"].endswith("Z")
-    cal = client.get("/api/calendar?from=2029-12-01T00:00:00Z&to=2030-02-01T00:00:00Z", headers=user_h).get_json()
-    assert [n["title"] for n in cal["reminders"]] == ["n2"]
 
 
 def test_json_provider_keeps_flask_formats(app):
