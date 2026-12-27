@@ -433,6 +433,7 @@ def edit_comment(user, note_id, cid):
     c = _get_comment(note, cid)
     perm = note.permission_for(user)
     data = request.get_json(silent=True) or {}
+    now = utcnow()
     if "body" in data:
         if c.user_id != user.id:
             raise APIError("Only the author can edit this comment", 403)
@@ -443,8 +444,10 @@ def edit_comment(user, note_id, cid):
     if "resolved" in data:
         if perm not in ("owner", "edit"):
             raise APIError("Only the owner or editors can resolve comments", 403)
-        c.resolved = bool(data["resolved"])
-    c.updated_at = utcnow()
+        if c.resolved != bool(data["resolved"]):
+            c.resolved = not c.resolved
+            _touch(note, now)  # so other devices see the new comment_count on their next sync
+    c.updated_at = now
     db.session.commit()
     return jsonify(c.to_dict(user, perm))
 

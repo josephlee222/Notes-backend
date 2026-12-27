@@ -241,8 +241,8 @@ class Note(db.Model):
             "permission": self.permission_for(viewer) if viewer else "owner",
             "collaborator_count": (self._pre["count"] if getattr(self, "_pre", None) is not None
                                    else self.collaborators.count()),
-            "comment_count": (self._pre.get("comments", 0) if getattr(self, "_pre", None) is not None
-                              else self.comments.filter(NoteComment.deleted_at.is_(None)).count()),
+            **comment_fields(self._pre["comments"] if getattr(self, "_pre", None) is not None
+                             else comment_counts([self.id]).get(self.id)),
             "archived": mine.archived,
             "color": mine.color,
             "is_template": self.is_template,
@@ -548,24 +548,40 @@ def prefetch_notes(notes, viewer):
     if not notes:
         return notes
     ids = [n.id for n in notes]
-    counts, mine, comments = {}, {}, {}
+    counts, mine = {}, {}
     for chunk in (ids[i:i + 500] for i in range(0, len(ids), 500)):
         counts.update(dict(db.session.query(NoteCollaborator.note_id, db.func.count())
                            .filter(NoteCollaborator.note_id.in_(chunk)).group_by(NoteCollaborator.note_id).all()))
-        comments.update(dict(db.session.query(NoteComment.note_id, db.func.count())
-                             .filter(NoteComment.note_id.in_(chunk), NoteComment.deleted_at.is_(None))
-                             .group_by(NoteComment.note_id).all()))
         if viewer is not None:
             mine.update({c.note_id: c for c in NoteCollaborator.query.filter(
                 NoteCollaborator.note_id.in_(chunk), NoteCollaborator.user_id == viewer.id)})
     owner_ids = {n.user_id for n in notes}
     if owner_ids:
         User.query.filter(User.id.in_(owner_ids)).all()  # warm the identity map for n.user
+    comments = comment_counts(ids)
     for n in notes:
         c = mine.get(n.id)
-        n._pre = {"count": counts.get(n.id, 0), "perm": c.permission if c else None, "comments": comments.get(n.id, 0),
+        n._pre = {"count": counts.get(n.id, 0), "perm": c.permission if c else None, "comments": comments.get(n.id),
                   "viewer_id": viewer.id if viewer is not None else None, "mine": c}
     return notes
+
+
+def comment_counts(ids):
+    """{note id: (comments still open, those and the resolved ones)}, for the notes that have any."""
+    out = {}
+    for chunk in (ids[i:i + 500] for i in range(0, len(ids), 500)):
+        for note_id, still_open, total in db.session.query(
+                NoteComment.note_id, db.func.sum(db.case((NoteComment.resolved, 0), else_=1)), db.func.count()).filter(
+                NoteComment.note_id.in_(chunk), NoteComment.deleted_at.is_(None)).group_by(NoteComment.note_id):
+            out[note_id] = still_open, total
+    return out
+
+
+def comment_fields(counts):
+    """What a note's dict says about its comments. comment_count is what people see as a number: resolved ones are done
+    with. comment_total tells whether there is anything to look at at all."""
+    still_open, total = counts or (0, 0)
+    return {"comment_count": still_open, "comment_total": total}
 
 
 class NoteComment(db.Model):

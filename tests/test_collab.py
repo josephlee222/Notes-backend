@@ -49,6 +49,9 @@ def test_collaboration(client, user_h):
     assert r.status_code == 201
     client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "carol", "permission": "view"})
     assert client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "nobody"}).status_code == 404
+    # (the web app tells a person who isn't there from a note that isn't there yet)
+    assert client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "nobody"}).get_json()["code"] == "no_user"
+    assert "code" not in client.post("/api/notes/not-sent-yet/collaborators", headers=user_h, json={"username": "bob"}).get_json()
 
     got = client.get(f"/api/notes?since={since_bob}", headers=bob_h).get_json()["notes"]
     assert got[0]["id"] == n["id"] and got[0]["permission"] == "edit" and got[0]["owner_name"] == "alice"

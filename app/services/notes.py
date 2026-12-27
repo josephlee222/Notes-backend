@@ -403,8 +403,10 @@ def set_comment_resolved(user, note, comment_id, resolved):
         raise APIError("Comment not found", 404)
     if note.permission_for(user) not in ("owner", "edit"):
         raise APIError("Only the owner or editors can resolve comments", 403)
+    now = utcnow()
     c.resolved = bool(resolved)
-    c.updated_at = utcnow()
+    c.updated_at = now
+    note.synced_at = now  # as for a new one
     db.session.commit()
     return c
 
@@ -424,7 +426,9 @@ def add_collaborator(user, note, username, permission="edit"):
     write_lock(note)  # the same person added twice at once is added once
     other = find_user(username)
     if other is None or not other.is_active:
-        raise APIError("User not found", 404)
+        err = APIError("User not found", 404)
+        err.code = "no_user"  # (not to be taken for a note that isn't here yet)
+        raise err
     if other.id == user.id:
         raise APIError("You already own this note", 400)
     now = utcnow()
