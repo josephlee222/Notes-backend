@@ -30,7 +30,7 @@ pip install pytest && pytest -q
 | `ALLOW_REGISTRATION` | `true` | Public sign-up on/off. |
 | `CORS_ORIGINS` | `https://notes.cat2.link,http://localhost:5173` | Comma-separated. |
 | `PUBLIC_URL` | derived from request | Base for absolute image URLs, e.g. `https://notes-api.cat2.link`. |
-| `JWT_EXPIRES_DAYS` | `30` | |
+| `JWT_EXPIRES_DAYS` | `30` | A device is signed out when it hasn't been used for this long. |
 | `MAX_UPLOAD_MB` | `25` | |
 | `DEFAULT_STORAGE_QUOTA_MB` | `100` | Image quota for new users; `0` = unlimited. |
 | `FRONTEND_URL` | `https://notes.cat2.link` | Used for share links (`/s/<share_id>`). |
@@ -229,7 +229,7 @@ every language. New passwords: at least 8 chars.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/auth/me` | | `user` |
+| GET | `/api/auth/me` | | `user`, with a new `token` to use from now on when the request's own is over 7 days old: only a device nobody uses for `JWT_EXPIRES_DAYS` is signed out |
 | PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?, push_endpoint?}` | `user` |
 | DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data. People its notes were shared with get `revoked: true` for them at their next sync (the same when an admin deletes it) |
 | POST | `/api/auth/logout-all` | `{keep_current?: true, push_endpoint?}` | `{ok, token?}`: signs out every other device |

@@ -1,5 +1,8 @@
+import time
+from datetime import timedelta
+
 from flask import Blueprint, current_app, jsonify, request
-from flask_jwt_extended import create_access_token
+from flask_jwt_extended import create_access_token, get_jwt
 
 from . import locked, modules
 from .accounts import delete_account
@@ -11,9 +14,22 @@ from .utils import (NAME_MAX, APIError, check_rate_limit, clear_attempts, defaul
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
+RENEW_AFTER = timedelta(days=7)
+
 
 def new_token(user):
     return create_access_token(identity=str(user.id), additional_claims={"tv": user.token_version or 0})
+
+
+def _renewed_token():
+    """A new token in place of this request's when that is a week old, so that only a device nobody uses for
+    JWT_EXPIRES_DAYS is signed out. It keeps the version it was made with (tv): after "Sign out other devices" or a new
+    password, a renewed token is as useless as the one it came from, also when both happen at the same moment."""
+    old = get_jwt()
+    after = min(RENEW_AFTER, current_app.config["JWT_ACCESS_TOKEN_EXPIRES"] / 2)
+    if time.time() - old["iat"] < after.total_seconds():
+        return None
+    return create_access_token(identity=old["sub"], additional_claims={"tv": old.get("tv", 0)})
 
 
 def _token_response(user, status=200):
@@ -79,7 +95,9 @@ def _me(user):
 @bp.get("/me")
 @login_required
 def me(user):
-    return jsonify(_me(user))
+    out = _me(user)
+    token = _renewed_token()
+    return jsonify({**out, "token": token} if token else out)
 
 
 @bp.put("/me")
