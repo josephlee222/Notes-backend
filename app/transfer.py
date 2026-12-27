@@ -8,16 +8,22 @@ import zipfile
 
 import yaml
 from flask import Blueprint, current_app, jsonify, request, send_file
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from .extensions import db
 from .live import MAX_CONTENT
 from .models import Image, Note, iso, utcnow
-from .notes import clean_tags, fold_folder
+from .notes import COLORS_MAX, clean_tags, fold_folder
 from .utils import APIError, login_required, parse_dt
 
 bp = Blueprint("transfer", __name__, url_prefix="/api")
 
-FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.S)
+FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+# What this app writes there, also in the web app (src/backup/noteFile.js). Anything else belongs to the note's text.
+SETTINGS = {"id", "title", "tags", "folder", "pinned", "archived", "color", "is_template", "locked", "shared_by",
+            "reminder_at", "created_at", "edited_at", "updated_at"}
+INFO = "notes.json"  # says that a zip is an export of this app
+LEFT_OUT = "left-out.txt"
 UPLOAD_LINK = re.compile(r"/uploads/((?:[\w-]+\.)+\w+)")
 MAX_IMPORT_NOTES = 5000
 # What a zip may hold, so a small file can't unpack into more than the server can take.
@@ -39,23 +45,34 @@ def export_notes(user):
     used = set()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         notes = Note.query.filter(Note.user_id == user.id, Note.deleted_at.is_(None)).all()
+        locked = [n for n in notes if n.encrypted]
         for n in notes:
+            if n.encrypted:
+                continue
             meta = {
-                "id": n.id, "title": n.title, "tags": n.tags, "folder": n.folder, "pinned": n.pinned,
+                "id": n.id, "title": n.title, "tags": fold_folder(n.tags, n.folder), "pinned": n.pinned,
+                "archived": n.archived, "is_template": n.is_template,
                 "created_at": iso(n.created_at), "updated_at": iso(n.updated_at),
                 "edited_at": iso(n.edited_at or n.updated_at),
             }
+            if n.color:
+                meta["color"] = n.color
             if n.reminder_at:
                 meta["reminder_at"] = iso(n.reminder_at)
             name = f"{_slug(n.title)}.md"
             i = 1
-            while name in used:
+            while name.lower() in used:
                 i += 1
                 name = f"{_slug(n.title)}-{i}.md"
-            used.add(name)
-            body = "---\n" + yaml.safe_dump(meta, allow_unicode=True, sort_keys=False) + "---\n\n" + (n.content or "")
-            folder = f"notes/{_slug(n.folder)}/" if n.folder else "notes/"
-            zf.writestr(folder + name, body)
+            used.add(name.lower())
+            settings = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False, width=float("inf"))
+            body = f"---\n{settings}---\n{n.content or ''}"
+            zf.writestr(f"notes/{name}", body)
+        zf.writestr(INFO, json.dumps({"app": "Cloud Notepad", "version": 1, "exported_at": iso(utcnow())}, indent=2))
+        if locked:
+            names = "".join(f"- Locked note {n.id}, last edited {iso(n.edited_at or n.updated_at)}\n" for n in locked)
+            zf.writestr(LEFT_OUT, "Locked notes are not in this export, because the server can't read them. To save them "
+                                  f"too, unlock them in the app and export there: Settings, Export notes.\n\n{names}")
         upload_dir = current_app.config["UPLOAD_FOLDER"]
         for img in user.images:
             path = os.path.join(upload_dir, img.filename)
@@ -84,22 +101,45 @@ def _date(loader, node):
 _FrontMatter.add_constructor("tag:yaml.org,2002:timestamp", _date)
 
 
+def _others(block):
+    """The lines of a front matter that aren't settings of this app, as they are written."""
+    out, keep = [], False
+    for line in block.splitlines():
+        key = re.match(r"([^\s#-][^:]*):(?:\s|$)", line)
+        if key:
+            keep = key[1].strip("\"' ") not in SETTINGS
+        if keep:
+            out.append(line)
+    return out
+
+
 def _parse_md(text, filename):
-    meta = {}
+    """(its settings, title, text) of a file. A file of this app gives back exactly the text the note had."""
+    meta, ours = {}, False
     m = FRONT_MATTER.match(text)
     if m:
         try:
-            meta = yaml.load(m.group(1), Loader=_FrontMatter) or {}
-            if not isinstance(meta, dict):
-                meta = {}
+            meta = yaml.load(m.group(1), Loader=_FrontMatter)
         except (yaml.YAMLError, ValueError, RecursionError):  # ValueError: a date like 2024-02-31
-            meta = {}
-        text = text[m.end():].lstrip("\n")
+            meta = None
+        if not isinstance(meta, dict):  # not settings after all, but text between two lines
+            meta, m = {}, None
+    if m:
+        ours = "created_at" in meta and "updated_at" in meta
+        others = _others(m.group(1))
+        text = text[m.end():]
+        # Most apps put an empty line under the settings, as this one did while it still wrote folders.
+        if not ours:
+            text = text.lstrip("\r\n")
+        elif "folder" in meta:
+            text = text.removeprefix("\n")
+        if others:
+            text = "\n".join(["---", *others, "---", "" if ours else "\n"]) + text
     title = meta.get("title")
-    if not title or isinstance(title, (list, dict)):
+    if isinstance(title, (list, dict)) or not (title or (ours and "title" in meta)):
         h = re.match(r"\s*#\s+(.+)", text)
         title = h.group(1).strip() if h else os.path.splitext(os.path.basename(filename))[0]
-    return meta, str(title)[:255], text
+    return meta, str(title or "")[:255], text
 
 
 def _import_one(user, meta, title, content, now):
@@ -119,7 +159,9 @@ def _import_one(user, meta, title, content, now):
             return None
     note = Note(
         id=note_id or str(uuid.uuid4()), user_id=user.id, title=title, content=content,
-        pinned=bool(meta.get("pinned", False)),
+        pinned=bool(meta.get("pinned", False)), archived=meta.get("archived") is True,
+        is_template=meta.get("is_template") is True,
+        color=(meta["color"].strip()[:COLORS_MAX] or None) if isinstance(meta.get("color"), str) else None,
         created_at=min(_dt("created_at") or now, now), updated_at=now, synced_at=now,
         edited_at=min(_dt("edited_at") or _dt("updated_at") or now, now),  # exports from before Dec 2026 have no edited_at
     )
@@ -194,36 +236,54 @@ def _import_batch(user, parsed):
     return len(parsed)
 
 
+def _once_locked(parsed):
+    """The titles of notes that were locked where they come from. Only the app has the key to lock them again."""
+    return [title for meta, title, _ in parsed if meta.get("locked") is True]
+
+
 @bp.post("/import")
 @login_required
 def import_notes(user):
-    file = request.files.get("file")
+    try:
+        file = request.files.get("file")
+    except RequestEntityTooLarge:
+        limit = current_app.config["MAX_CONTENT_LENGTH"] // (1024 * 1024)
+        raise APIError(f"A file to import can be up to {limit} MB. Import a larger one in the app: Settings, Import "
+                       "notes", 413)
     if file is None or not file.filename:
         raise APIError("No file provided (use multipart field 'file')")
     name = file.filename.lower()
     data = file.read()
-    count, skipped = 0, []
+    count, skipped, opened = 0, [], []
     if name.endswith(".zip"):
         zf, infos = _open_zip(data)
         renames = _import_images(user, zf, infos, skipped)
+        own = any(i.filename == INFO for i in infos)
+        # The web app's exports have the pictures and files in files/. Only the web app puts those back.
+        skipped += [i.filename for i in infos if own and i.filename.startswith("files/")]
         texts = [i for i in infos if i.filename.lower().endswith((".md", ".markdown", ".txt"))
-                 and not i.filename.startswith("images/")]
+                 and not i.filename.startswith(("images/", "__MACOSX/"))  # (the second: what macOS adds for itself)
+                 and not (own and (i.filename == LEFT_OUT or i.filename.startswith("files/")))]
         for start in range(0, min(len(texts), MAX_IMPORT_NOTES), IMPORT_BATCH):
             parsed = []
             for info in texts[start:min(start + IMPORT_BATCH, MAX_IMPORT_NOTES)]:
                 body = _entry(zf, info, MAX_CONTENT * 4)
-                text = body.decode("utf-8", errors="replace") if body is not None else None
+                text = body.decode("utf-8-sig", errors="replace") if body is not None else None
                 if text is None or len(text) > MAX_CONTENT:
                     skipped.append(info.filename)
                     continue
                 text = UPLOAD_LINK.sub(lambda m: "/uploads/" + renames.get(m[1], m[1]), text)
                 parsed.append(_parse_md(text, info.filename))
             count += _import_batch(user, parsed)
+            opened += _once_locked(parsed)
     elif name.endswith((".md", ".markdown", ".txt")):
-        text = data.decode("utf-8", errors="replace")
+        text = data.decode("utf-8-sig", errors="replace")
         if len(text) > MAX_CONTENT:
             raise APIError("Note is too long", 413)
-        count = _import_batch(user, [_parse_md(text, file.filename)])
+        parsed = [_parse_md(text, file.filename)]
+        count = _import_batch(user, parsed)
+        opened = _once_locked(parsed)
     else:
         raise APIError("Upload a .zip export or a .md file", 415)
-    return jsonify({"imported": count, **({"skipped": skipped[:100]} if skipped else {})})
+    return jsonify({"imported": count, **({"skipped": skipped[:100]} if skipped else {}),
+                    **({"not_locked": opened[:100]} if opened else {})})

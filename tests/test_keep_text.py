@@ -161,6 +161,9 @@ def test_deleted_forever_leaves_nothing_of_the_note(app, client, user_h, how):
         n.ocr_text, n.image_sizes_json, n.created_by_app = "secret", '{"secret.png":[1,1]}', "Secret app"
         n.reminder_sent_at = n.settings_at = utcnow()
         n.saves_json, n.folder = '["secret"]', "secret"
+        # A new column needs a value here, or this test wouldn't notice that purge() leaves it.
+        empty = {c.key for c in db.inspect(Note).column_attrs if getattr(n, c.key) in (None, "", False, "[]")}
+        assert empty == {"deleted_at", "purged", "locked", "encrypted"}
         db.session.commit()
     client.delete(url, headers=user_h)
     if how == "permanent":
@@ -172,7 +175,7 @@ def test_deleted_forever_leaves_nothing_of_the_note(app, client, user_h, how):
         client.delete("/api/trash", headers=user_h)
     with app.app_context():
         n = db.session.get(Note, nid)
-        # What is left is what tells other devices that the note is gone. (A new column has to be cleared too, or join these.)
+        # What is left is what tells other devices that the note is gone. (purge() clears a new column too, or it joins these.)
         kept = {c.key: getattr(n, c.key) for c in db.inspect(Note).column_attrs}
         kept = {k: v for k, v in kept.items() if v not in (None, "", False, "[]")}
         assert set(kept) == {"id", "user_id", "created_at", "updated_at", "edited_at", "synced_at", "deleted_at", "purged"}

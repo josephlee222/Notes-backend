@@ -13,6 +13,7 @@ from .labels import MAX_LABEL, has_label, labelled, under
 from .models import Note, NoteComment, Notebook, iso, prefetch_notes, utcnow
 from .notes import WIKI_LINK, _accessible_query, _get_note, _touch, mine_col, with_personal
 from .modules import enabled as modules_enabled, requires_module
+from .services.plain import plain_snippet, without_addresses, without_front_matter
 from .utils import APIError, client_ip, find_user, login_required, parse_dt
 
 bp = Blueprint("social", __name__, url_prefix="/api")
@@ -287,20 +288,17 @@ def _public_user_dict(u):
     return {"username": u.username, "display_name": u.display_name or u.username}
 
 
-def _excerpt(content, n=240):
-    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", content or "")          # images
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)                # links -> text
-    text = re.sub(r"\[\[([^\]|]*)(?:\|([^\]]*))?\]\]", lambda m: m.group(2) or m.group(1), text)
-    text = re.sub(r"[#>*_`~|-]+", " ", text)
-    text = " ".join(text.split())
-    return text[:n] + ("…" if len(text) > n else "")
-
-
 def _preview(content, max_chars=600, max_lines=10):
-    """Raw markdown cut to the first ~600 characters or 10 lines."""
-    lines = (content or "").splitlines()[:max_lines]
-    text = "\n".join(lines)
-    return text[:max_chars]
+    """The first lines of a note, about 600 characters at most, for the web app to draw as a card. Markdown still, but
+    without the addresses of links and pictures, which can be longer than all the text, and cut between two words."""
+    out, room = [], max_chars
+    for line in without_front_matter(content or "").lstrip("\n").split("\n", max_lines)[:max_lines]:
+        line = without_addresses(line)
+        out.append(line if len(line) <= room else line[:room].rpartition(" ")[0] or line[:room])
+        room -= len(line) + 1
+        if room <= 0:
+            break
+    return "\n".join(out)
 
 
 def _public_response(payload):
@@ -354,7 +352,7 @@ def public_notebook(username, slug):
     return _public_response({
         "user": _public_user_dict(u),
         "notebook": {k: v for k, v in _nb_dict(nb, count=len(notes)).items() if k != "id"},
-        "notes": [{"id": n.id, "title": n.title, "excerpt": _excerpt(n.content), "preview": _preview(n.content),
+        "notes": [{"id": n.id, "title": n.title, "excerpt": plain_snippet(n.content, 240, " "), "preview": _preview(n.content),
                    "tags": _public_labels(n, nb), "updated_at": iso(n.edited_at or n.updated_at)} for n in notes],
         "label_colors": colors_under(u, nb.label),
     })
@@ -578,6 +576,6 @@ def og_note(username, slug, note_id):
     note = _in_notebook(nb).filter(Note.id == note_id.lower()).first()
     if note is None:
         raise APIError("Not found", 404)
-    return _og_page(note.title or "Untitled note", _excerpt(note.content, 200),
+    return _og_page(note.title or "Untitled note", plain_snippet(note.content, 200, " "),
                     _front(f"/u/{u.username}/{nb.slug}/{note.id}"), og_type="article",
                     image=_abs_image(note.content))

@@ -45,7 +45,7 @@ def _has_words(viewer, tags, words):
     from .. import search_index as index
 
     def scanned(word):
-        return db.or_(index.contains(Note.title, word), index.contains(Note.content, word),
+        return db.or_(index.contains(Note.title, word), index.text_contains(Note.content, word),
                       index.contains(tags, index.as_stored(word)), index.contains(Note.ocr_text, word))
 
     # Words of 3+ characters go through the full-text index when there is one; shorter ones (and every word without
@@ -484,11 +484,11 @@ def save_upload(user, stream, original_name, allow_files=False):
 
     allow_files: also accept any other file (a PDF, document, archive...) as an attachment.
     """
-    from ..thumbs import measure, open_picture
-    from ..uploads import ALLOWED_FORMATS, AUDIO_TYPES, file_type, sniff_audio
-    head = stream.read(16)
+    from ..thumbs import MIME_TYPES, measure, open_picture
+    from ..uploads import ALLOWED_FORMATS, ATTACHED_FORMATS, AUDIO_TYPES, HEAD_BYTES, file_type, sound_in
+    head = stream.read(HEAD_BYTES)
     stream.seek(0)
-    audio_ext = sniff_audio(head)
+    audio_ext = sound_in(head, original_name, allow_files)
     if audio_ext:
         ext, mime = audio_ext, AUDIO_TYPES[audio_ext]
     else:
@@ -501,8 +501,9 @@ def save_upload(user, stream, original_name, allow_files=False):
             except Exception:
                 fmt = None
             stream.seek(0)
-        if fmt in ALLOWED_FORMATS:
-            ext, mime = ALLOWED_FORMATS[fmt]
+        formats = ATTACHED_FORMATS if allow_files else ALLOWED_FORMATS
+        if fmt in formats:
+            ext, mime = formats[fmt]
         elif allow_files:
             ext, mime = file_type(original_name, head)
         elif fmt:
@@ -523,17 +524,18 @@ def save_upload(user, stream, original_name, allow_files=False):
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, filename)
     write_upload(stream, path)
-    dims = measure(path) if mime.startswith("image/") else None
+    picture = mime in MIME_TYPES
+    dims = measure(path) if picture else None
     img = Image(
         id=image_id, user_id=user.id, filename=filename,
         original_name=os.path.basename(original_name or filename)[:255], mime_type=mime,
         size=os.path.getsize(path),
         width=dims[0] if dims else None, height=dims[1] if dims else None,
-        ocr_status="pending" if (mime.startswith("image/") and current_app.config["OCR_ENABLED"]) else "skipped",
+        ocr_status="pending" if (picture and current_app.config["OCR_ENABLED"]) else "skipped",
     )
     db.session.add(img)
     db.session.commit()
-    if mime.startswith("image/"):
+    if picture:
         from ..thumbs import make_all_later
         make_all_later(img)  # resized copies for lists and previews, after the response
     return img
@@ -552,7 +554,7 @@ def save_base64_image(user, data_b64, filename):
         raise APIError("data is empty")
     from ..uploads import sniff_audio
     only_images = APIError("Only PNG, JPEG, GIF and WebP pictures can be uploaded here", 415)
-    if sniff_audio(raw[:16]):  # (a HEIC photo looks like one too)
+    if sniff_audio(raw):
         raise only_images  # before it is stored: save_upload takes sound files
     try:
         return save_upload(user, io.BytesIO(raw), filename or "image")

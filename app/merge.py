@@ -168,8 +168,44 @@ def _one_place(base, mine, theirs):
     return mine[:tp + delta] + ins + mine[t1 + delta:]
 
 
+# The editor used to write some characters as codes, **Agenda:&#x20;**&#x62;udget for **Agenda:** budget, and takes them
+# out when it writes a paragraph again; so does the clean-up of stored notes (services/clean_text.py).
+CODE = re.compile(r"&#x([0-9A-F]{1,5}|10[0-9A-F]{4});")
+
+
+def _bare(line):
+    """The same for a line with codes and without them: the characters themselves (but a line break), spaces after the marks
+    they stand at, _ as *, and no marks around nothing. All else counts: 2 * 3 isn't 23, and making a word bold is an edit."""
+    def spaces_last(m):
+        parts = m[0].split()
+        if len(parts) == 2 and parts[0] == parts[1][::-1]:
+            return " "
+        return "".join(parts) + ("" if parts == [m[0]] else " ")
+
+    line = CODE.sub(lambda m: m[0] if m[1] == "A" else chr(int(m[1], 16)), line)
+    return re.sub(r"[\s*~]+", spaces_last, line.replace("_", "*")).strip()
+
+
+def _without_codes(base, *texts):
+    """The texts to merge (what they started from first), with the lines whose codes are gone in one of them written like
+    that in all: nobody edited those, and they must not clash with a line someone did edit."""
+    known = dict.fromkeys(base.split("\n"))
+    written = [x for text in texts for x in text.split("\n") if x and not (x in known and CODE.search(x))]
+    clean = {_bare(x): x for x in sorted(written, key=lambda x: -len(CODE.findall(x)))}  # (the one with the fewest codes)
+    new = {}
+    for line in known:
+        if CODE.search(line):
+            whole = clean.get(_bare(line))
+            found = [whole] if whole else [clean.get(_bare(part)) for part in line.split("&#xA;")]  # (that was a line break)
+            if all(found):
+                new[line] = "\n".join(found)
+    return ["\n".join(new.get(x, x) for x in text.split("\n")) for text in (base, *texts)]
+
+
 def merge3(base, mine, theirs):
     base, mine, theirs = base or "", mine or "", theirs or ""
+    if base not in (mine, theirs) and CODE.search(base):
+        base, mine, theirs = _without_codes(base, mine, theirs)
     if theirs == base or mine == theirs:
         return mine
     if mine == base:

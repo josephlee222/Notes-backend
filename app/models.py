@@ -144,7 +144,8 @@ class Note(db.Model):
     content = db.Column(db.Text, nullable=False, default="")
     pinned = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
-    # The note's version: moves on with every change, a new pin or label included. People see edited_at.
+    # The note's version: moves on when the text or a setting of the owner changes, a new pin or label included (sharing
+    # and comments only move synced_at). People see edited_at.
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
     # When its title or text was last written in: what lists sort by and show.
     edited_at = db.Column(db.DateTime, nullable=True, default=utcnow)
@@ -283,6 +284,8 @@ class Image(db.Model):
     # Pixel size as displayed (after EXIF rotation). None: not measured yet; 0 x 0: not a readable image.
     width = db.Column(db.Integer, nullable=True)
     height = db.Column(db.Integer, nullable=True)
+    # When the nightly look at which files are used first found that nothing uses this one (app/file_uses.py).
+    orphaned_at = db.Column(db.DateTime, nullable=True)
 
 
 def new_share_id():
@@ -860,7 +863,7 @@ class McpToken(db.Model):
 
 
 class McpAudit(db.Model):
-    """One row per MCP tool call. Holds ids and counts, never a title, text, label or name (see guard.Refused)."""
+    """One row per MCP tool call that got as far as the tool. Holds ids and counts, never a title, text, label or name (see guard.Refused)."""
     __tablename__ = "mcp_audit"
     __table_args__ = (db.Index("ix_mcp_audit_grant_created", "grant_id", "created_at"),)
 

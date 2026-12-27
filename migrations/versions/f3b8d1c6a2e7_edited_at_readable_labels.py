@@ -1,6 +1,6 @@
 """When a note was last written in, labels stored as they are written, and what deleting left behind
 
-- notes.edited_at (when the title or text last changed, what lists show) and notes.settings_at (when a pin, label,
+- notes.edited_at (when the title or text last changed, what lists show) and notes.settings_at (when the
   colour or reminder last changed), so that organising a note no longer makes it look edited.
 - Labels are stored as they are written (\u4ed5\u4e8b, not its \\u codes), so they can be found and compared.
 - Notes that were deleted forever lose what was still kept of them: the encrypted text of locked ones, text read from

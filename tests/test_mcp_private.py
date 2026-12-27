@@ -390,8 +390,9 @@ def test_edits_say_that_a_note_is_public(client, user_h, bob_h, connect, recipes
     share(client, user_h, recipes, "bob", "edit")
     for ai, n in ((connect(user_h, NO_SHARE), recipes), (connect(bob_h), recipes), (connect(user_h), linked), (connect(user_h), private)):
         mark = f"\"{n['title']}\"" + " (this note is public)" * (n is not private)
-        assert f"Added to {mark} (updated_at" in ai("append_to_note", note_id=n["id"], text="three")
+        assert f"Added to {mark} (updated_at" in ai("append_to_note", note_id=n["id"], text="- [ ] tea\n\nthree")
         assert f"Replaced in {mark} (updated_at" in ai("replace_in_note", note_id=n["id"], find="three", replace="3")
+        assert ai("update_task", note_id=n["id"], text="tea", done=True).startswith(f"Line 2 of {mark} now reads")
         now = re.search(r"updated_at: (\S+)", ai("get_note", note_id=n["id"])).group(1)
         assert f"Saved {mark} (updated_at" in ai("update_note", note_id=n["id"], content="new", expected_updated_at=now)
         version = int(re.search(r"version (\d+)", ai("list_versions", note_id=n["id"])).group(1))

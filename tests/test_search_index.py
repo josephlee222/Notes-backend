@@ -1,6 +1,6 @@
 """Full-text search index (app/search_index.py): same results as the LIKE scan, kept current, self-repairing."""
 from app.extensions import db
-from app.search_index import ensure_search_index
+from app.search_index import as_written, ensure_search_index
 
 
 def _titles(client, h, q):
@@ -34,6 +34,28 @@ def test_index_matches_like_scan(app, client, user_h):
     assert without["garden"] == ["Garden plan", "Sprint review"]
     assert without["arden"] == ["Garden plan", "Sprint review"]
     assert without["50%"] == ["Quote test"]
+
+
+WRITTEN = {  # what the editor makes of a text, and what people look for when they read it
+    "Is 3\\*4 twelve?": ["3*4", "3\\*4", "*4"], "a\\_b\\_ and a_b": ["a_b_", "a_b", "b_"], "It costs \\$5, not US\\$50": ["$5", "US$5", "us$"],
+    "\\[x] done": ["[x]", "[x", "x]"], "12\\. December": ["12.", "2."], "R\\&D at 5\\<6": ["R&D", "5<6", "5<"], "a\\*b\\*c\\*d\\*e\\*f\\*g": ["b*c*d*e*f*g"],
+}
+
+
+def test_finds_what_people_read(app, client, user_h):
+    """The editor writes 3\\*4 for 3*4: both find the note, with the index and without."""
+    for i, content in enumerate(WRITTEN):
+        client.post("/api/notes", json={"title": f"Note {i}", "content": content}, headers=user_h)
+    client.post("/api/notes", json={"title": "Other", "content": "3 4 ab 50 x R D 5 6"}, headers=user_h)
+    for indexed in (False, True):
+        if indexed:
+            with app.app_context():
+                ensure_search_index()
+        for i, terms in enumerate(WRITTEN.values()):
+            for q in terms:
+                assert _titles(client, user_h, q) == [f"Note {i}"], (q, indexed)
+    assert list(as_written("garden")) == ["garden"] and len(list(as_written("*" * 200))) == 2
+    assert len(list(as_written("a_b_c_d_e_f"))) == 32
 
 
 def test_index_follows_edits_and_repairs_itself(app, client, user_h):

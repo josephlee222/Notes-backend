@@ -142,7 +142,7 @@ def test_public_preview_and_og(app, client, user_h):
     nb = client.post("/api/notebooks", headers=user_h, json={"label": "Recipes", "description": ""}).get_json()
     listing = client.get("/api/public/u/alice/recipes").get_json()
     prev = listing["notes"][0]["preview"]
-    assert prev.startswith("![p](/uploads/abc.png)\nNoodles & sauce\n- [ ] item 0") and len(prev.splitlines()) == 10
+    assert prev.startswith("\nNoodles & sauce\n- [ ] item 0") and len(prev.splitlines()) == 10
 
     r = client.get("/api/public/og/u/alice")
     assert r.status_code == 200 and r.mimetype == "text/html"

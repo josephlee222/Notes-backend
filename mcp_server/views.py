@@ -20,11 +20,11 @@ from mcp.types import CallToolResult, TextContent
 
 from app import mcp_views
 from app import tasks as tasks_mod
-from app.tasks import FENCE
 from app.label_prefs import get_prefs
 from app.models import Note, iso
 from app.notes import WIKI_LINK
 from app.services import notes as svc
+from app.services.plain import plain_snippet
 
 log = logging.getLogger("notes.mcp")
 
@@ -183,40 +183,10 @@ def _item(call, n):
                 "updated_at": iso(n.updated_at), "edited_at": _edited(n), "pinned": bool(m.pinned),
                 "shared": _shared(call, n),
                 "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai"}
-    text = plain_snippet(n.content or "")
     item = _base(call, n)
-    item.update({"locked": False, "snippet": text,
+    item.update({"locked": False, "snippet": plain_snippet(n.content, SNIPPET),
                  "tasks": tasks_mod.counts(n.content or "")})
     return item
-
-
-_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_WIKI = re.compile(r"\[\[([^\[\]\n|]+)(?:\|([^\[\]\n]*))?\]\]")  # [[Title]] or [[Title|shown text]]
-_MARKER = re.compile(r"^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?)?")
-
-
-def plain_snippet(content):
-    """The start of a note as plain text: no Markdown marks, images, link targets or code fences."""
-    out, size, fence = [], 0, False
-    for line in content.split("\n"):
-        if FENCE.match(line):
-            fence = not fence
-            continue
-        if fence or re.match(r"^\s*(?:\|?\s*:?-{3,}|\|\s*:?-+:?\s*\|)", line):
-            continue
-        line = re.sub(r"<br\s*/?>", " ", line, flags=re.I)  # a table cell with several lines
-        line = _WIKI.sub(lambda m: m.group(2) or m.group(1), line)
-        line = tasks_mod.DUE.sub("", _MARKER.sub("", _LINK.sub(r"\1", _IMAGE.sub("", line))))
-        line = re.sub(r"[*_`~]+", "", line.replace("|", " "))
-        line = re.sub(r" (?=[,.;:!?])", "", re.sub(r"\s+", " ", line)).strip()  # ("rent 📅 2026-07-02, then")
-        if line:
-            out.append(line)
-            size += len(line)
-            if size > SNIPPET:
-                break
-    text = " · ".join(out)
-    return text[:SNIPPET] + ("…" if len(text) > SNIPPET else "")
 
 
 def list_payload(call, notes, heading, total=None, more=None):

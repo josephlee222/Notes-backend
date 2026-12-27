@@ -41,6 +41,7 @@ from ... import tasks
 from ...extensions import db
 from ...models import ModuleAudit, ModuleGrant, Note, iso, prefetch_notes, utcnow
 from ...services import notes as svc
+from ...services.plain import plain_snippet
 from ...utils import APIError, admin_required, login_required, parse_dt
 from . import storage, webhooks
 from .errors import RpcError
@@ -167,7 +168,8 @@ def note_view(user, n, full, reminders=None):
     if full:
         out["content"] = n.content or ""
     else:
-        out["excerpt"] = excerpt(n.content or "")
+        # (checklist items stay out: `tasks` counts them)
+        out["excerpt"] = plain_snippet(n.content, EXCERPT, " ", todo=False)
         out["image"] = cover(n.content or "")
     return out
 
@@ -176,34 +178,9 @@ def note_view(user, n, full, reminders=None):
 # (An address may have brackets of its own, as in ".../Mercury_(planet)".)
 _IMAGE = re.compile(r"!\[[^\[\]\n]{0,500}\]\([ \t]{0,9}<?((?:[^\s()<>]|\([^\s()<>]{0,500}\))++)"
                     r"(?:[^()\n]|\([^()\n]{0,500}\)){0,500}\)")
-_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\((?:[^()\n]|\([^()\n]{0,500}\)){0,2000}\)")
-_WIKI = re.compile(r"\[\[(?:[^\[\]|]{0,500}\|)?([^\[\]]{0,500})\]\]")
-_MARKER = re.compile(r"^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+)?")
-_RULE = re.compile(r"^\s*(?:\|\s*)?(?::?-{3,}|[*_]{3,}\s*$)")
 _AUDIO = re.compile(r"\.(webm|ogg|oga|mp3|m4a|wav|aac|opus)$", re.I)
 _UPLOAD = re.compile(r"/uploads/[0-9a-fA-F-]{36}\.(?:jpe?g|png|webp)$")
 EXCERPT = 200
-
-
-def excerpt(content):
-    """The start of a note as plain text. Checklist items stay out (a note's `tasks` counts them), as do pictures and
-    code blocks."""
-    out, size, fence = [], 0, False
-    for line in content.split("\n"):
-        if tasks.FENCE.match(line):
-            fence = not fence
-            continue
-        if fence or tasks.TASK.match(line) or _RULE.match(line):
-            continue
-        line = _WIKI.sub(r"\1", _LINK.sub(r"\1", _IMAGE.sub("", _MARKER.sub("", line))))
-        line = " ".join(re.sub(r"\*\*|__|~~|`|(?<!\w)[*_]|[*_](?!\w)", "", line.replace("|", " ")).split())
-        if line:
-            out.append(line)
-            size += len(line) + 1
-            if size > EXCERPT:
-                break
-    text = " ".join(out)
-    return text[:EXCERPT] + ("…" if len(text) > EXCERPT else "")
 
 
 def cover(content):

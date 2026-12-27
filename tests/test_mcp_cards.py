@@ -7,7 +7,7 @@ from starlette.testclient import TestClient
 from app.extensions import db
 from app.models import McpAudit, McpGrant
 from app.tasks import toggle
-from mcp_server.views import changed_lines, plain_snippet
+from mcp_server.views import changed_lines
 
 from .test_mcp import MCP, call, new_note, pat, rpc
 
@@ -66,11 +66,6 @@ def test_helpers():
     assert changed_lines("a\nb", "a\nb\nc\nd") == [2, 3]
     assert changed_lines("a\nb\nc", "a\nX\nc") == [1, 1]
     assert changed_lines("same", "same") is None
-    assert plain_snippet("## Day 1\n- [ ] Buy [card](http://x)\n![i](http://u)\n```\ncode\n```") == "Day 1 · Buy card"
-    assert plain_snippet("- [ ] Pay rent 📅 2026-07-02, then call Tom") == "Pay rent, then call Tom"
-    # A table as the web app writes it: a dash per column, and <br> between the lines of a cell.
-    assert plain_snippet("| Day | Plan |\n| - | :-: |\n| Mon | Run<br>Swim |\n- item") == "Day Plan · Mon Run Swim · item"
-    assert plain_snippet("See [[Hotel notes]] and [[Hotel notes|our hotel]]") == "See Hotel notes and our hotel"
 
 
 def test_card_links_only_for_people_who_get_cards(app, client, admin_h, user_h, cards):

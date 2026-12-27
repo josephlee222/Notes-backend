@@ -4,7 +4,7 @@ from .extensions import db
 from .models import TEMPLATE_CATEGORIES, Note, TemplateListing, TemplateReport, utcnow
 from .notes import COLORS_MAX, _get_note, clean_tags
 from .modules import requires_module
-from .search_index import as_stored, contains
+from .search_index import as_stored, contains, text_contains
 from .utils import APIError, admin_required, login_required
 
 bp = Blueprint("marketplace", __name__, url_prefix="/api")
@@ -56,7 +56,7 @@ def _search(q, include_hidden=False):
         for term in q.replace("\0", " ").split()[:10]:
             query = query.filter(db.or_(
                 contains(TemplateListing.title, term), contains(TemplateListing.description, term),
-                contains(TemplateListing.tags_json, as_stored(term)), contains(TemplateListing.content, term)))
+                contains(TemplateListing.tags_json, as_stored(term)), text_contains(TemplateListing.content, term)))
     return query
 
 

@@ -1,3 +1,4 @@
+import logging
 import mimetypes
 import os
 import re
@@ -10,53 +11,91 @@ from .models import Image, iso
 from .utils import APIError, login_required
 
 bp = Blueprint("uploads", __name__)
+log = logging.getLogger(__name__)
 
-# Pillow format -> (extension, mime type)
+# Pillow format -> (extension, mime type). MPO: a JPEG with more pictures behind the one it shows (depth, HDR, a preview).
 ALLOWED_FORMATS = {
     "JPEG": ("jpg", "image/jpeg"),
+    "MPO": ("jpg", "image/jpeg"),
     "PNG": ("png", "image/png"),
     "GIF": ("gif", "image/gif"),
     "WEBP": ("webp", "image/webp"),
 }
+# Browsers show these too. Only taken as attachments: the apps make a JPEG of a picture before they send it as one.
+ATTACHED_FORMATS = {**ALLOWED_FORMATS, "AVIF": ("avif", "image/avif"), "BMP": ("bmp", "image/bmp")}
 
 
 AUDIO_TYPES = {
-    "webm": "audio/webm", "ogg": "audio/ogg", "m4a": "audio/mp4", "mp3": "audio/mpeg", "wav": "audio/wav",
+    "webm": "audio/webm", "ogg": "audio/ogg", "m4a": "audio/mp4", "mp3": "audio/mpeg", "aac": "audio/aac",
+    "wav": "audio/wav",
 }
+# The endings of sound files.
+AUDIO_NAMES = {*AUDIO_TYPES, "weba", "oga", "opus", "m4b"}
+HEAD_BYTES = 4096  # how much of a file's start is looked at
+# What an MP4-like file says it is (its first brand) when it holds a photo or a QuickTime video, never just sound.
+PICTURE_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avif", b"avis", b"qt  "}
+VIDEO_TRACK = re.compile(rb"V_(VP|AV1|MPEG|THEORA)")  # the name of a video codec in a WebM or Matroska file
 
 
 def sniff_audio(head):
-    """Identify an audio container from its first bytes. Returns an extension or None."""
+    """Identify an audio container from its first bytes. Returns an extension or None. (Videos in the same containers
+    look like this too; see sound_in.)"""
     if head.startswith(b"\x1a\x45\xdf\xa3"):
         return "webm"
     if head.startswith(b"OggS"):
         return "ogg"
     if len(head) >= 12 and head[4:8] == b"ftyp":
-        return "m4a"
-    if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        return None if head[8:12] in PICTURE_BRANDS else "m4a"
+    if head.startswith(b"ID3"):
         return "mp3"
     if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
         return "wav"
+    if len(head) >= 3 and head[0] == 0xFF:
+        if head[1] & 0xF6 == 0xF0:
+            return "aac"
+        # An MPEG frame of layer II or III with a version, bitrate and sample rate that exist. FF FE is how a text saved
+        # as UTF-16 starts; as sound it would be layer I, which nobody has files of.
+        if (head[1] & 0xE0 == 0xE0 and head[1] & 0x18 != 0x08 and head[1] & 0x06 in (0x02, 0x04)
+                and head[2] & 0xF0 != 0xF0 and head[2] & 0x0C != 0x0C):
+            return "mp3"
     return None
+
+
+def _ending(name):
+    return os.path.splitext(name or "")[1].lower().lstrip(".")
+
+
+def sound_in(head, name, attached):
+    """The extension of the sound file that starts with head, or None. A file added as an attachment only counts as sound
+    when its name says so as well: a video starts the same way, and would become a voice note without a picture."""
+    ext = sniff_audio(head)
+    if ext and attached and (_ending(name) not in AUDIO_NAMES or (ext == "webm" and VIDEO_TRACK.search(head))):
+        return None
+    return ext
 
 
 # The only types a browser may open on this server's own address; everything else is always downloaded. SVG and HTML
 # must never be here: they can run scripts.
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp"}
-INLINE_TYPES = {*IMAGE_TYPES, *AUDIO_TYPES.values(), "audio/aac", "audio/flac", "application/pdf"}
+INLINE_TYPES = {*IMAGE_TYPES, *AUDIO_TYPES.values(), "audio/flac", "application/pdf"}
 EXT_RE = re.compile(r"^[a-z0-9]{2,5}$")
+MAX_DELETE = 1000  # uploads deleted in one request
 
 
 def file_type(original_name, head):
     """(extension, mime type) for an attachment that isn't an image or audio."""
     if head.startswith(b"%PDF"):
         return "pdf", "application/pdf"
-    ext = os.path.splitext(original_name or "")[1].lower().lstrip(".")
-    if not EXT_RE.match(ext) or ext in ("jpg", "jpeg", "png", "gif", "webp", "webm", "ogg", "m4a", "mp3", "wav", "pdf",
-                                        "html", "htm", "svg", "svgz", "xhtml", "xml", "js", "mjs"):
+    ext = _ending(original_name)
+    if ext == "webm" and sniff_audio(head) == "webm":
+        return ext, "video/webm"
+    if not EXT_RE.match(ext) or ext in AUDIO_NAMES or ext in ("jpg", "jpeg", "png", "gif", "webp", "pdf", "html", "htm",
+                                                             "svg", "svgz", "xhtml", "xml", "js", "mjs"):
         # Don't let a name claim a media type the content isn't, or a type browsers would run.
         ext = "bin"
-    mime = mimetypes.guess_type(f"x.{ext}")[0] or "application/octet-stream"
+    mime = mimetypes.guess_type(f"x.{ext}")[0]
+    if not mime or mime in IMAGE_TYPES:  # named like a picture, but Pillow couldn't read it as one
+        mime = "application/octet-stream"
     return ext, mime[:64]
 
 
@@ -76,7 +115,7 @@ def _public_url(filename):
     return url_for("uploads.serve_upload", filename=filename, _external=True)
 
 
-def _image_dict(img):
+def _image_dict(img, ocr=True):
     url = _public_url(img.filename)
     kind = kind_of(img.mime_type)
     is_image = kind == "image"
@@ -95,8 +134,10 @@ def _image_dict(img):
         "width": img.width or None,
         "height": img.height or None,
         "created_at": iso(img.created_at),
+        # Since when nothing has used it, as far as the last nightly look could tell (app/file_uses.py).
+        "orphaned_at": iso(img.orphaned_at),
         "ocr_status": img.ocr_status,
-        "ocr_text": img.ocr_text,
+        "ocr_text": img.ocr_text if ocr else None,
     }
 
 
@@ -113,9 +154,9 @@ def upload(user):
     as_file = request.args.get("kind") == "file"
     if as_file:
         require(user, "attachments")
-    head = file.stream.read(16)
+    head = file.stream.read(HEAD_BYTES)
     file.stream.seek(0)
-    if sniff_audio(head):
+    if sound_in(head, file.filename, as_file):
         require(user, "media")  # voice notes
     img = save_upload(user, file.stream, file.filename, allow_files=as_file)
     return jsonify(_image_dict(img)), 201
@@ -124,8 +165,23 @@ def upload(user):
 @bp.get("/api/uploads")
 @login_required
 def list_uploads(user):
-    imgs = user.images.order_by(Image.created_at.desc()).all()
-    return jsonify({"images": [_image_dict(i) for i in imgs]})
+    """Everything this person uploaded, newest first. ?uses=1 is for a page that shows where each file is used and lets
+    people delete some: with `used_in`, without the text read from pictures, and with what the storage is about."""
+    from .file_uses import delete_on, where_used
+
+    imgs = user.images.order_by(Image.created_at.desc())
+    if request.args.get("uses") != "1":
+        return jsonify({"images": [_image_dict(i) for i in imgs]})
+    imgs = imgs.options(db.defer(Image.ocr_text)).all()
+    used_in = where_used(user, imgs)
+    light = ("id", "kind", "url", "thumb_url", "filename", "original_name", "mime_type", "size", "created_at",
+             "orphaned_at")
+    return jsonify({
+        "images": [{**{k: v for k, v in _image_dict(i, ocr=False).items() if k in light},
+                    "used_in": used_in[i.id], "delete_on": None if used_in[i.id] else iso(delete_on(i))} for i in imgs],
+        "storage_used": user.storage_used, "storage_quota": user.storage_quota,
+        "unused_files_days": current_app.config["UNUSED_FILES_DAYS"],
+    })
 
 
 @bp.get("/api/uploads/<image_id>")
@@ -137,20 +193,46 @@ def get_upload(user, image_id):
     return jsonify(_image_dict(img))
 
 
+def remove_files(files):
+    """Remove uploads from the disk, with their thumbnails, once their rows are gone. files: things with the id and
+    filename of one."""
+    from .thumbs import remove_all
+
+    for f in files:
+        path = os.path.join(current_app.config["UPLOAD_FOLDER"], f.filename)
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+            remove_all(f)
+        except OSError:  # nothing in the database names it any more, so the log has to
+            log.exception("A deleted upload's file could not be removed: %s", f.filename)
+
+
+def _delete(user, ids):
+    """Delete these uploads of the person's. Returns the ids of those there were."""
+    imgs = db.session.query(Image.id, Image.filename).filter(Image.user_id == user.id, Image.id.in_(ids)).all()
+    Image.query.filter(Image.id.in_([i.id for i in imgs])).delete()
+    db.session.commit()
+    remove_files(imgs)
+    return [i.id for i in imgs]
+
+
 @bp.delete("/api/uploads/<image_id>")
 @login_required
 def delete_upload(user, image_id):
-    img = db.session.get(Image, image_id)
-    if img is None or img.user_id != user.id:
+    if not _delete(user, [image_id]):
         raise APIError("Image not found", 404)
-    path = os.path.join(current_app.config["UPLOAD_FOLDER"], img.filename)
-    if os.path.exists(path):
-        os.remove(path)
-    from .thumbs import remove_all
-    remove_all(img)
-    db.session.delete(img)
-    db.session.commit()
     return jsonify({"ok": True})
+
+
+@bp.post("/api/uploads/delete")
+@login_required
+def delete_uploads(user):
+    """Delete several at once: {ids} -> {deleted: [ids], storage_used}. Ids that aren't there (any more) are skipped."""
+    ids = (request.get_json(silent=True) or {}).get("ids")
+    if not isinstance(ids, list) or len(ids) > MAX_DELETE or not all(isinstance(i, str) for i in ids):
+        raise APIError(f"ids must be a list of at most {MAX_DELETE} upload ids")
+    return jsonify({"deleted": _delete(user, ids), "storage_used": user.storage_used})
 
 
 @bp.get("/uploads/<path:filename>")
@@ -188,9 +270,11 @@ def serve_upload(filename):
 
 
 def _upload_headers(resp):
-    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    # s-maxage: Cloudflare asks again after a day, or a deleted file would stay online there for the whole year.
+    resp.headers["Cache-Control"] = "public, max-age=31536000, s-maxage=86400, immutable"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
     # Public, unguessable URLs: let the app's PDF viewer fetch them.
     resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Expose-Headers"] = "Content-Length, Accept-Ranges, Content-Range"
     return resp
