@@ -10,6 +10,7 @@ from app import file_uses
 from app.extensions import db
 from app.models import Image, ModuleAudit, User, utcnow
 from app.modules.custom import rpc
+from app.services import notes as svc
 
 from .test_custom_modules import app, install, manifest, package  # noqa: F401
 from .test_module_rpc import allow, call
@@ -82,6 +83,7 @@ def test_quota_and_limits(app, client, user_h, photos):  # noqa: F811
         User.query.update({"storage_quota": None})
         db.session.commit()
     app.config["MODULE_WRITES_PER_MINUTE"] = 2
+    rpc.reset_limits()
     assert add(client, user_h).status_code == 200
     assert add(client, user_h).get_json()["code"] == "rate_limited"
     assert call(client, user_h, "storage.set", key="a", value=1).status_code == 200  # what it keeps doesn't count
@@ -89,6 +91,44 @@ def test_quota_and_limits(app, client, user_h, photos):  # noqa: F811
         rows = [(a.method, a.kind, a.outcome, a.count) for a in ModuleAudit.query.filter_by(method="uploads.add").order_by(ModuleAudit.id)]
     assert rows == [("uploads.add", "upload", "ok", 1), ("uploads.add", "upload", "error", 0),
                     ("uploads.add", "upload", "ok", 1), ("uploads.add", "upload", "limited", 0)]
+
+
+def test_many_at_once_dont_get_past_the_limits(app, client, user_h, photos, monkeypatch):  # noqa: F811
+    # While one is being written, another of the same size is stored.
+    write, first = svc.write_upload, []
+    me = client.get("/api/auth/me", headers=user_h).get_json()["id"]
+
+    def slowly(stream, path):
+        write(stream, path)
+        if not first:
+            first.append(path)
+            db.session.add(Image(id="x", user_id=me, filename="x.png", mime_type="image/png", size=len(png())))
+            db.session.commit()
+
+    monkeypatch.setattr(svc, "write_upload", slowly)
+    with app.app_context():
+        User.query.update({"storage_quota": len(png()) + 10})
+        db.session.commit()
+    r = add(client, user_h)
+    assert (r.status_code, r.get_json()["code"]) == (413, "quota_full")
+    assert not os.path.exists(first[0])
+    with app.app_context():
+        assert [i.id for i in Image.query] == ["x"]
+        User.query.update({"storage_quota": None})
+        db.session.commit()
+    # None of these is written down before the next one comes.
+    monkeypatch.setattr(rpc, "_audit", lambda *a, **k: None)
+    app.config["MODULE_WRITES_PER_MINUTE"] = 2
+    rpc.reset_limits()
+    assert [add(client, user_h).status_code for _ in range(3)] == [200, 200, 429]
+
+
+def test_too_big(app, client, user_h, photos):  # noqa: F811
+    app.config["MAX_CONTENT_LENGTH"] = 2 ** 20
+    r = add(client, user_h, png() + bytes(2 ** 20))
+    assert (r.status_code, r.get_json()["code"], r.get_json()["error"]) == (413, "too_big", "Pictures can be up to 1 MB")
+    with app.app_context():
+        assert [(a.method, a.outcome) for a in ModuleAudit.query] == [("uploads.add", "error")]
 
 
 def test_stays_for_as_long_as_the_module_keeps_it(app, client, user_h, photos):  # noqa: F811

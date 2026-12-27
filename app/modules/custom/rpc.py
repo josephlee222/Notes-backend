@@ -42,6 +42,7 @@ from collections import defaultdict, deque
 from datetime import timedelta
 
 from flask import Blueprint, current_app, jsonify, request
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from ... import tasks
 from ...extensions import db
@@ -113,6 +114,8 @@ def _limited(user, module_id, kind):
     cfg = current_app.config
     if not _take_slot((user.id, module_id), cfg["MODULE_CALLS_PER_MINUTE"]):
         return f"Too many requests: the limit is {cfg['MODULE_CALLS_PER_MINUTE']} a minute"
+    if kind == "upload" and not _take_slot((user.id, module_id, kind), cfg["MODULE_WRITES_PER_MINUTE"]):
+        return f"Too many pictures: the limit is {cfg['MODULE_WRITES_PER_MINUTE']} a minute"  # (also many at once)
     if kind in ("write", "upload"):  # changes to notes, and new files: as many of each
         now = utcnow()
         q = ModuleAudit.query.filter(ModuleAudit.user_id == user.id, ModuleAudit.module_id == module_id,
@@ -399,7 +402,11 @@ def add_upload(user, module_id):
 def _save_picture(user, ctx):
     from ...uploads import HEAD_BYTES, _image_dict, sniff_audio
 
-    file = request.files.get("file")
+    too_big = RpcError(f"Pictures can be up to {current_app.config['MAX_CONTENT_LENGTH'] // 2**20} MB", 413, code="too_big")
+    try:
+        file = request.files.get("file")
+    except RequestEntityTooLarge:
+        raise too_big from None
     if file is None:
         raise RpcError("Send the picture in the multipart field \"file\"")
     head = file.stream.read(HEAD_BYTES)
@@ -412,7 +419,7 @@ def _save_picture(user, ctx):
     except svc.QuotaFull as e:
         raise RpcError(e.message, e.status, code="quota_full") from None
     except APIError as e:
-        raise (not_one if e.status == 415 else e) from None
+        raise {415: not_one, 413: too_big}.get(e.status, e) from None
     ctx["count"] = 1
     made = _image_dict(img, ocr=False)
     return {k: made[k] for k in ("id", "url", "width", "height", "size", "mime_type")}

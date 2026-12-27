@@ -899,8 +899,8 @@ show how much there is (`saved`).
 
 **Pictures** (permission `uploads`): `POST /api/ext/<id>/uploads` (multipart, `file`) adds a PNG, JPEG, GIF or WebP to the
 person's files and answers `{"result": {"id", "url", "width", "height", "size", "mime_type"}}`; anything else is 415
-`not_a_picture`, and a full quota 413 `quota_full`. Uploads have the same limits a minute and a day as changes to notes,
-counted on their own. The module keeps the `url` in its saved data: that counts as a use, so the nightly clean-up leaves the
+`not_a_picture`, a full quota 413 `quota_full`, and more than `MAX_UPLOAD_MB` 413 `too_big`. Uploads have the same limits a
+minute and a day as changes to notes, counted on their own; the one a minute in each web process as well, for many at once. The module keeps the `url` in its saved data: that counts as a use, so the nightly clean-up leaves the
 file alone, and Settings › Storage names the module. What it no longer keeps goes like any unused file.
 
 **Note changes** (`app/note_events.py`): SQLAlchemy session events collect which notes a transaction created, changed or

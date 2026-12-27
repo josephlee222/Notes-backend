@@ -529,6 +529,12 @@ def save_upload(user, stream, original_name, allow_files=False):
         width=dims[0] if dims else None, height=dims[1] if dims else None,
         ocr_status="pending" if (picture and current_app.config["OCR_ENABLED"]) else "skipped",
     )
+    if user.storage_quota is not None:
+        write_lock()  # others may have been stored since the first look, several at the same moment
+        if user.storage_used + img.size > user.storage_quota:
+            db.session.rollback()
+            os.remove(path)
+            raise QuotaFull()
     db.session.add(img)
     db.session.commit()
     if picture:
