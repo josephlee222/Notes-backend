@@ -217,6 +217,14 @@ def test_public_preview_and_og(app, client, user_h):
     social._hits.clear()
 
 
+def test_search_engines_may_be_asked_to_stay_away(app, client, user_h):
+    client.post("/api/notebooks", headers=user_h, json={"label": "Trips"})
+    pages = ["/api/public/u/alice", "/api/public/u/alice/trips", "/api/public/og/u/alice", "/api/public/og/u/alice/trips"]
+    assert [client.get(p).headers.get("X-Robots-Tag") for p in pages] == ["all", "all", None, None]
+    app.config["PUBLIC_NOINDEX"] = True
+    assert [client.get(p).headers.get("X-Robots-Tag") for p in pages] == ["noindex"] * 4
+
+
 def test_og_has_separate_generous_limit(app, client, user_h):
     from app import social
     social._hits.clear()
