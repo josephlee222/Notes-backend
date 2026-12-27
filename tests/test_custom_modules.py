@@ -310,6 +310,32 @@ def test_a_repaired_package_has_its_own_address(client, admin_h, user_h, app):
     assert served(broken + "app.js") == ("broken", forever)
 
 
+def test_a_file_asked_for_while_its_package_goes(client, admin_h, user_h, app, monkeypatch):
+    from app.modules.custom import ext_host
+    look = ext_host.installed
+
+    def then(change):
+        def installed(folder):
+            monkeypatch.setattr(ext_host, "installed", look)
+            found = look(folder)
+            assert change().status_code < 300
+            return found
+        monkeypatch.setattr(ext_host, "installed", installed)
+
+    def served():
+        r = client.get(base + "app.js", headers=HOST)
+        return r.status_code, r.data.decode(), r.headers["Cache-Control"]
+
+    install(client, admin_h, package(files={"index.html": "", "app.js": "old"}))
+    base = base_of(client, user_h)
+    then(lambda: install(app.test_client(), admin_h, package(files={"index.html": "", "app.js": "new"}), sure="1"))
+    assert served() == (200, "new", "no-store")  # a browser would have kept it for good as the old one's
+
+    base = base_of(client, user_h)
+    monkeypatch.setattr(ext_host, "open", lambda *a: open(os.path.join(app.config["MODULES_DIR"], "gone")), raising=False)
+    assert served() == (404, "Not found\n", "no-store")
+
+
 def test_modules_installed_before_addresses_had_a_stamp(client, admin_h, user_h, app):
     """Their folders say nothing about the package: they stay at the address they had, so open pages and browsers go on."""
     assert install(client, admin_h, package()).status_code == 201

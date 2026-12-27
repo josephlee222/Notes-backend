@@ -92,9 +92,14 @@ class ExtHost:
         path = safe_join(folder, *rel.split("/"))
         if rel == "module.json" or ext not in FILE_TYPES or not path or not os.path.isfile(path):
             return self._plain(404, "Not found")
+        try:
+            f = open(path, "rb")
+        except OSError:  # undone, removed or replaced at this very moment
+            return self._plain(404, "Not found")
         # What is at the address of a package never changes. Any other address (an open page from before this one was
-        # installed) may lead to another package tomorrow, so nobody may keep what is there now.
-        final = asked == stamp(manifest)
+        # installed) may lead to another package tomorrow, so nobody may keep what is there now. (The second look is for
+        # a package that took the folder before the file was opened.)
+        final = asked == stamp(manifest) and installed(folder) == manifest
         headers = {**COMMON, "Content-Type": FILE_TYPES[ext],
                    "Cache-Control": "public, max-age=31536000, immutable" if final else "no-store",
                    "Content-Security-Policy": module_csp(self.origin, module_id, version, manifest.get("network", []),
@@ -105,7 +110,6 @@ class ExtHost:
             # from rewriting them (Rocket Loader, the analytics beacon): the page's CSP would block what it adds,
             # and Rocket Loader stops the module's own scripts from running.
             headers["Cache-Control"] = "private, max-age=300, no-transform" if final else "no-store, no-transform"
-        f = open(path, "rb")
         headers["Content-Length"] = str(os.fstat(f.fileno()).st_size)
         resp = Response(wrap_file(environ, f), headers=headers, direct_passthrough=True)
         if environ.get("REQUEST_METHOD") == "HEAD":
