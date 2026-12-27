@@ -142,7 +142,6 @@ def publish_listing(user, data):
 
 
 @bp.put("/marketplace/<listing_id>")
-@bp.patch("/marketplace/<listing_id>")
 @login_required
 @requires_module("marketplace")
 def update_listing(user, listing_id):
