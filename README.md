@@ -40,21 +40,19 @@ pip install pytest && pytest -q
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web Push keys. Generate with `flask generate-vapid`. |
 | `VAPID_SUBJECT` | `https://notes.cat2.link` | `mailto:` or https contact for push services. |
 | `REMINDER_POLL_SECONDS` | `30` | How often the worker checks for due reminders. |
-
 | `OCR_ENABLED` / `OCR_LANG` | `true` / `eng` | Tesseract OCR of uploaded images (runs in the worker). `OCR_LANG` is what a picture is read as first; what that can't make sense of is read as Japanese and Chinese too, if those language packs are installed (they are in the container). |
 | `BACKUP_ENABLED` | `true` | Nightly backup of the SQLite DB, uploads and custom modules. |
 | `BACKUP_DIR` | `$DATA_DIR/backups` | Where archives are written (`/backups` volume in production). |
 | `BACKUP_HOUR_UTC` / `BACKUP_KEEP` | `18` / `14` | When the nightly backup runs, and how many archives to keep (the newest ones, and the last one of each of that many days). |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_PREFIX` | unset | Optional off-server copy to any S3-compatible storage (R2, B2, AWS). |
-
 | `LOGIN_MAX_PER_USERNAME` / `LOGIN_MAX_PER_IP` / `REGISTER_MAX_PER_IP` | `8` / `30` / `10` | Failed logins (and sign-ups) allowed per `RATE_LIMIT_WINDOW_MINUTES` (15) before 429 with `Retry-After`. The per-username count is per address, so guesses from elsewhere can't lock the owner out. |
 | `LOGIN_MAX_PER_USERNAME_ALL` / `LOGIN_TURN_SECONDS` | `40` / `10` | Failed logins for one username across all addresses. Past it, addresses that have signed in to that account before (kept 90 days) go on as usual, others that failed are blocked, and new ones share one try every `LOGIN_TURN_SECONDS`. IPv6 addresses count by their /64 everywhere. |
 | `PASSWORD_MIN_LENGTH` | `8` | For new passwords. Shorter ones from before keep working. |
 | `WEB_WORKERS` / `WEB_THREADS` | `2` / `16` | gunicorn's processes and the threads of each: that many requests can be under way at once. |
 | `RETIRED_CLIENT_AGENTS` | `okhttp/` | User-agent prefixes of retired apps (the old Android app): they can sign in and read, but writes get 410. Empty turns it off. |
 | `TRUST_CF_CONNECTING_IP` | `true` | Use Cloudflare's `CF-Connecting-IP` as the visitor IP. |
+| `LIVE_WS_ENABLED` / `LIVE_PORT` / `LIVE_WORKERS` | `true` / `8002` / `2` | The live server for WebSockets (see [Live editing](#live-editing)): on or off, its port inside the container and how many processes it has. |
 | `WORKER_CHECK_ENABLED` / `WORKER_STALE_SECONDS` | `true` in Docker / `300` | `/api/health` returns 503 if a worker heartbeat is stale. |
-
 | `MCP_ENABLED` | `true` | Starts the MCP server for AI apps. Admins can also switch it off at runtime in the Admin hub. |
 | `MCP_RESOURCE_URL` | `https://notes-mcp.cat2.link/mcp` | The MCP endpoint's public URL; OAuth tokens are bound to it. |
 | `OAUTH_ISSUER` | `https://notes-api.cat2.link` | This API's public origin, the OAuth issuer for AI apps. |
@@ -394,6 +392,12 @@ dropped). History keeps the text from before a live session, then one version ev
 notes return 409. Sessions idle for an hour start over from the note, and idle ones are deleted after a day.
 `/presence` still works for clients without live editing.
 
+**Live server.** `live_server/` is a process of its own (`uvicorn live_server.asgi:app` on `LIVE_PORT`). Its WebSocket
+`/api/notes/<id>/live/ws` carries the same exchange as `POST /live` and says at once what is new (`live_server/hub.py` has
+the messages and close codes); `/api/events/ws` says that some notes changed (see Custom modules). The web app's nginx sends
+both there (`LIVE_UPSTREAM`), and editors ask with `POST /live` while there is no socket. `/api/health` checks its heartbeat
+(`workers.live`).
+
 **Offline edits and `base_content`.** A `PUT` (or a sync upsert) may send `base_title` / `base_content`: the
 text the client last got from the server. When the note changed on the server since then, the server merges
 the client's edit into the current text instead of overwriting it (or, if the client's `updated_at` is older,
@@ -431,7 +435,6 @@ base (earlier versions of the web app) an edit is taken as it comes and what it 
 | POST | `/api/notes/<id>/comments` | `{body, anchor?}` | 201 comment |
 | PATCH | `/api/notes/<id>/comments/<cid>` | `{body}` (author) or `{resolved}` (owner/editor) | comment |
 | DELETE | `/api/notes/<id>/comments/<cid>` | | `{ok}` (author or note owner) |
-
 | GET | `/api/public/og/u/<username>[/<slug>[/<note_id>]]` | | `text/html` link-preview page (Open Graph / Twitter tags) for crawlers |
 
 Public notebook notes also include `preview`: the raw Markdown cut to 10 lines / 600 characters.
