@@ -481,3 +481,29 @@ def test_locked_note_keeps_its_secret(app, client, user_h, service, device):
     ring(app)
     [m] = service.got
     assert (m["title"], m["body"]) == ("Locked note", "Reminder")
+
+
+def test_undo_right_after_done_does_not_ring_again(app, client, user_h, service, device):
+    """Also in the first minutes, and for someone's own reminder on a note that is shared with them."""
+    device(user_h, "phone/ok")
+    bob = person(client, "bob")
+    device(bob, "bob/ok")
+    n = add_note(client, user_h)
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "view"})
+    just_now = ago(seconds=20)
+
+    def put(who, at):
+        items = [{"id": n["id"], "reminder_at": at}]
+        r = client.post("/api/notes/settings", headers=who, json={"items": items})
+        assert r.get_json()["notes"][0]["reminder_at"] == at
+
+    for who in (user_h, bob):
+        put(who, just_now)
+    assert ring(app) == 2
+    for who in (user_h, bob):
+        put(who, None)
+        put(who, just_now)
+    assert ring(app) == 0 and sorted(to(service)) == ["/bob/ok", "/phone/ok"]
+    # Later the same day it rings again.
+    put(user_h, ago(minutes=-10))
+    assert ring(app, timedelta(minutes=11)) == 1

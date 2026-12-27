@@ -311,13 +311,16 @@ def _clean_setting(name, value, held):
 def _write_settings(target, values, now, at=None):
     """Write clean SETTINGS that are new to target (a Note, or a NoteCollaborator with its PERSONAL_FIELDS).
     at: when they were changed on the person's device; default now."""
+    had = target.reminder_at
     for name, value in values.items():
         if name == "deleted":
             target.deleted_at = now if value else None
         else:
             setattr(target, name, value)
-        if name == "reminder_at":
-            target.reminder_sent_at = now if value and value < (at or now) - PAST_REMINDER else None
+        if name == "reminder_at" and value:  # (taken away, it keeps the mark that it rang, for when Undo puts it back)
+            when, rang = at or now, target.reminder_sent_at
+            undone = not had and rang and value <= rang <= when
+            target.reminder_sent_at = now if undone or value < when - PAST_REMINDER else None
     if values and isinstance(target, NoteCollaborator):
         target.settings_at = now  # the server's time: their ?since sync goes by it
     elif "color" in values or "reminder_at" in values:  # (only these are ever compared by it, see changed_settings)
