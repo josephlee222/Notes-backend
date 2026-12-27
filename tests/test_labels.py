@@ -8,7 +8,9 @@ from app.extensions import db
 from app.models import McpGrant, Note, Notebook, User
 from app.search_index import ensure_search_index
 from app.services import notes as svc
+from app.social import build_graph
 
+from .acting import rename_label
 from .test_mcp import call as tool, mcp_client  # noqa: F401 (a fixture)
 from .test_social import _note, _reg
 
@@ -94,12 +96,10 @@ def test_every_label_is_found(app, client, user_h, public, label, other_case, al
     assert sorted(t for n in page["notes"] for t in n["tags"]) == [label, label + "/Más"]
     assert public(client, "alice")["notebooks"][0]["chapters"] == ["Más"]
 
-    r = client.post("/api/tags/rename", headers=user_h, json={"from": other_case, "to": "新しい"}).get_json()
-    assert r == {"updated": 2, "merged": 0, "notebooks": 1, "apps": 0}
+    r = rename_label(client, user_h, other_case, "新しい")
+    assert r == {"notes": 2, "merged": 0, "notebooks": 1, "apps": 0}
     assert titles(client, user_h, tag="新しい") == both and titles(client, user_h, tag=label) == []
     assert titles(client, user_h, tag="新しい/más") == ["under"]
-    assert client.delete("/api/tags/新しい?recursive=true", headers=user_h).get_json() == {"updated": 2}
-    assert titles(client, user_h, tag="新しい") == []
 
 
 def test_a_word_in_the_code_of_a_label_finds_nothing(client, user_h):
@@ -117,14 +117,12 @@ def test_exact_label_for_modules_that_ask_for_it(app, client, user_h):
 def test_titles_in_every_language(app, client, user_h):
     _note(client, user_h, title="Über uns", content="x")
     _note(client, user_h, title="Links", content="see [[ÜBER UNS]] and [[C:\\new]]")
-    path = _note(client, user_h, title="C:\\new", content="x")
-    assert client.get("/api/notes/resolve?title=über uns", headers=user_h).get_json()["title"] == "Über uns"
+    _note(client, user_h, title="C:\\new", content="x")
     with app.app_context():
         assert [n.title for n in svc.search(user(), title="über")[0]] == ["Über uns"]
         assert [n.title for n in svc.search(user(), title="c:\\")[0]] == ["C:\\new"]
         for title in ("Über uns", "C:\\new"):
             assert [n.title for n in svc.backlinks(user(), Note.query.filter_by(title=title).one())] == ["Links"]
-    assert client.get(f"/api/notes/{path['id']}/backlinks", headers=user_h).get_json()["notes"][0]["title"] == "Links"
 
 
 def test_half_an_emoji_in_a_label(app, client, user_h):
@@ -243,11 +241,11 @@ def test_uses_and_moving_with_undo(client, user_h, token):
 
 
 def test_deleting_a_label_and_undo(client, user_h, token):
-    _note(client, user_h, title="n", content="x", tags=["Recipes/Asian"])
+    n = _note(client, user_h, title="n", content="x", tags=["Recipes/Asian"])
     for body in ({"label": "Recipes", "title": "Küche", "description": "Food"}, {"label": "Recipes/Asian"}):
         client.post("/api/notebooks", headers=user_h, json=body)
     token(user_h, ["Recipes"])
-    client.delete("/api/tags/Recipes?recursive=true", headers=user_h)
+    client.patch(f"/api/notes/{n['id']}/mine", headers=user_h, json={"tags": []})
     everything = named(client, user_h)
     assert everything[0] == {"recipes": "Recipes", "recipes-asian": "Recipes/Asian"}  # nothing is unpublished by itself
     was = {nb["slug"]: nb for nb in client.get("/api/notebooks", headers=user_h).get_json()["notebooks"]}["recipes"]
@@ -295,15 +293,15 @@ def test_renaming_takes_notebooks_and_apps_along(client, user_h, token, public):
     token(user_h, ["Recipes"])
 
     def rename(old, new):
-        return client.post("/api/tags/rename", headers=user_h, json={"from": old, "to": new}).get_json()
+        return rename_label(client, user_h, old, new)
 
-    assert rename("recipes", "Kitchen/Recipes") == {"updated": 1, "merged": 0, "notebooks": 1, "apps": 1}
-    assert rename("Kitchen", "kitchen") == {"updated": 1, "merged": 0, "notebooks": 1, "apps": 1}
+    assert rename("recipes", "Kitchen/Recipes") == {"notes": 1, "merged": 0, "notebooks": 1, "apps": 1}
+    assert rename("Kitchen", "kitchen") == {"notes": 1, "merged": 0, "notebooks": 1, "apps": 1}
     assert named(client, user_h) == ({"recipes": "kitchen/Recipes"}, [["kitchen/Recipes"]])
     assert [n["title"] for n in public(client, "alice/recipes")["notes"]] == ["Soup"]
     # Merged with a label that other notes have, they stay behind: those notes would be published, or shown to the app.
     _note(client, user_h, title="Diary", content="private", tags=["Cooking/Notes"])
-    assert rename("kitchen/recipes", "Cooking") == {"updated": 1, "merged": 1, "notebooks": 0, "apps": 0}
+    assert rename("kitchen/recipes", "Cooking") == {"notes": 1, "merged": 1, "notebooks": 0, "apps": 0}
     assert public(client, "alice/recipes")["notes"] == []
     assert named(client, user_h) == ({"recipes": "kitchen/Recipes"}, [["kitchen/Recipes"]])
 
@@ -318,7 +316,7 @@ def test_what_counts_as_merging(client, user_h, tags, merged):
     _note(client, user_h, title="a", content="x", tags=["Old/x"])
     _note(client, user_h, title="b", content="x", tags=tags)
     client.post("/api/notebooks", headers=user_h, json={"label": "Old/x"})
-    r = client.post("/api/tags/rename", headers=user_h, json={"from": "Old", "to": "New"}).get_json()
+    r = rename_label(client, user_h, "Old", "New")
     assert (r["merged"], r["notebooks"]) == (merged, 1 - merged)
 
 
@@ -333,13 +331,10 @@ def test_labels_without_a_note_follow_the_person(client, user_h):
     assert put(extra=["Planned", " planned ", "仕事/空", ""], pinned=["Planned"])["extra"] == ["Planned", "仕事/空"]
     # An earlier web app doesn't know about them, and doesn't take them away.
     assert put(pinned=["Work"], colors={"work": "red", "仕事/空": "blue"})["extra"] == ["Planned", "仕事/空"]
-    client.post("/api/tags/rename", headers=user_h, json={"from": "仕事", "to": "Job"})
+    rename_label(client, user_h, "仕事", "Job")
     prefs = client.get(url, headers=user_h).get_json()
     assert prefs == {"pinned": ["Work"], "colors": {"work": "red", "job/空": "blue"}, "sort": "az",
                      "extra": ["Planned", "Job/空"]}
-    client.delete("/api/tags/planned", headers=user_h)
-    client.delete("/api/tags/job", headers=user_h)
-    assert client.get(url, headers=user_h).get_json()["extra"] == ["Job/空"]
     assert put(extra=[])["extra"] == []
     for bad in ("x", [1], None, [str(i) for i in range(501)]):
         put(400, extra=bad)
@@ -385,9 +380,9 @@ def test_public_places(app, client, user_h):
 def test_notes_locked_the_old_way_stay_out_of_graph_and_title_search(app, client, user_h):
     _note(client, user_h, title="PIN only", content="[[Open]]", locked=True)
     _note(client, user_h, title="Open", content="[[PIN only]]")
-    g = client.get("/api/graph", headers=user_h).get_json()
-    assert [n["title"] for n in g["nodes"]] == ["Open"] and g["edges"] == []
     with app.app_context():
+        shown, edges, *_ = build_graph(user())
+        assert [n.title for n in shown] == ["Open"] and edges == []
         assert svc.search(user(), title="PIN")[1] == 0
 
 
@@ -428,12 +423,11 @@ def test_your_own_labels_and_pin_count_on_a_note_shared_with_you(app, client, sh
         assert svc.labels(bob, ["Finance"]) == []
 
     def graph(**q):
-        nodes = client.get("/api/graph", query_string=q, headers=bob_h).get_json()["nodes"]
-        return {n["title"]: (n["tags"], n["color"]) for n in nodes}
-    assert graph()["Trip"] == (["Projects/Été", "Mine"], "blue")
-    assert set(graph(label="projects/ÉTÉ")) == {"Trip"} and graph(label="Finance") == {}
+        with app.app_context():
+            return {n.title for n in build_graph(user("bob"), **q)[0]}
+    assert graph(label="projects/ÉTÉ") == {"Trip"} and graph(label="Finance") == set()
     client.patch(f"/api/notes/{nid}/mine", headers=bob_h, json={"archived": True})
-    assert set(graph()) == {"Other"} and set(graph(include_archived="true")) == {"Trip", "Other"}
+    assert graph() == {"Other"} and graph(include_archived=True) == {"Trip", "Other"}
 
 
 def test_an_ai_app_limited_to_labels_goes_by_yours(client, shared_note, token, mcp_client):  # noqa: F811
@@ -463,7 +457,7 @@ def test_a_note_from_a_shared_template_gets_your_labels(client, shared_note, tok
 def test_an_ai_app_renames_its_own_limit(app, client, user_h, token, mcp_client):  # noqa: F811
     _note(client, user_h, title="Plan", content="x", tags=["Jobs/A"])
     t = token(user_h, ["Jobs/A"])
-    assert client.post("/api/tags/rename", headers=user_h, json={"from": "Jobs", "to": "Career"}).status_code == 200
+    assert rename_label(client, user_h, "Jobs", "Career")["apps"] == 1
     assert "Plan" in tool(mcp_client, t, "list_notes")[0]
     with app.app_context():
         assert McpGrant.query.one().label_limit == ["Career/A"]

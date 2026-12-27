@@ -1,5 +1,8 @@
 import uuid
 
+from app.social import build_graph
+
+from .acting import as_person
 from .conftest import login
 
 
@@ -20,16 +23,17 @@ def test_graph(client, user_h):
     c = _note(client, user_h, title="Gamma", content="[[Alpha]] [[Alpha]]")
     _note(client, user_h, title="Secret", content="[[Alpha]]", encrypted="x")
     _note(client, user_h, title="Old", content="[[Alpha]]", archived=True)
-    g = client.get("/api/graph", headers=user_h).get_json()
-    assert {n["title"] for n in g["nodes"]} == {"Alpha", "Beta", "Gamma"}
-    edges = {(e["source"], e["target"]) for e in g["edges"]}
-    assert edges == {(a["id"], b["id"]), (a["id"], c["id"]), (b["id"], a["id"]), (c["id"], a["id"])}
-    assert g["unresolved"] == [{"source": a["id"], "title": "Missing"}]
-    alpha = next(n for n in g["nodes"] if n["id"] == a["id"])
-    assert alpha["links_out"] == 2 and alpha["links_in"] == 2
-    g = client.get("/api/graph?label=proj", headers=user_h).get_json()
-    assert len(g["nodes"]) == 2 and len(g["edges"]) == 2
-    assert len(client.get("/api/graph?include_archived=true", headers=user_h).get_json()["nodes"]) == 4
+
+    def graph(**q):
+        shown, edges, unresolved, links_out, links_in = as_person(client, user_h, lambda user: build_graph(user, **q))
+        return ({n.title for n in shown}, {(e["source"], e["target"]) for e in edges}, unresolved,
+                (links_out[a["id"]], links_in[a["id"]]))
+
+    links = {(a["id"], b["id"]), (a["id"], c["id"]), (b["id"], a["id"]), (c["id"], a["id"])}
+    assert graph() == ({"Alpha", "Beta", "Gamma"}, links, [{"source": a["id"], "title": "Missing"}], (2, 2))
+    titles, links, *_ = graph(label="proj")
+    assert len(titles) == len(links) == 2
+    assert len(graph(include_archived=True)[0]) == 4
 
 
 def test_public_notebooks(app, client, user_h):

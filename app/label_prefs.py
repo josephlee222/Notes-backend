@@ -91,17 +91,6 @@ def rename_in_prefs(user, old, new):
     _save(user, prefs)
 
 
-def remove_from_prefs(user, gone):
-    """Forget the pins, colours and labels without a note that gone(label) says were deleted. Caller commits."""
-    if not user.label_prefs:
-        return
-    prefs = get_prefs(user)
-    for key in ("pinned", "extra"):
-        prefs[key] = [label for label in prefs[key] if not gone(label)]
-    prefs["colors"] = {label: color for label, color in prefs["colors"].items() if not gone(label)}
-    _save(user, prefs)
-
-
 def colors_under(user, label):
     """Colours for label and the labels nested under it, keyed by lowercased full path."""
     return {k: v for k, v in get_prefs(user)["colors"].items() if under(k, label)}

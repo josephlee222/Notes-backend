@@ -334,27 +334,12 @@ def rename_label(user, old, new):
     return {"notes": changed, "merged": len(others), "notebooks": followed["notebooks"], "apps": followed["apps"]}
 
 
-def delete_label(user, name, recursive=False):
-    """Take a label off everything the user has it on (recursive: the ones nested under it too). Returns how many notes
-    changed. A public notebook or AI connection that names it stays as it is: see label_uses.move."""
-    from ..label_prefs import remove_from_prefs
-    name = name.strip()
-
-    def gone(t):
-        return under(t, name) if recursive else t.lower() == name.lower()
-
-    write_lock(user)
-    changed = _change_labels([(target, [t for t in target.tags if not gone(t)]) for target in _labelled_by(user, name)])
-    remove_from_prefs(user, gone)
-    db.session.commit()
-    return changed
-
-
 def backlinks(user, note):
-    from ..notes import WIKI_LINK, _live_accessible
+    from ..notes import WIKI_LINK
     from ..search_index import contains
     names = [note.id] + ([note.title] if note.title and not note.encrypted else [])
-    q = _live_accessible(user).filter(Note.id != note.id, db.or_(*(contains(Note.content, "[[" + n) for n in names)))
+    q = accessible_query(user).filter(Note.deleted_at.is_(None), Note.encrypted.is_(None), Note.id != note.id,
+                                      db.or_(*(contains(Note.content, "[[" + n) for n in names)))
     out = []
     targets = {note.id.lower(), (note.title or "").strip().lower()} - {""}
     for n in q.order_by(Note.edited_at.desc()).limit(200).all():
@@ -569,6 +554,13 @@ def reminders_between(user, start, end):
     when = mine_col(user, "reminder_at")  # a collaborator's reminders are their own
     base = with_personal(accessible_query(user).filter(Note.deleted_at.is_(None)), user)
     return prefetch_notes(base.filter(when >= start, when <= end).order_by(when).all(), user)
+
+
+def written_between(user, start, end):
+    """The notes that were created or edited in this time, last edited first."""
+    found = accessible_query(user).filter(Note.deleted_at.is_(None), db.or_(
+        Note.created_at.between(start, end), Note.edited_at.between(start, end)))
+    return prefetch_notes(found.order_by(Note.edited_at.desc()).limit(1000).all(), user)
 
 
 def trash_list(user):

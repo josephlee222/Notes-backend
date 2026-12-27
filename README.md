@@ -297,17 +297,11 @@ the `3\*4` the editor writes for it). Checklists are plain Markdown (`- [ ]` / `
 `created_by_app` is the name of the AI app (MCP connection or access token) that created the note, or `null`.
 It is set once when the note is created over MCP and can't be changed through the API.
 
-### Bulk actions, links, calendar, encryption
+### Emptying Trash, links, encryption
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/notes/bulk` | `{ids, action, value?}` | `{notes: [updated], errors: [{id, error, status}]}` |
-| GET | `/api/notes/<id>/backlinks` | | `{notes: [{id, title, updated_at, edited_at}]}`, last edited first |
-| GET | `/api/notes/resolve?title=X` | | note (by case-insensitive title or id; the last edited of several), 404 if none |
-| GET | `/api/calendar?from=ISO&to=ISO` | | `{from, to, reminders: [notes], notes: [created/edited in range]}` (default ±31 days) |
-
-Bulk actions: `archive`, `unarchive`, `pin`, `unpin`, `color` (value), `add_tags` / `remove_tags` (value: string[]),
-`set_folder` (value, now adds it as a label), `delete`, `restore`, `purge` (the last four need ownership). Up to 500 ids.
+| POST | `/api/notes/bulk` | `{ids, action: "purge"}`, up to 500 ids | erases these notes for good (their owner only): `{notes: [erased], errors: [{id, error, status}]}` |
 
 Links use `[[Note title]]`, `[[<note id>]]` or `[[target|label]]`.
 
@@ -422,11 +416,10 @@ of a lock gets the same `409`, while a pin or label from there goes in. Locking 
 session and its sharing; from then on History keeps encrypted versions (`encrypted` in a version). Without a
 base (earlier versions of the web app) an edit is taken as it comes and what it replaces is kept as a version.
 
-### Graph, public notebooks, comments
+### Public notebooks, comments
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/graph?label=&include_archived=false` | | `{nodes: [{id, title, tags, color, updated_at, links_out, links_in}], edges: [{source, target}], unresolved: [{source, title}]}` |
 | GET | `/api/notebooks` | | `{notebooks: [{id, label, slug, title, description, url, note_count, published_at, updated_at}]}` |
 | POST | `/api/notebooks` | `{label, title?, description?, slug?}` | 201 notebook. Without a slug the next free one made from the label (`cafe`, `cafe-2`; `notebook` when it has no Latin letters). 409 `slug_taken` for a slug you gave that is taken, or the same label again |
 | PATCH | `/api/notebooks/<id>` | `{title?, description?, slug?}` | notebook |
@@ -456,23 +449,18 @@ Anyone with view access can read and post; encrypted notes return 409. Deleted c
 `?since=` returns them with `deleted: true` and an empty body. Notes carry `comment_count`, and adding
 or deleting a comment bumps the note in `?since`.
 
-### Tags and folders
+### Labels
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/tags` | | `{tags: [{name, count}], folders: []}` |
-| POST | `/api/tags/rename` | `{from, to}` | `{updated, merged, notebooks, apps}`: case-insensitive; also renames nested `from/...` labels, and their pins and colours |
-| DELETE | `/api/tags/<name>[?recursive=true]` | | `{updated}`: removes the label (and nested ones with `recursive`) |
 | GET | `/api/labels/uses` | | `{notebooks: [{id, label, title, slug, url}], apps: [{id, name, labels}]}`: what else names a label |
 | POST | `/api/labels/moved` | `{from, to, notebooks, apps, recursive?}` or `{undo}` | `{notebooks, apps, undo}` |
 
-The old `/api/folders/...` routes are aliases of the tag routes.
-
-Public notebooks and AI connections limited to labels name a label too. The rename above takes them along (`notebooks`,
-`apps`: how many) unless other notes had the new name already (`merged`: how many), because then the two labels become one
-and following would publish those notes or show them to the app. Deleting a label never unpublishes anything.
-The web app changes labels note by note, offline too, and then calls `/api/labels/moved`: `notebooks: true` and `apps: true`
-say what goes along, for the label and everything nested under it. `to: null` means deleted: `notebooks: true` unpublishes
+Public notebooks and AI connections limited to labels name a label too. When an AI app or a custom module renames a label
+(`rename_label` in `app/services/notes.py`: whatever its case, with the labels nested under it), they go along unless other
+notes had the new name already, because then the two labels become one and following would publish those notes or show them
+to the app. The web app changes labels note by note, offline too, and then calls `/api/labels/moved`: `notebooks: true` and
+`apps: true` say what goes along, for the label and everything nested under it. `to: null` means deleted: `notebooks: true` unpublishes
 the notebook of the label (with `recursive: true` also the ones of labels nested under it), and limits stay, since an app
 without a label in its limit would see every note. Sending the answer's `undo` back restores exactly that; a notebook whose
 address was taken meanwhile comes back at the next free one.
@@ -498,7 +486,8 @@ after they were added: what the owner took out before sharing it is not theirs t
 |---|---|---|
 | GET | `/api/notes/<id>/versions` | `{versions: [{id, title, content, encrypted, created_at, size}]}` newest first; with `?brief=1` `preview` (the first 200 characters) instead of a `content` that isn't empty |
 | GET | `/api/notes/<id>/versions/<vid>` | version |
-| POST | `/api/notes/<id>/versions/<vid>/restore` | note (current text is saved as a version first) |
+
+The web app restores a version by saving its title and text (`PUT`); AI apps have `restore_version`.
 
 ### Clean-up of stored notes
 
@@ -516,10 +505,10 @@ minutes wait for the next run. A second run changes nothing.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/trash` | `{notes: [... with purge_at], retention_days}` |
-| POST | `/api/notes/<id>/restore` | note (410 if purged). `PUT` with `deleted: false` also restores. |
 | DELETE | `/api/notes/<id>/permanent` (or `?permanent=true`) | purged note. A note that isn't in Trash and has text, history or collaborators goes to Trash instead (`deleted`, not `purged`), unless `?trashed=1` says the person deleted it from Trash |
-| DELETE | `/api/trash` | `{purged: n}` |
+| DELETE | `/api/trash` | `{purged: n}`. Only earlier versions of the web app use it: it now names the notes it erases (`/api/notes/bulk`) |
+
+`DELETE /api/notes/<id>` moves a note to Trash and `PUT` with `deleted: false` takes it out again.
 
 A note that is written in while it is in Trash, on a device that hadn't heard of that, stays there with the new words. Its
 `deleted_at` becomes now, so they are kept for the full `TRASH_RETENTION_DAYS`, and so does its `edited_at`: when the two
@@ -530,33 +519,22 @@ A purged note stays as a tombstone (`deleted: true, purged: true`) so other devi
 Everything else is wiped: title and text, labels and settings, the encrypted text, versions, live editing's copy, comments,
 the text and sizes of its pictures. Writes to a purged note are ignored.
 
-### Export and import
+### Export
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/export` | | zip: `notes/<title>.md` with YAML front matter (id, title, tags, pinned, archived, `is_template`, color, `reminder_at`, `created_at`, `edited_at`, `updated_at`), plus `images/`, `modules/` and `notes.json`, which says what wrote it. Locked notes are named in `left-out.txt`: the server can't read them |
-| POST | `/api/import` | multipart `file`: `.zip` export or a `.md` file | `{imported: n, skipped?: [file names], not_locked?: [titles]}` |
 
-The web app makes and reads its own exports (Settings, Export notes and Import notes): those can hold locked notes that
-are unlocked, and pictures and files with links that work in other apps. Both read each other's, except that this import
-leaves out the files of a web app export (`files/`) and names them in `skipped`, and can't lock notes that were locked:
-they come in readable and are named in `not_locked`.
-
-Imports always create new notes, dated as they were last edited (`edited_at`, or `updated_at` in older exports). An
-export comes back as it was: colour, archive, templates, untitled notes and every space. Reminders that have passed
-don't, and other settings in the front matter of a file stay in the note's text. Images in an export zip are
-re-uploaded, by the same rules as `/api/uploads?kind=file`, and links rewritten. Notes are saved 50 at a time, so others
-can save in between. A zip may hold 20,000 files and unpack to 300 MB and 200 times its own size (413); a note may have
-2,000,000 characters, and each file as well as the zip itself `MAX_UPLOAD_MB`. Files that are too large, damaged or
-don't fit in the person's storage are left out and named in `skipped`.
+The web app makes its own exports (Settings, Export notes): those can hold locked notes that are unlocked, and pictures and
+files with links that work in other apps. Its import (Settings, Import notes) reads both. This one also has the files no note
+uses, and what custom modules keep (`modules/<id>.json`), which no import reads back.
 
 ### Reminders (Web Push)
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | POST | `/api/push/subscribe` | PushSubscription JSON, bare or as `{subscription}`; the endpoint must be https and public | 201 `{ok}` |
-| POST | `/api/push/unsubscribe` (or `DELETE /api/push/subscribe`) | `{endpoint}` | `{ok}` |
-| POST | `/api/push/test` | | `{sent}` |
+| POST | `/api/push/unsubscribe` | `{endpoint}` | `{ok}` |
 
 When `reminder_at` passes, every subscription of the note's owner (or of the collaborator whose reminder it is) gets one
 push with payload `{title, body, note_id, at: "<reminder_at>", url: "/note/<id>", tag: "reminder-<id>"}`, and the note's
@@ -579,7 +557,6 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
 | GET | `/api/uploads` | | `{images: [...]}` for the current user, newest first |
 | GET | `/api/uploads?uses=1` | | The same list for the Storage page, and `{storage_used, storage_quota, unused_files_days}` |
 | POST | `/api/uploads/delete` | `{ids}` (at most 1,000) | `{deleted: [ids], storage_used}`; ids that aren't there are skipped |
-| DELETE | `/api/uploads/<id>` | | `{ok: true}` |
 
 `orphaned_at`: since when nothing has used the file, or null (see [Unused files](#unused-files)). With `?uses=1` each file
 has `used_in`, the places the person can be told about, and `delete_on`, the day an unused one will be deleted (null when
@@ -800,8 +777,8 @@ Pinned labels, label colours, the label sort order and labels without a note fol
 Colours are one of red, orange, amber, green, teal, blue, purple, pink, grey. Pins are de-duplicated ignoring
 case; at most 500 pins and colours in all. `extra` holds labels that aren't on a note yet, at most 500; web apps from before
 Dec 2026 keep those on the device. They would send an outdated list back, so it is only in the answer with `?extra=1`.
-Renaming a label (`POST /api/tags/rename` or the MCP `rename_label` tool) moves its pin, colour and empty labels, and those
-of nested labels, along with it. Public notebook and public note responses include `label_colors` for the notebook's label
+Renaming a label with the MCP `rename_label` tool or in a custom module moves its pin, colour and empty labels, and those of
+nested labels, along with it (the web app does that itself). Public notebook and public note responses include `label_colors` for the notebook's label
 and labels nested under it.
 
 
@@ -830,8 +807,7 @@ A module is also off while a module it requires is off. `GET /api/auth/me` (and 
 | PUT | `/api/admin/modules/<id>` | `{policy}` | the admin list |
 
 Turning a module off never deletes data; it hides the feature in the apps and refuses its API with 403
-`{code: "module_disabled", module, reason}` (`/api/graph` for Graph, `/api/marketplace…` for the marketplace,
-`/api/calendar` for Calendar, `/api/push/subscribe` and `/test` for Reminders, `/api/notebooks…` for Public
+`{code: "module_disabled", module, reason}` (`/api/marketplace…` for the marketplace, `/api/push/subscribe` for Reminders, `/api/notebooks…` for Public
 notebooks, `/api/notes/<id>/comments…` for Comments, `POST /api/uploads?kind=file` for File attachments and audio
 uploads for Voice notes). Diagrams and Maths have nothing to refuse on the server: notes are text, and the apps show a
 diagram or formula as its source while the module is off. Public notebook pages (`/api/public/u/…`, OG pages) follow

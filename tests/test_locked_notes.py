@@ -10,6 +10,8 @@ from app.extensions import db
 from app.locked import locked_with_text, text_hash
 from app.models import Note, NoteLiveDoc, NoteVersion, User, iso, utcnow
 
+from .acting import restore_version
+
 LOCK = {"v": 2, "salt": "a", "iterations": 1, "wrapped": {"iv": "b", "ct": "c"}, "kid": "one"}
 
 
@@ -197,8 +199,8 @@ def test_history_of_a_locked_note_is_encrypted(app, client, user_h, diary):
     put(client, user_h, diary, encrypted="E2", base_encrypted=text_hash("E1"))
     put(client, user_h, diary, encrypted="E3", base_encrypted=text_hash("E2"))
     assert [(v["encrypted"], v["title"], v["content"]) for v in versions()] == [("E2", "", ""), ("E1", "", "")]
-    r = client.post(f"/api/notes/{diary}/versions/{versions()[1]['id']}/restore", headers=user_h)
-    assert r.get_json()["encrypted"] == "E1" and versions()[0]["encrypted"] == "E3"
+    assert restore_version(client, user_h, diary, versions()[1]["id"])["encrypted"] == "E1"
+    assert versions()[0]["encrypted"] == "E3"
     put(client, user_h, diary, title="Diary", content="open", base_encrypted=text_hash("E1"))
     assert versions() == []
 

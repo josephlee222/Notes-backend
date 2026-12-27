@@ -25,7 +25,6 @@ log = logging.getLogger(__name__)
 TIMEOUT = 15
 # How long the push services keep a message for a device that is off or has no signal (seconds).
 REMINDER_TTL = 48 * 3600
-TEST_TTL = 600
 # A reminder this late is marked as sent without ringing: its note was in the trash, or the server was off for long.
 TOO_LATE = timedelta(days=1)
 # Devices whose push service had a problem are tried again after these pauses, for about 2 hours in all.
@@ -78,7 +77,6 @@ def subscribe(user):
 
 
 @bp.post("/unsubscribe")
-@bp.delete("/subscribe")
 @login_required
 def unsubscribe(user):
     data = request.get_json(silent=True) or {}
@@ -88,19 +86,6 @@ def unsubscribe(user):
     PushSubscription.query.filter_by(endpoint=endpoint, user_id=user.id).delete()
     db.session.commit()
     return jsonify({"ok": True})
-
-
-@bp.post("/test")
-@login_required
-@requires_module("reminders")
-def test_push(user):
-    if not push_enabled():
-        raise APIError("Push notifications are not configured on the server", 503)
-    sent, _ = send_to_user(user.id, {
-        "title": "Test notification", "body": "Push notifications are working.",
-        "url": "/", "tag": "test",
-    })
-    return jsonify({"sent": sent})
 
 
 def drop_subscriptions(user_id, keep=None):
@@ -152,7 +137,7 @@ def _post(sub_id, info, payload, ttl, topic):
         return "refused"
 
 
-def send_to_user(user_id, payload, ttl=TEST_TTL, topic=None, only=None, skip=(), beat=None):
+def send_to_user(user_id, payload, ttl, topic=None, only=None, skip=(), beat=None):
     """Send a message to a person's devices. Returns how many got it, and the endpoints worth another try.
 
     only: just these endpoints. skip: endpoints that didn't answer a moment ago; they count as failed without waiting

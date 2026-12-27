@@ -647,9 +647,8 @@ def _reminders(call, s, e):
 
 def _changed(call, s, e):
     """Notes created or edited between s and e, without the locked ones and what the user archived."""
-    from app.notes import calendar_range
-    _, notes = calendar_range(call.user, s, e)
-    return [n for n in notes if svc.in_labels(n, call.labels, call.user) and not svc.is_locked(n) and not mine(call, n).archived]
+    return [n for n in svc.written_between(call.user, s, e)
+            if svc.in_labels(n, call.labels, call.user) and not svc.is_locked(n) and not mine(call, n).archived]
 
 
 def _due_tasks(call):

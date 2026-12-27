@@ -33,7 +33,7 @@ def test_thumbnails(app, client, user_h):
     assert client.get(path + "?w=123").status_code == 400
     assert client.get("/uploads/thumbs/" + f"{img['id']}-320.webp").status_code == 404
     # Deleting the upload deletes its thumbnails.
-    assert client.delete(f"/api/uploads/{img['id']}", headers=user_h).status_code == 200
+    client.post("/api/uploads/delete", headers=user_h, json={"ids": [img["id"]]})
     assert not [f for f in os.listdir(thumbs) if f.startswith(img["id"])]
 
 

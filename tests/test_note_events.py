@@ -36,7 +36,7 @@ def test_edits_trash_restore_and_purge(client, user_h, note, heard):
     heard.clear()
     client.delete(url, headers=user_h)
     client.delete(url, headers=user_h)
-    client.post(f"{url}/restore", headers=user_h)
+    client.put(url, headers=user_h, json={"deleted": False})
     client.delete(url, headers=user_h)
     client.delete(f"{url}/permanent", headers=user_h)  # already gone for everyone
     assert heard == [[("deleted", None)], [("created", None)], [("deleted", None)]]

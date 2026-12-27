@@ -7,7 +7,9 @@ from app import live
 from app.extensions import db
 from app.models import Note, NoteVersion, utcnow
 from app.notes import snapshot
+from app.utils import APIError
 
+from .acting import rename_label
 from .test_live import Ed, _note, _reg
 from .test_saves import at_once, make
 
@@ -191,10 +193,10 @@ def test_long_labels_stay_whole_and_a_rename_never_joins_two(client, user_h):
     nid = client.post("/api/notes", json={"content": "c", "tags": [a, b]}, headers=user_h).get_json()["id"]
     tags = lambda: client.get(f"/api/notes/{nid}", headers=user_h).get_json()["tags"]
     assert tags() == [a, b]
-    assert client.post("/api/tags/rename", json={"from": "p", "to": "parent"}, headers=user_h).get_json()["updated"] == 1
+    assert rename_label(client, user_h, "p", "parent")["notes"] == 1
     assert tags() == ["parent" + a[1:], "parent" + b[1:]]
-    r = client.post("/api/tags/rename", json={"from": "parent", "to": "y" * 250}, headers=user_h)
-    assert r.status_code == 400 and "too long" in r.get_json()["error"]
+    with pytest.raises(APIError, match="too long"):
+        rename_label(client, user_h, "parent", "y" * 250)
     assert tags() == ["parent" + a[1:], "parent" + b[1:]]
 
 
@@ -206,7 +208,7 @@ def test_odd_input_is_answered_not_a_crash(client, user_h, admin_h):
     for body in ("[1]", '"x"', "5", "{", "\xff"):
         for method, url in (("post", "/api/auth/login"), ("post", "/api/auth/register"), ("put", "/api/auth/me"),
                             ("post", "/api/notes"), ("put", n), ("patch", n), ("patch", n + "/mine"),
-                            ("post", "/api/notes/bulk"), ("post", "/api/marketplace"), ("post", "/api/tags/rename"),
+                            ("post", "/api/notes/bulk"), ("post", "/api/marketplace"), ("post", "/api/labels/moved"),
                             ("post", n + "/collaborators"), ("post", n + "/comments"), ("post", "/api/notebooks"),
                             ("put", "/api/me/label-prefs"), ("post", "/oauth/register")):
             r = getattr(client, method)(url, data=body.encode("latin-1"), content_type="application/json", headers=user_h)
@@ -216,7 +218,6 @@ def test_odd_input_is_answered_not_a_crash(client, user_h, admin_h):
         ("post", "/api/auth/login", {"username": "alice", "password": 5}, 401),
         ("post", "/api/auth/register", {"username": "carol", "password": "secret1234", "display_name": 5}, 400),
         ("put", "/api/auth/me", {"display_name": "n" * 61}, 400),
-        ("post", "/api/tags/rename", {"from": 5, "to": 6}, 400),
         ("post", "/api/marketplace", {"title": 5, "content": "c", "category": 5}, 400),
         ("post", n + "/collaborators", {"username": 5}, 404),
         ("put", n, {"content": "x", "updated_at": "9999-12-31T23:59:59-10:00"}, 400),
@@ -228,7 +229,7 @@ def test_odd_input_is_answered_not_a_crash(client, user_h, admin_h):
     big = "9" * 30
     for url, status in (("/api/notes?since=0001-01-01T00:00:00Z", 400), (f"{n}/versions/{big}", 400),
                         ("/api/notes?q=te%00xt", 200), (f"/api/marketplace?page={big}", 200),
-                        ("/api/marketplace?q=%00", 200), ("/api/trash", 200)):
+                        ("/api/marketplace?q=%00", 200)):
         assert client.get(url, headers=user_h).status_code == status, url
     assert client.delete(f"{n}/collaborators/{big}", headers=user_h).status_code == 400
     assert client.post("/api/notes", headers=user_h).status_code == 201  # nothing sent is still an empty note

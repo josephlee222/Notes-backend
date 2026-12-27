@@ -279,7 +279,7 @@ def test_a_connection_is_told_what_it_cannot_undo(client, user_h, connect, recip
     assert "Use restore_from_trash to undo." in done and "Restored" in ai("restore_from_trash", note_id=private)
     for n in (recipes["id"], linked):
         assert "anyone can read" in ai.wrong("restore_from_trash", note_id=n)
-        client.post(f"/api/notes/{n}/restore", headers=user_h)
+        client.put(f"/api/notes/{n}", headers=user_h, json={"deleted": False})
     assert "restore_from_trash" not in ai.confirm("trash_note", note_ids=[linked])[1]
     # One that may share brings them back, and is told where they are then.
     ai = connect(user_h)

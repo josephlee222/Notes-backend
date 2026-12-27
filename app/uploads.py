@@ -184,15 +184,6 @@ def list_uploads(user):
     })
 
 
-@bp.get("/api/uploads/<image_id>")
-@login_required
-def get_upload(user, image_id):
-    img = db.session.get(Image, image_id)
-    if img is None or img.user_id != user.id:
-        raise APIError("Image not found", 404)
-    return jsonify(_image_dict(img))
-
-
 def remove_files(files):
     """Remove uploads from the disk, with their thumbnails, once their rows are gone. files: things with the id and
     filename of one."""
@@ -215,14 +206,6 @@ def _delete(user, ids):
     db.session.commit()
     remove_files(imgs)
     return [i.id for i in imgs]
-
-
-@bp.delete("/api/uploads/<image_id>")
-@login_required
-def delete_upload(user, image_id):
-    if not _delete(user, [image_id]):
-        raise APIError("Image not found", 404)
-    return jsonify({"ok": True})
 
 
 @bp.post("/api/uploads/delete")

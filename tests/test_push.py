@@ -416,7 +416,7 @@ def test_restored_note_does_not_ring_for_last_week(app, client, user_h, service,
     device(user_h, "phone/ok")
     n = add_note(client, user_h, title="old", updated_at=ago(days=10), reminder_at=ago(days=9), deleted=True)
     ring(app)
-    client.post(f"/api/notes/{n['id']}/restore", headers=user_h)
+    client.put(f"/api/notes/{n['id']}", headers=user_h, json={"deleted": False})
     assert ring(app) == 1 and service.got == []
 
 

@@ -11,8 +11,10 @@ from app.extensions import db
 from app.locked import text_hash
 from app.models import Note, NoteVersion, User, iso, utcnow
 from app.services import notes as svc
+from app.social import build_graph
 
-from .test_live import Ed, _reg
+from .acting import rename_label, restore_version
+from .test_live import Ed
 
 LONG_AGO = "2026-03-01T10:00:00Z"
 
@@ -52,12 +54,11 @@ def test_organising_leaves_it_alone(app, client, user_h, note, put):
         lambda: put(color="red", base_settings={"color": None}, edited_at=at()),
         lambda: client.patch(f"{url}/mine", headers=user_h, json={"reminder_at": "2030-01-01T00:00:00Z"}),
         lambda: client.post("/api/notes/settings", headers=user_h, json={"items": [{"id": note, "archived": True}]}),
-        lambda: client.post("/api/notes/bulk", headers=user_h, json={"ids": [note], "action": "add_tags", "value": ["b"]}),
-        lambda: client.post("/api/tags/rename", headers=user_h, json={"from": "b", "to": "c"}),
-        lambda: client.delete("/api/tags/c", headers=user_h),
+        lambda: client.patch(f"{url}/mine", headers=user_h, json={"tags": ["b"]}),
+        lambda: rename_label(client, user_h, "b", "c"),
         lambda: client.post(f"{url}/share", headers=user_h),
         lambda: client.delete(url, headers=user_h),
-        lambda: client.post(f"{url}/restore", headers=user_h),
+        lambda: client.put(url, headers=user_h, json={"deleted": False}),
         lambda: put(locked=True, updated_at=at()),
     ]
     for i, call in enumerate(calls):
@@ -66,7 +67,7 @@ def test_organising_leaves_it_alone(app, client, user_h, note, put):
         assert not hasattr(r, "status_code") or r.status_code == 200, i
         n = client.get(url, headers=user_h).get_json()
         assert n["edited_at"] == LONG_AGO, i
-        assert i == 8 or n["updated_at"] > before["updated_at"], i  # its version moves on all the same
+        assert i == 7 or n["updated_at"] > before["updated_at"], i  # its version moves on all the same
     with app.app_context():
         user, n = User.query.filter_by(username="alice").one(), db.session.get(Note, note)
         svc.edit(user, n, {"tags": ["x"], "pinned": False}, source="Claude")
@@ -133,7 +134,7 @@ def test_edits_made_on_the_server(app, client, user_h, note):
         svc.edit(User.query.filter_by(username="alice").one(), db.session.get(Note, note), {"content": "by an app"}, source="Claude")
     assert moved() and not moved()
     v = client.get(f"{url}/versions", headers=user_h).get_json()["versions"][0]["id"]
-    assert client.post(f"{url}/versions/{v}/restore", headers=user_h).status_code == 200
+    restore_version(client, user_h, note, v)
     assert moved()
     ed = Ed(client, user_h, note)
     ed.poll()
@@ -158,21 +159,18 @@ def test_lists_go_by_it(app, client, user_h):
     link = make(client, user_h, "Links", "[[Same]]", when="2025-12-01T00:00:00Z")
     # Pinned and unpinned again: that is all that happened to the older ones since.
     for n in (old, *client.get("/api/notes?q=Tasks", headers=user_h).get_json()["notes"][1:]):
-        for action in ("pin", "unpin"):
-            client.post("/api/notes/bulk", headers=user_h, json={"ids": [n["id"]], "action": action})
+        for pinned in (True, False):
+            client.patch(f"/api/notes/{n['id']}/mine", headers=user_h, json={"pinned": pinned})
     get = lambda path: client.get(path, headers=user_h).get_json()  # noqa: E731
     assert [n["id"] for n in get("/api/notes?q=see")["notes"]] == [new["id"], old["id"]]
-    assert [n["id"] for n in get("/api/trash")["notes"]] == []
-    back = get(f"/api/notes/{target['id']}/backlinks")["notes"]
-    assert [(n["id"], n["edited_at"]) for n in back] == [(new["id"], new["edited_at"]), (old["id"], old["edited_at"])]
-    assert get("/api/notes/resolve?title=SAME")["id"] == new["id"]
-    graph = get("/api/graph")
-    assert [n["updated_at"] for n in graph["nodes"] if n["id"] == old["id"]] == [old["edited_at"]]
-    assert [e["target"] for e in graph["edges"] if e["source"] == link["id"]] == [new["id"]]
-    # What was edited in January, not what was pinned today.
-    assert [n["id"] for n in get("/api/calendar?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z")["notes"]][:1] == [old["id"]]
-    today = get(f"/api/calendar?from={at(-3600)}&to={at(3600)}")["notes"]
-    assert today == []
+    with app.app_context():
+        alice = User.query.filter_by(username="alice").one()
+        assert [n.id for n in svc.backlinks(alice, db.session.get(Note, target["id"]))] == [new["id"], old["id"]]
+        assert [e["target"] for e in build_graph(alice)[1] if e["source"] == link["id"]] == [new["id"]]
+        # What was edited in January, not what was pinned today.
+        first = datetime(2026, 1, 1)
+        assert svc.written_between(alice, first, first + timedelta(days=1))[0].id == old["id"]
+        assert svc.written_between(alice, utcnow() - timedelta(hours=1), utcnow()) == []
     # What other people see.
     nb = client.post("/api/notebooks", headers=user_h, json={"label": "Pub"}).get_json()
     public = client.get(f"/api/public/u/alice/{nb['slug']}").get_json()["notes"]
@@ -189,26 +187,12 @@ def test_lists_go_by_it(app, client, user_h):
         assert tasks.tasks_note(alice).id == last["id"]
 
 
-def test_export_and_import_keep_it(client, user_h):
+def test_an_export_says_it(client, user_h):
     n = make(client, user_h, "Kept")
     client.patch(f"/api/notes/{n['id']}", headers=user_h, json={"pinned": True})
     data = client.get("/api/export", headers=user_h).data
     md = zipfile.ZipFile(io.BytesIO(data)).read("notes/Kept.md").decode()
     assert f"edited_at: '{LONG_AGO}'" in md and "updated_at: '" in md
-    bob_h = _reg(client, "bob")
-
-    def imported(text, h=bob_h):
-        r = client.post("/api/import", headers=h, data={"file": (io.BytesIO(text.encode()), "x.md")}, content_type="multipart/form-data")
-        assert r.get_json() == {"imported": 1}
-        return max(client.get("/api/notes", headers=h).get_json()["notes"], key=lambda n: n["updated_at"])
-
-    got = imported(md)
-    assert got["edited_at"] == LONG_AGO and got["updated_at"] > at(-60)
-    older = "\n".join(line for line in md.split("\n") if not line.startswith("edited_at")).replace("Kept", "Older")
-    line = next(x for x in older.split("\n") if x.startswith("updated_at"))
-    assert imported(older.replace(line, "updated_at: 2026-04-01T10:00:00Z"))["edited_at"] == "2026-04-01T10:00:00Z"
-    for odd in ("2999-01-01", "soon", "[1]"):
-        assert at(-60) < imported(f"---\ntitle: odd\nedited_at: {odd}\n---\ntext")["edited_at"] <= at()
 
 
 def test_modules_get_it_too(app, note):

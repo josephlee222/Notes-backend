@@ -59,18 +59,6 @@ def build_graph(user, label=None, include_archived=False, keep=None):
     return shown, edges, unresolved, out_deg, in_deg
 
 
-@bp.get("/graph")
-@login_required
-@requires_module("graph")
-def graph(user):
-    shown, edges, unresolved, out_deg, in_deg = build_graph(
-        user, request.args.get("label"),
-        request.args.get("include_archived", "false").lower() in ("1", "true"))
-    nodes = [{"id": n.id, "title": n.title, "tags": n.settings_for(user).tags, "color": n.settings_for(user).color,
-              "updated_at": iso(n.edited_at or n.updated_at), "links_out": out_deg[n.id], "links_in": in_deg[n.id]} for n in shown]
-    return jsonify({"nodes": nodes, "edges": edges, "unresolved": unresolved[:1000]})
-
-
 # ---- public notebooks (owner side) -----------------------------------------
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$")
@@ -227,7 +215,6 @@ def publish_notebook(user):
 
 
 @bp.patch("/notebooks/<int:nb_id>")
-@bp.put("/notebooks/<int:nb_id>")
 @login_required
 @requires_module("notebooks")
 def update_notebook(user, nb_id):

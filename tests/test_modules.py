@@ -22,12 +22,12 @@ def test_defaults_and_user_switch(client, user_h):
     # Everything is on except AI apps, which waits until the person allows it (as "Allow AI apps" did).
     assert all(v["enabled"] == (k != "ai") and not v["locked"] and v["reason"] is None for k, v in m.items())
 
-    r = client.put("/api/modules/graph", headers=user_h, json={"enabled": False})
-    assert r.status_code == 200 and {x["id"]: x for x in r.get_json()}["graph"]["enabled"] is False
-    assert client.get("/api/graph", headers=user_h).get_json()["code"] == "module_disabled"
-    assert client.get("/api/graph", headers=user_h).status_code == 403
-    client.put("/api/modules/graph", headers=user_h, json={"enabled": True})
-    assert client.get("/api/graph", headers=user_h).status_code == 200
+    r = client.put("/api/modules/notebooks", headers=user_h, json={"enabled": False})
+    assert r.status_code == 200 and {x["id"]: x for x in r.get_json()}["notebooks"]["enabled"] is False
+    assert client.get("/api/notebooks", headers=user_h).get_json()["code"] == "module_disabled"
+    assert client.get("/api/notebooks", headers=user_h).status_code == 403
+    client.put("/api/modules/notebooks", headers=user_h, json={"enabled": True})
+    assert client.get("/api/notebooks", headers=user_h).status_code == 200
 
     assert client.put("/api/modules/nope", headers=user_h, json={"enabled": False}).status_code == 404
     assert client.put("/api/modules/graph", headers=user_h, json={"enabled": "no"}).status_code == 400
@@ -156,7 +156,6 @@ def test_phase2_modules(app, client, user_h, mcp_client):  # noqa: F811
 
     off("calendar")
     assert call(mcp_client, token, "agenda")[1]
-    assert client.get("/api/calendar", headers=user_h).status_code == 403
     assert client.get(f"/api/notes/{n['id']}", headers=user_h).status_code == 200  # data stays
 
 
