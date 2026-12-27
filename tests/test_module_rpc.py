@@ -211,6 +211,8 @@ def test_rate_limit_and_audit(client, app, user_h, admin_h, board):
 def test_remove_drops_grants(client, admin_h, user_h, board):
     allow(client, user_h)
     client.delete("/api/admin/modules/packages/kanban", headers=admin_h)
+    r = call(client, user_h, "labels.list")
+    assert (r.status_code, r.get_json()["code"]) == (404, "no_module")  # how a page of it that is open finds out
     install(client, admin_h, package(manifest(permissions=PERMS)))
     client.put("/api/admin/modules/kanban", headers=admin_h, json={"policy": "default_on"})
     assert me_module(client, user_h, "kanban")["custom"]["granted"] == []

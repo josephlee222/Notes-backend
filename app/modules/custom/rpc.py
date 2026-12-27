@@ -361,7 +361,7 @@ def _package(user, module_id):
 
     row = active_packages().get(module_id)
     if row is None:
-        raise RpcError("No such module", 404)
+        raise RpcError("No such module", 404, code="no_module")
     if not enabled_by_id(user.id, module_id):
         raise ModuleOff(module_id, None)
     return row
