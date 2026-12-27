@@ -468,6 +468,13 @@ def share_url(share_id):
 
 # ---- uploads -----------------------------------------------------------------
 
+class QuotaFull(APIError):
+    """No room left in the person's storage for this file."""
+
+    def __init__(self):
+        super().__init__("Storage quota exceeded", 413)
+
+
 def save_upload(user, stream, original_name, allow_files=False):
     """Validate and store an uploaded image or audio file from a binary stream. Returns the Image row.
 
@@ -506,7 +513,7 @@ def save_upload(user, stream, original_name, allow_files=False):
     if size > current_app.config["MAX_CONTENT_LENGTH"]:
         raise APIError("File is too large", 413)
     if user.storage_quota is not None and user.storage_used + size > user.storage_quota:
-        raise APIError("Storage quota exceeded", 413)
+        raise QuotaFull()
     image_id = str(uuid.uuid4())
     filename = f"{image_id}.{ext}"
     folder = current_app.config["UPLOAD_FOLDER"]
@@ -522,6 +529,12 @@ def save_upload(user, stream, original_name, allow_files=False):
         width=dims[0] if dims else None, height=dims[1] if dims else None,
         ocr_status="pending" if (picture and current_app.config["OCR_ENABLED"]) else "skipped",
     )
+    if user.storage_quota is not None:
+        write_lock()  # others may have been stored since the first look, several at the same moment
+        if user.storage_used + img.size > user.storage_quota:
+            db.session.rollback()
+            os.remove(path)
+            raise QuotaFull()
     db.session.add(img)
     db.session.commit()
     if picture:

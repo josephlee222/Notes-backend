@@ -4,7 +4,9 @@ delete them (Settings > Features), and removing the module deletes everyone's.
 
 Methods (permission "storage"):
   storage.get    {key} -> {value, updated_at}; value null and updated_at null when nothing is kept under it
-  storage.set    {key, value} -> {updated_at, used, limit}; code storage_full when it doesn't fit
+  storage.set    {key, value, updated_at?} -> {updated_at, used, limit}; code storage_full when it doesn't fit. With
+                 updated_at (null: nothing was kept yet), something else kept there since gives 409 code conflict with
+                 the value and updated_at of now; without it the last write wins
   storage.delete {key} -> {deleted: true|false}
   storage.list   {prefix?} -> {items: [{key, size, updated_at}], used, limit}
 Sizes are in bytes: the key plus the value as JSON text.
@@ -14,7 +16,7 @@ import json
 from flask import current_app
 from sqlalchemy.exc import IntegrityError
 
-from ...extensions import db
+from ...extensions import db, write_lock
 from ...models import ModuleData, iso, utcnow
 from .errors import RpcError
 
@@ -85,7 +87,13 @@ def m_set(user, p, ctx):
     except (ValueError, UnicodeEncodeError):
         raise RpcError("\"value\" must be plain JSON") from None
     limit = limit_bytes()
+    if "updated_at" in p:
+        write_lock()  # what is read from here on is still there when this is saved
     row = db.session.get(ModuleData, (user.id, mid, key))
+    if "updated_at" in p and p["updated_at"] != (iso(row.updated_at) if row else None):
+        now = m_get(user, p, ctx)
+        db.session.rollback()
+        raise RpcError("Something else was kept here since you read it", 409, code="conflict", **now)
     used = used_bytes(user.id, mid) - (row.size if row else 0) + size
     if used > limit:
         raise RpcError(f"This doesn't fit: a module can keep {limit // 1024} KB for each person", 413,
