@@ -1,5 +1,7 @@
 import uuid
 
+from app.extensions import db
+from app.models import Note, prefetch_notes
 from app.social import build_graph
 
 from .acting import as_person
@@ -135,6 +137,49 @@ def test_comments(client, user_h):
 
     enc = _note(client, user_h, title="", content="", encrypted="c")
     assert client.post(f"/api/notes/{enc['id']}/comments", headers=user_h, json={"body": "x"}).status_code == 409
+
+
+def test_only_open_comments_are_counted(app, client, user_h):
+    from app.note_rows import note_dicts
+    bob_h = _reg(client, "bob")
+    n = _note(client, user_h, title="Plan", content="text")
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "edit"})
+    url = f"/api/notes/{n['id']}/comments"
+    first = client.post(url, headers=bob_h, json={"body": "one"}).get_json()["id"]
+    client.post(url, headers=bob_h, json={"body": "two"})
+
+    def counts(note):
+        return note["comment_count"], note["comment_total"]
+
+    def synced(change):
+        """What the owner's other devices hear of the note after change()."""
+        since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+        assert change().status_code == 200
+        return [counts(x) for x in client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]]
+
+    assert counts(client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()) == (2, 2)
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"resolved": True})) == [(1, 2)]
+    # said again, or a word changed: nothing to count anew
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"resolved": True})) == []
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"body": "one!"})) == []
+    # the same number wherever a note comes from
+    assert counts(client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()) == (1, 2)
+    with app.app_context():
+        assert counts(note_dicts(Note.query.filter_by(id=n["id"]), None)[0]) == (1, 2)
+        assert counts(prefetch_notes([db.session.get(Note, n["id"])], None)[0].to_dict()) == (1, 2)
+    assert synced(lambda: client.patch(f"{url}/{first}", headers=bob_h, json={"resolved": False})) == [(2, 2)]
+    assert synced(lambda: client.delete(f"{url}/{first}", headers=bob_h)) == [(1, 1)]
+
+
+def test_resolving_for_an_ai_app_is_synced_too(app, client, user_h):
+    from app.services import notes as svc
+    n = _note(client, user_h, title="Plan", content="text")
+    c = client.post(f"/api/notes/{n['id']}/comments", headers=user_h, json={"body": "one"}).get_json()
+    since = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+    with app.app_context():
+        note = db.session.get(Note, n["id"])
+        svc.set_comment_resolved(note.user, note, c["id"], True)
+    assert [x["comment_count"] for x in client.get(f"/api/notes?since={since}", headers=user_h).get_json()["notes"]] == [0]
 
 
 def test_public_preview_and_og(app, client, user_h):
