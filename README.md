@@ -569,8 +569,8 @@ rings next:
   without its day it rings on the last (`app/repeat.py`; the web app has the same in `src/repeat.js`, and both are held to
   `tests/repeat_cases.json`). Anything else is refused with 400.
 - When it rings, `reminder_at` goes on to the next of its times after now, in the same step that claims the ring, and
-  `reminder_sent` stays false. So it rings once for each time, and once after the server was off for some hours, not once for
-  every time it missed.
+  `reminder_sent` stays false. So it rings once for each time, and once after the server was off, for the last time it missed (if
+  that was within a day).
 - Where one that rings once would only be marked as sent (above), it goes on to its next time without a sound, also in Trash:
   a note taken out of there rings at the next time.
 - Setting `reminder_at` moves the next ring only (a snooze); the rule stays. `reminder_at: null` ends both. A snooze that was

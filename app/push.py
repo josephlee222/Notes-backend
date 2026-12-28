@@ -270,6 +270,9 @@ def send_due_reminders(now=None, beat=None):
         if not _claim(model, row_id, at, repeats, now):
             continue
         count += 1
+        rule = repeat.parse(repeats)
+        while rule and now - at > TOO_LATE and (later := repeat.next_time(rule, at)) <= now:
+            at = later  # after days without the server it rings for the last time there was
         if now - at <= TOO_LATE:
             _ring(_Reminder(note_id, user_id, at), now, silent, beat)
     for r in [r for r in _waiting if r.again_at <= now]:

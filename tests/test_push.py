@@ -531,6 +531,14 @@ def test_a_repeating_reminder_that_is_days_late_goes_on_without_a_sound(app, cli
     assert service.got == [] and (now["reminder_at"], now["reminder_sent"]) == (next_of(n, days=3), False)
 
 
+def test_after_days_without_the_server_a_repeating_reminder_rings_for_the_last_time(app, client, user_h, service, device):
+    device(user_h, "phone/ok")
+    n = add_note(client, user_h, **daily(minutes_ago=2 * 24 * 60 + 5))
+    ring(app)
+    assert [m["at"] for m in service.got] == [next_of(n, days=2)]
+    assert client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()["reminder_at"] == next_of(n, days=3)
+
+
 def test_a_repeating_reminder_does_not_ring_for_times_that_passed_in_trash(app, client, user_h, service, device):
     first = daily()
     bob, n = shared_with_bob(client, user_h, **first)
