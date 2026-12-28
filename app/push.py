@@ -271,8 +271,10 @@ def send_due_reminders(now=None, beat=None):
             continue
         count += 1
         rule = repeat.parse(repeats)
-        while rule and now - at > TOO_LATE and (later := repeat.next_time(rule, at)) <= now:
-            at = later  # after days without the server it rings for the last time there was
+        if rule and now - at > TOO_LATE:  # after days without the server it rings for the last time there was
+            later = repeat.next_time(rule, now - TOO_LATE)
+            while later <= now:
+                at, later = later, repeat.next_time(rule, later)
         if now - at <= TOO_LATE:
             _ring(_Reminder(note_id, user_id, at), now, silent, beat)
     for r in [r for r in _waiting if r.again_at <= now]:
