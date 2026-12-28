@@ -158,6 +158,7 @@ class Note(db.Model):
     folder = db.Column(db.String(120), nullable=True, index=True)
     reminder_at = db.Column(db.DateTime, nullable=True, index=True)
     reminder_sent_at = db.Column(db.DateTime, nullable=True)
+    reminder_repeat = db.Column(db.String(160), nullable=True)  # the rule a repeating one goes by (app/repeat.py)
     share_id = db.Column(db.String(64), nullable=True, unique=True, index=True)
     purged = db.Column(db.Boolean, nullable=False, default=False)
     archived = db.Column(db.Boolean, nullable=False, default=False)
@@ -257,6 +258,7 @@ class Note(db.Model):
             "tags": mine.tags,
             "folder": self.folder,
             "reminder_at": iso(mine.reminder_at),
+            "reminder_repeat": mine.reminder_repeat,
             "reminder_sent": mine.reminder_sent_at is not None,
             "share_id": self.share_id,
             "purged": self.purged,
@@ -349,6 +351,7 @@ class NoteCollaborator(db.Model):
     tags_json = db.Column("tags", db.Text, nullable=False, default="[]", server_default="[]")
     reminder_at = db.Column(db.DateTime, nullable=True, index=True)
     reminder_sent_at = db.Column(db.DateTime, nullable=True)
+    reminder_repeat = db.Column(db.String(160), nullable=True)  # the rule a repeating one goes by (app/repeat.py)
     # When these last changed, so the collaborator's ?since sync picks the note up again.
     settings_at = db.Column(db.DateTime, nullable=True)
 

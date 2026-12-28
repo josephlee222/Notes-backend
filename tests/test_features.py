@@ -167,7 +167,7 @@ def test_push_and_reminders(app, client, user_h):
     with app.app_context(), mock.patch("pywebpush.webpush") as wp:
         assert send_due_reminders() == 1
         payload = wp.call_args.kwargs["data"]
-        assert '"note_id": "%s"' % due["id"] in payload and '"/note/%s"' % due["id"] in payload
+        assert '"note_id": "%s"' % due["id"] in payload and '"/note/%s?rang=' % due["id"] in payload
         assert send_due_reminders() == 0
     n = client.get(f"/api/notes/{due['id']}", headers=user_h).get_json()
     assert n["reminder_sent"] is True

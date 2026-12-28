@@ -263,6 +263,44 @@ const checks = {
     assert.deepEqual(calls, ['2027-02-10T01:30:00.000Z', '2026-12-28T02:00:00Z', '2026-12-29T00:00:00.000Z']);
   },
 
+  async 'a reminder that repeats: a row a day, and only the next one moves'({ show, log }) {
+    const at = (day, hour = 1) => `2026-12-${day}T0${hour}:00:00Z`; // 9:00 in Singapore
+    const later = [27, 28, 29].map((d) => at(d));
+    const notes = { n1: ref('Pill', { repeats: 'every day', rule: 'FREQ=DAILY;…' }) };
+    const rows = [{ note_id: 'n1', at: at(26) }, ...later.map((x) => ({ note_id: 'n1', at: x, later: true }))];
+    const f = await show('agenda', (name, a) => (name === 'ui_set_reminder'
+      ? answer('reminder', { note_id: 'n1', at: a.reminder_at, ...(a.reminder_at && { later }) })
+      : agendaCard('2026-12-25T16:00:00Z', '2027-01-01T16:00:00Z', rows, { notes, focus: 'n1' })), { timezoneId: 'Asia/Singapore', now: '2026-12-26T00:00:00Z' });
+    const edit = f.getByRole('button', { name: 'Change reminder' });
+    const state = async () => [await heading(f), await f.locator('.dot-r').count(), await edit.count(), await f.locator('.ag-title small').allTextContents()];
+    const said = ['Repeats every day'];
+    assert.deepEqual(await state(), ['Today', 4, 1, said]);
+    await f.locator('.wd').nth(2).click();
+    assert.deepEqual(await state(), ['Mon 28 Dec', 4, 0, said]);
+    assert.equal(await f.locator('.flash').count(), 0);
+    await f.locator('.wd').first().click();
+    await edit.click(); // later today, the other days stay
+    await f.locator('input[type=datetime-local]').fill('2026-12-26T10:00');
+    await f.getByRole('button', { name: 'Save' }).click();
+    assert.match(await message(f), /Reminder moved to Today, 10:00/);
+    assert.deepEqual(await state(), ['Today', 4, 1, said]);
+    await edit.click(); // over and out
+    await f.getByRole('button', { name: 'Clear' }).click();
+    await f.getByText('Repeating reminder cleared').waitFor();
+    assert.deepEqual(await state(), ['Today', 0, 0, []]);
+    await f.locator('.snack-act').click();
+    await edit.waitFor();
+    assert.deepEqual(await state(), ['Today', 4, 1, said]);
+    const calls = (await log()).filter((l) => l.call === 'ui_set_reminder').map((l) => l.args);
+    assert.deepEqual(calls, [{ note_id: 'n1', reminder_at: '2026-12-26T02:00:00.000Z' }, { note_id: 'n1', reminder_at: null },
+      { note_id: 'n1', reminder_at: '2026-12-26T02:00:00.000Z', reminder_repeat: 'FREQ=DAILY;…' }]);
+    // On the note itself it is a word.
+    const card = noteCard('n1', 'Pill', 'x');
+    Object.assign(card.structuredContent.note, { reminder_at: at(26), repeats: 'every day' });
+    const note = await show('get_note', () => card, { timezoneId: 'Asia/Singapore', now: '2026-12-26T00:00:00Z' });
+    assert.match(await note.locator('.chip').first().textContent(), /^Today 0?9:00 · repeats$/);
+  },
+
   async 'a day that was not asked for is loaded when it is chosen'({ show, log }) {
     // One day, with the tasks of a day more on either side, as the server answers "what's on today?".
     const pack = { tasks: [task(1, { text: 'pack', due: '2026-12-27' })] };

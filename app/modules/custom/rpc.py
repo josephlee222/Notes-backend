@@ -30,7 +30,8 @@ notes: it counts towards their quota, and is deleted some time after nothing use
 storage counts as a use, so it has to keep the url there or put it in a note).
 Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*;
 in lists an excerpt instead of the text, and image* (the address of the first picture, or null). `template` says whether
-it is a note template.
+it is a note template. A reminder may repeat (app/repeat.py), which modules aren't told: reminder_at is the next time then,
+writing one moves only that time, and null ends the reminder.
 Locked notes are listed without their text and can't be read or changed by modules. How a note is organised (labels,
 colour, pin, archive, reminder) is each person's own, so that can change on notes shared with them to view, too.
 """
@@ -460,7 +461,7 @@ def consent(user, module_id):
 
     row = active_packages().get(module_id)
     if row is None:
-        raise RpcError("No such module", 404)
+        raise RpcError("No such module", 404, code="no_module")
     body = request.get_json(silent=True) or {}
     allow = body.get("allow", True)
     if not isinstance(allow, bool):

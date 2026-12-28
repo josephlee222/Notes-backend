@@ -166,6 +166,8 @@ backup, run the downgrade in the running **new** container (`flask db downgrade 
 and start the older image right after: a restart of the new one migrates up again. Going back from `e4a7c2f9d1b6` to
 `c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks; the notes stay.
 From `c8f2a5d9e3b7` to `f3b8d1c6a2e7` only since when each file has been unused is lost.
+From `d7b3e9a1f5c2` (`flask db downgrade c8f2a5d9e3b7`) every reminder that repeats rings once more, at its next time, and
+stops repeating: only the rules are lost.
 
 ## Deploy (Coolify)
 
@@ -192,7 +194,7 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 
 // note
 { "id": "uuid", "title": "", "content": "markdown", "pinned": false,
-  "tags": ["work"], "folder": "Projects", "reminder_at": null, "reminder_sent": false,
+  "tags": ["work"], "folder": "Projects", "reminder_at": null, "reminder_repeat": null, "reminder_sent": false,
   "share_id": null, "purged": false,
   "archived": false, "color": "amber", "is_template": false, "locked": false,
   "owner_id": 1, "owner_name": "alice", "permission": "owner", "collaborator_count": 0,
@@ -259,18 +261,19 @@ Sync model:
 - An edit says what it was made from, and the server works what was changed on the device into the note as it is now:
   the text by `base_title` / `base_content` (see "Offline edits" below), the settings by `base_settings`. **Always replace
   the local copy with the response body.** Client timestamps in the future are clamped to server time.
-- **Settings and `base_settings`.** `pinned`, `archived`, `color`, `tags`, `reminder_at`, `is_template` and `deleted` are a
-  note's settings (someone it is shared with has only the first five, their own). `base_settings` holds them as the client
+- **Settings and `base_settings`.** `pinned`, `archived`, `color`, `tags`, `reminder_at`, `reminder_repeat`, `is_template` and
+  `deleted` are a note's settings (someone it is shared with has only the first six, their own). `base_settings` holds them as the client
   last got them from the server. Only one that differs from its base counts as changed, whatever the clocks say, so a
   device that hasn't heard of a new pin or label never takes it away:
   - pinned, archived, template and trash take the value that was sent;
   - labels are added, removed and respelled one by one, on the ones the note has now;
   - a colour or reminder that was changed on two devices is the later one's, by `settings_at` (when one of
-    these two was last changed on the device; the other settings don't move it).
+    these two was last changed on the device; the other settings don't move it). The time of a reminder and its rule are one
+    setting: send both. That one rang and went on to its next time is nobody's change.
 
   If anything of the note changed, `updated_at` becomes the server's time; if nothing did, the note stays as it is and
   nobody hears of it. `POST /api/notes/settings` does the same for many notes at once, without their text: locked notes
-  are fine too, and view access is enough for your own five. Errors are per note: 404 (unknown, or not shared with you:
+  are fine too, and view access is enough for your own six. Errors are per note: 404 (unknown, or not shared with you:
   send the whole note), 403 (a template or the trash, for someone else's note), 410 (deleted forever).
 - `edited_at` in a `PUT` is when the text was last changed on the device. It counts only when the text really changes, and
   never moves the note's back or into the future. A client that sends none has its `updated_at` taken for it.
@@ -282,7 +285,8 @@ Sync model:
   response and pass it as the next `since`.
 - Deletes are soft (tombstones) so other devices learn about them. `PUT` with `deleted: false` restores.
 
-Notes also accept `tags` (string array) and `reminder_at` (ISO or null). Labels can nest with `/`
+Notes also accept `tags` (string array), `reminder_at` (ISO or null) and `reminder_repeat` (a rule or null, see
+[Reminders](#reminders-web-push)). Labels can nest with `/`
 (e.g. `Work/Projects`), have up to 255 characters with everything above them and are deduplicated case-insensitively
 (first spelling wins). A label always stands for itself and everything nested under it, whatever the case, in every language
 (`app/labels.py`): in filters, public notebooks, label limits of AI apps and renames.
@@ -353,7 +357,7 @@ Hidden templates disappear from browsing for everyone but their author and admin
 | DELETE | `/api/notes/<id>/collaborators/<user_id>` | | `{ok}`: owner removes anyone, a collaborator can remove themself |
 | POST | `/api/notes/<id>/presence` | | `{note, editors: [{user_id, username, display_name}], server_time}` (call every ~3 s) |
 | DELETE | `/api/notes/<id>/presence` | | `{ok}` when closing the editor |
-| PATCH | `/api/notes/<id>/mine` | any of `{pinned, archived, color, tags, reminder_at}` | note as you see it; changes only your own settings (view access is enough) |
+| PATCH | `/api/notes/<id>/mine` | any of `{pinned, archived, color, tags, reminder_at, reminder_repeat}` | note as you see it; changes only your own settings (view access is enough) |
 
 Shared notes appear in the collaborator's `GET /api/notes` and `?since`. `edit` collaborators can update and
 restore versions; `view` gets 403 on writes. Only the owner can trash, purge, restore, public-share or manage
@@ -527,7 +531,7 @@ the text and sizes of its pictures. Writes to a purged note are ignored.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/export` | | zip: `notes/<title>.md` with YAML front matter (id, title, tags, pinned, archived, `is_template`, color, `reminder_at`, `created_at`, `edited_at`, `updated_at`), plus `images/`, `modules/` and `notes.json`, which says what wrote it. Locked notes are named in `left-out.txt`: the server can't read them |
+| GET | `/api/export` | | zip: `notes/<title>.md` with YAML front matter (id, title, tags, pinned, archived, `is_template`, color, `reminder_at`, `reminder_repeat`, `created_at`, `edited_at`, `updated_at`), plus `images/`, `modules/` and `notes.json`, which says what wrote it. Locked notes are named in `left-out.txt`: the server can't read them |
 
 The web app makes its own exports (Settings, Export notes): those can hold locked notes that are unlocked, and pictures and
 files with links that work in other apps. Its import (Settings, Import notes) reads both. This one also has the files no note
@@ -539,10 +543,11 @@ uses, and what custom modules keep (`modules/<id>.json`), which no import reads 
 |---|---|---|---|
 | POST | `/api/push/subscribe` | PushSubscription JSON, bare or as `{subscription}`; the endpoint must be https and public | 201 `{ok}` |
 | POST | `/api/push/unsubscribe` | `{endpoint}` | `{ok}` |
+| POST | `/api/reminders/act` | `{token, action: "snooze" \| "done", minutes?}`, no sign-in | `{ok, note_id, reminder_at, reminder_repeat}` |
 
 When `reminder_at` passes, every subscription of the note's owner (or of the collaborator whose reminder it is) gets one
-push with payload `{title, body, note_id, at: "<reminder_at>", url: "/note/<id>", tag: "reminder-<id>"}`, and the note's
-`reminder_sent` becomes true. Changing `reminder_at` re-arms it. `body` is the note's first line that isn't its title, as
+push with payload `{title, body, note_id, at: "<reminder_at>", url: "/note/<id>?rang=<that time in ms>", tag: "reminder-<id>",
+act: "<token>", repeats: <whether it does>}`, and the note's `reminder_sent` becomes true. Changing `reminder_at` re-arms it. `body` is the note's first line that isn't its title, as
 plain text; a locked note only says "Locked note". Archived notes ring too.
 
 - Each reminder is marked as sent just before it goes out, so a second worker or a restart never sends it twice.
@@ -552,7 +557,31 @@ plain text; a locked note only says "Locked note". Archived notes ring too.
 - Not rung, only marked as sent: reminders more than a day late (a note taken out of the trash), those of disabled
   accounts, and those due while Reminders is off. A new note whose reminder is from before its own `updated_at` (an
   import) starts with `reminder_sent: true`, and one that is set to a time already past (more than five minutes before
-  the change, e.g. cleared and put back with Undo) gets it too.
+  the change, or put back there with Undo) gets it too.
+
+**Reminders that repeat.** `reminder_repeat` holds the rule, one line in iCalendar's words, and `reminder_at` the time it
+rings next:
+
+    FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;DTSTART=20261228T090000;TZID=Asia/Singapore
+
+- `FREQ` is `DAILY`, `WEEKLY`, `MONTHLY` or `YEARLY`, `INTERVAL` 1 to 99, and `BYDAY` comes with `WEEKLY` only. `DTSTART` is
+  where it counts from and the time of day, on the clocks of `TZID`: 09:00 stays 09:00 when summer time begins. In a month
+  without its day it rings on the last (`app/repeat.py`; the web app has the same in `src/repeat.js`, and both are held to
+  `tests/repeat_cases.json`). Anything else is refused with 400.
+- When it rings, `reminder_at` goes on to the next of its times after now, in the same step that claims the ring, and
+  `reminder_sent` stays false. So it rings once for each time, and once after the server was off, for the last time it missed (if
+  that was within a day).
+- Where one that rings once would only be marked as sent (above), it goes on to its next time without a sound, also in Trash:
+  a note taken out of there rings at the next time.
+- Setting `reminder_at` moves the next ring only (a snooze); the rule stays. `reminder_at: null` ends both. A snooze that was
+  made offline and arrives after its time still rings, unless the rule has rung since.
+
+**Snooze and Done.** `act` in the push payload lets the web app's service worker answer a notification while the app is
+closed (`app/reminder_actions.py`). It is signed, says which time of which person's reminder it is for, allows nothing else,
+and is good for 3 days or until they sign out everywhere. `snooze` moves the next ring to `minutes` from now (5 to 10080, 60
+when left out). `done` clears a reminder that rings once; one that repeats has gone on by itself. A reminder that was moved,
+snoozed or removed since answers 409 `reminder_moved`, so the second of two devices changes nothing. The others: 401
+`token_expired`, 403 (the account, or `module_disabled`), 404 (deleted, or in Trash) and 429 (`PUBLIC_MAX_PER_MINUTE`).
 
 ### Images
 
@@ -683,6 +712,8 @@ notes; parser in `app/tasks.py`), `list_reminders`, `list_versions`, `get_versio
 `restore_from_trash`, `upload_image`, `install_template`. Trash: `trash_note`. Share: `share_note`, `unshare_note`,
 `publish_notebook`, `update_notebook`, `unpublish_notebook`, `publish_template`. Prompts: summarise a label, weekly
 review, daily plan, checklist from a note, meeting notes from a template, tidy my labels, draft a notebook chapter.
+Wherever a tool names a reminder that repeats it says how in words (`app/repeat_words.py`), and `agenda` and `list_reminders`
+give its times in the days asked for (up to 10 a note, then "and so on").
 
 What the tools keep to, so that an AI app never works from half an answer or a guess:
 
@@ -690,7 +721,9 @@ What the tools keep to, so that an AI app never works from half an answer or a g
   with `_` are ignored, and so is anything sent to a tool without arguments. `tests/test_mcp_tools.py` calls every
   tool with wrong arguments, so a new tool needs a line there.
 - An answer that leaves something out says how much, and how to get it: `cursor` for lists, `offset` for long texts.
-- Notes doesn't know the user's time zone. A reminder without a UTC offset is refused; `agenda` and `list_reminders`
+- Notes doesn't know the user's time zone. A reminder without a UTC offset is refused. `set_reminder` with `repeat` (`daily`,
+  `weekdays`, `weekly`, `monthly`, `yearly`, or `FREQ=...;INTERVAL=...;BYDAY=...`) needs `time_zone` by name, since a repeating
+  one keeps to those clocks; without `repeat` it moves only the next time of one that repeats, and says so. `agenda` and `list_reminders`
   take the days from `time_zone` ("Europe/Berlin", right also when the clocks change in between) or else from the
   offset of `start` or `end`, and `agenda` and `list_tasks` take the user's date as `today`.
 - `update_task` doesn't guess between items that read the same: when `line` doesn't settle it, it asks, naming their
@@ -739,7 +772,8 @@ note and list tools (`get_note`, `get_notes`, `find_note`, `search_notes`, `list
 `set_reminder`) also return `structuredContent` that a small card app renders: the note with its changed lines
 highlighted and tickable checklists; a list of notes that opens in place; tasks grouped by due date with tick and
 undo, due-date picks and quick add to the "Tasks" note; or an agenda with a week strip (a day the answer didn't cover is
-loaded when it is chosen), reminders you can move or clear, tasks due and notes edited each day, and what is overdue above
+loaded when it is chosen), reminders you can move or clear (one that repeats is there on each of its days, up to 31; the next
+can be moved), tasks due and notes edited each day, and what is overdue above
 today (the oldest 30 reminders and 30 tasks, like in the text; `more_late` says how many more there are). `[[Links]]` in a note open the other note in the same card: the
 payload's `links` gives `{what stands in the link: note id}` for the notes this connection may open, never for a
 locked one, and a link without an id is plain text. Notes carry `edited_at` (shown as "Edited ...") beside

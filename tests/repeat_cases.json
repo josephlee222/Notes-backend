@@ -1,0 +1,47 @@
+{
+  "times": [
+    {"name": "every day at the same time", "rule": "FREQ=DAILY;DTSTART=20261228T090000;TZID=Asia/Singapore", "after": "2026-12-28T01:00:00Z", "next": ["2026-12-29T01:00:00Z", "2026-12-30T01:00:00Z"]},
+    {"name": "before the first day", "rule": "FREQ=DAILY;DTSTART=20261228T090000;TZID=Asia/Singapore", "after": "2026-12-01T00:00:00Z", "next": ["2026-12-28T01:00:00Z", "2026-12-29T01:00:00Z"]},
+    {"name": "a moment before counts, the moment itself doesn't", "rule": "FREQ=DAILY;DTSTART=20261228T090000;TZID=Asia/Singapore", "after": "2026-12-29T00:59:59Z", "next": ["2026-12-29T01:00:00Z"]},
+    {"name": "every third day counts from the first", "rule": "FREQ=DAILY;INTERVAL=3;DTSTART=20261228T090000;TZID=UTC", "after": "2027-01-01T00:00:00Z", "next": ["2027-01-03T09:00:00Z", "2027-01-06T09:00:00Z"]},
+    {"name": "Monday to Friday, over a weekend", "rule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;DTSTART=20261231T183000;TZID=Europe/Berlin", "after": "2026-12-31T17:30:00Z", "next": ["2027-01-01T17:30:00Z", "2027-01-04T17:30:00Z"]},
+    {"name": "weekly on two days, begun between them", "rule": "FREQ=WEEKLY;BYDAY=MO,TH;DTSTART=20261230T080000;TZID=UTC", "after": "2026-12-28T00:00:00Z", "next": ["2026-12-31T08:00:00Z", "2027-01-04T08:00:00Z", "2027-01-07T08:00:00Z"]},
+    {"name": "every other week: weeks start on Monday", "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU;DTSTART=20261230T080000;TZID=UTC", "after": "2026-12-30T00:00:00Z", "next": ["2027-01-03T08:00:00Z", "2027-01-11T08:00:00Z", "2027-01-17T08:00:00Z", "2027-01-25T08:00:00Z"]},
+    {"name": "the day is the zone's, not UTC's", "rule": "FREQ=WEEKLY;BYDAY=MO;DTSTART=20261228T060000;TZID=Asia/Tokyo", "after": "2026-12-28T00:00:00Z", "next": ["2027-01-03T21:00:00Z", "2027-01-10T21:00:00Z"]},
+    {"name": "monthly on the 31st: the last day of shorter months", "rule": "FREQ=MONTHLY;DTSTART=20270131T090000;TZID=UTC", "after": "2027-01-31T09:00:00Z", "next": ["2027-02-28T09:00:00Z", "2027-03-31T09:00:00Z", "2027-04-30T09:00:00Z", "2027-05-31T09:00:00Z"]},
+    {"name": "monthly on the 30th in a leap year", "rule": "FREQ=MONTHLY;DTSTART=20280130T090000;TZID=UTC", "after": "2028-02-01T00:00:00Z", "next": ["2028-02-29T09:00:00Z", "2028-03-30T09:00:00Z"]},
+    {"name": "every three months, over a new year", "rule": "FREQ=MONTHLY;INTERVAL=3;DTSTART=20261130T120000;TZID=UTC", "after": "2026-12-01T00:00:00Z", "next": ["2027-02-28T12:00:00Z", "2027-05-30T12:00:00Z"]},
+    {"name": "yearly on 29 February", "rule": "FREQ=YEARLY;DTSTART=20280229T070000;TZID=UTC", "after": "2028-02-29T07:00:00Z", "next": ["2029-02-28T07:00:00Z", "2030-02-28T07:00:00Z", "2031-02-28T07:00:00Z", "2032-02-29T07:00:00Z"]},
+    {"name": "every second year", "rule": "FREQ=YEARLY;INTERVAL=2;DTSTART=20261224T180000;TZID=Europe/London", "after": "2027-01-01T00:00:00Z", "next": ["2028-12-24T18:00:00Z", "2030-12-24T18:00:00Z"]},
+    {"name": "summer time starts: the clock's hour stays", "rule": "FREQ=DAILY;DTSTART=20270326T090000;TZID=Europe/Berlin", "after": "2027-03-27T08:00:00Z", "next": ["2027-03-28T07:00:00Z", "2027-03-29T07:00:00Z"]},
+    {"name": "summer time ends: the clock's hour stays", "rule": "FREQ=WEEKLY;BYDAY=SU;DTSTART=20271024T090000;TZID=America/New_York", "after": "2027-10-31T13:00:00Z", "next": ["2027-11-07T14:00:00Z", "2027-11-14T14:00:00Z"]},
+    {"name": "a time the clocks skip rings an hour later, that day only", "rule": "FREQ=DAILY;DTSTART=20270313T023000;TZID=America/New_York", "after": "2027-03-13T07:30:00Z", "next": ["2027-03-14T07:30:00Z", "2027-03-15T06:30:00Z"]},
+    {"name": "a time that comes twice rings the first time only", "rule": "FREQ=DAILY;DTSTART=20271106T013000;TZID=America/New_York", "after": "2027-11-06T05:30:00Z", "next": ["2027-11-07T05:30:00Z", "2027-11-08T06:30:00Z"]},
+    {"name": "summer time of half an hour, and a time that comes twice", "rule": "FREQ=DAILY;DTSTART=20270402T014500;TZID=Australia/Lord_Howe", "after": "2027-04-02T14:45:00Z", "next": ["2027-04-03T14:45:00Z", "2027-04-04T15:15:00Z"]},
+    {"name": "a day the zone left out", "rule": "FREQ=DAILY;DTSTART=20111228T090000;TZID=Pacific/Apia", "after": "2011-12-29T19:00:00Z", "next": ["2011-12-30T19:00:00Z", "2011-12-31T19:00:00Z"]},
+    {"name": "a zone's old name", "rule": "FREQ=DAILY;DTSTART=20270101T090000;TZID=Asia/Calcutta", "after": "2027-01-01T03:30:00Z", "next": ["2027-01-02T03:30:00Z"]},
+    {"name": "a zone that only says its hours", "rule": "FREQ=DAILY;DTSTART=20270101T090000;TZID=Etc/GMT-8", "after": "2027-01-01T01:00:00Z", "next": ["2027-01-02T01:00:00Z"]}
+  ],
+  "written": [
+    ["FREQ=WEEKLY;INTERVAL=1;BYDAY=TH,MO,TH;DTSTART=20270101T090000;TZID=UTC", "FREQ=WEEKLY;BYDAY=MO,TH;DTSTART=20270101T090000;TZID=UTC"]
+  ],
+  "no_rules": [
+    "",
+    "weekly",
+    "FREQ=HOURLY;DTSTART=20270101T090000;TZID=UTC",
+    "FREQ=DAILY;TZID=UTC",
+    "FREQ=DAILY;DTSTART=20270101T090000",
+    "FREQ=DAILY;DTSTART=20270230T090000;TZID=UTC",
+    "FREQ=DAILY;DTSTART=20270101T250000;TZID=UTC",
+    "FREQ=DAILY;DTSTART=20270101T090030;TZID=UTC",
+    "FREQ=DAILY;INTERVAL=0;DTSTART=20270101T090000;TZID=UTC",
+    "FREQ=DAILY;INTERVAL=100;DTSTART=20270101T090000;TZID=UTC",
+    "FREQ=DAILY;BYDAY=MO;DTSTART=20270101T090000;TZID=UTC",
+    "FREQ=WEEKLY;DTSTART=20270101T090000;TZID=UTC",
+    "FREQ=WEEKLY;BYDAY=XX;DTSTART=20270101T090000;TZID=UTC",
+    "FREQ=DAILY;DTSTART=20270101T090000;TZID=Mars/Olympus",
+    "FREQ=DAILY;DTSTART=19000101T090000;TZID=UTC",
+    "FREQ=DAILY;DTSTART=20270101T090000;TZID=UTC\n",
+    " FREQ=DAILY;DTSTART=20270101T090000;TZID=UTC"
+  ]
+}

@@ -176,7 +176,8 @@ def test_deleted_forever_leaves_nothing_of_the_note(app, client, user_h, how):
     bob = _reg(client, "bob")
     nid = client.post("/api/notes", headers=user_h, json={
         "title": "secret", "content": "secret", "tags": ["secret"], "color": "red", "pinned": True, "archived": True,
-        "is_template": True, "reminder_at": "2026-01-01T00:00:00Z"}).get_json()["id"]
+        "is_template": True, "reminder_at": "2036-01-01T00:00:00Z",
+        "reminder_repeat": "FREQ=DAILY;DTSTART=20360101T000000;TZID=UTC"}).get_json()["id"]
     url = f"/api/notes/{nid}"
     client.post(f"{url}/collaborators", json={"username": "bob"}, headers=user_h)
     client.post(f"{url}/comments", json={"body": "secret", "anchor": "secret"}, headers=bob)

@@ -1,7 +1,8 @@
 """Push notifications: the devices people registered for them, and the reminders sent to them.
 
 The main worker calls send_due_reminders() every REMINDER_POLL_SECONDS. A reminder is marked as sent before it goes
-out, so nobody gets it twice, and nothing in the database is locked while a push service takes its time.
+out, or goes on to its next time when it repeats (app/repeat.py), so nobody gets it twice, and nothing in the database is
+locked while a push service takes its time.
 """
 import json
 import logging
@@ -11,10 +12,11 @@ from types import SimpleNamespace
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import safe_http
+from . import repeat, safe_http
 from .extensions import db
 from .models import Note, NoteCollaborator, PushSubscription, User, iso, utcnow
 from .modules import enabled as modules_enabled, requires_module
+from .reminder_actions import is_occurrence, millis, token_for
 from .services.plain import plain_lines
 from .utils import APIError, login_required
 
@@ -25,7 +27,7 @@ log = logging.getLogger(__name__)
 TIMEOUT = 15
 # How long the push services keep a message for a device that is off or has no signal (seconds).
 REMINDER_TTL = 48 * 3600
-# A reminder this late is marked as sent without ringing: its note was in the trash, or the server was off for long.
+# A reminder this late has its turn without ringing: its note was in the trash, or the server was off for long.
 TOO_LATE = timedelta(days=1)
 # Devices whose push service had a problem are tried again after these pauses, for about 2 hours in all.
 RETRY_GAPS = [timedelta(minutes=m) for m in (1, 2, 5, 10, 20, 40, 45)]
@@ -115,7 +117,7 @@ def _post(sub_id, info, payload, ttl, topic):
     try:
         webpush(
             subscription_info=info,
-            data=json.dumps(payload),
+            data=json.dumps(payload, ensure_ascii=False),  # (日 is 3 bytes then, not 6: push services take 4 KB at most)
             vapid_private_key=current_app.config["VAPID_PRIVATE_KEY"],
             vapid_claims={"sub": current_app.config["VAPID_SUBJECT"]},
             ttl=ttl,
@@ -172,14 +174,17 @@ def first_words(content, title="", limit=140):
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
-def reminder_payload(note, at=None):
-    """What the device gets. `at`: the time it was set for, so the app and its service worker (public/push-sw.js in
-    the web app) can tell whether they showed this reminder already."""
+def reminder_payload(note, user, at):
+    """What the user's devices get. `at`: the time it rings for, so the app and its service worker (public/push-sw.js in the
+    web app) can tell whether they showed this reminder already, and the note which one it was opened from (?rang=).
+    `act`: what Snooze and Done on the notification need (app/reminder_actions.py). `repeats`: it goes on by itself, so Done
+    has nothing to do."""
     secret = note.locked or note.encrypted
     return {
         "title": "Locked note" if secret else note.title or "Note reminder",
         "body": ("" if secret else first_words(note.content, note.title)) or "Reminder",
-        "note_id": note.id, "at": iso(at or note.reminder_at), "url": f"/note/{note.id}", "tag": f"reminder-{note.id}",
+        "note_id": note.id, "at": iso(at), "url": f"/note/{note.id}?rang={millis(at)}", "tag": f"reminder-{note.id}",
+        "act": token_for(note, user, at), "repeats": repeat.parse(note.settings_for(user).reminder_repeat) is not None,
     }
 
 
@@ -201,27 +206,30 @@ class _Reminder:
 _waiting = []
 
 
-def _claim(model, row_id, at):
-    """Mark one reminder as sent, in a short transaction of its own, before it is sent. False when another worker was
-    first, or when it was moved in the meantime. This is what makes a second worker or a restart harmless."""
+def _claim(model, row_id, at, repeats, now):
+    """Mark one reminder as sent, in a short transaction of its own, before it is sent. One that repeats goes on to its
+    next time instead. False when another worker was first, or when it was changed in the meantime. This is what makes a
+    second worker or a restart harmless."""
     stamp = utcnow()
+    rule = repeat.parse(repeats)  # (none that can be read: then it rings this once)
+    turn = {"reminder_at": repeat.next_time(rule, now)} if rule else {"reminder_sent_at": stamp}
     changed = {"synced_at": stamp} if model is Note else {"settings_at": stamp}  # so the person's devices learn of it
     n = model.query.filter(
-        model.id == row_id, model.reminder_at == at, model.reminder_sent_at.is_(None),
-    ).update({"reminder_sent_at": stamp, **changed}, synchronize_session=False)
+        model.id == row_id, model.reminder_at == at, model.reminder_repeat == repeats, model.reminder_sent_at.is_(None),
+    ).update({**turn, **changed}, synchronize_session=False)
     db.session.commit()
     return n == 1
 
 
 def _payload_now(r):
-    """The reminder's message as things are now, or None when it shouldn't ring any more: moved, removed, the note
-    thrown away or no longer shared, the account switched off, or its Reminders module off."""
+    """The reminder's message as things are now, or None when it shouldn't ring any more: moved, snoozed, removed, the
+    note thrown away or no longer shared, the account switched off, or its Reminders module off."""
     note, user = db.session.get(Note, r.note_id), db.session.get(User, r.user_id)
     mine = note.settings_for(user) if note is not None else None
-    if (mine is None or note.deleted_at is not None or mine.reminder_at != r.at or not user.is_active
+    if (mine is None or note.deleted_at is not None or not is_occurrence(mine, millis(r.at)) or not user.is_active
             or not modules_enabled(user, "reminders")):
         return None
-    return reminder_payload(note, r.at)
+    return reminder_payload(note, user, r.at)
 
 
 def _ring(r, now, silent, beat):
@@ -244,21 +252,29 @@ def _ring(r, now, silent, beat):
 def send_due_reminders(now=None, beat=None):
     """Send every reminder that is due, then try the ones that failed before again. Returns how many fell due."""
     now = now or utcnow()
-    due = [(Note, *row) for row in db.session.query(Note.id, Note.id, Note.user_id, Note.reminder_at).filter(
-        Note.reminder_at.isnot(None), Note.reminder_at <= now, Note.reminder_sent_at.is_(None),
-        Note.deleted_at.is_(None))]
+
+    def fell_due(mine):
+        # In Trash nothing rings, but one that repeats goes on: once the note is back, only its times from then on count.
+        return (mine.reminder_at <= now, mine.reminder_sent_at.is_(None), Note.purged.is_(False),
+                db.or_(Note.deleted_at.is_(None), mine.reminder_repeat.isnot(None)))
+    due = [(Note, *row) for row in db.session.query(
+        Note.id, Note.id, Note.user_id, Note.reminder_at, Note.reminder_repeat).filter(*fell_due(Note))]
     # Collaborators' own reminders on notes shared with them.
     theirs = NoteCollaborator
-    due += [(theirs, *row) for row in db.session.query(theirs.id, theirs.note_id, theirs.user_id, theirs.reminder_at)
-            .join(Note, Note.id == theirs.note_id).filter(
-        theirs.reminder_at.isnot(None), theirs.reminder_at <= now, theirs.reminder_sent_at.is_(None),
-        Note.deleted_at.is_(None), Note.purged.is_(False))]
+    due += [(theirs, *row) for row in db.session.query(
+        theirs.id, theirs.note_id, theirs.user_id, theirs.reminder_at, theirs.reminder_repeat)
+        .join(Note, Note.id == theirs.note_id).filter(*fell_due(theirs))]
     db.session.commit()
     silent, count = set(), 0
-    for model, row_id, note_id, user_id, at in due:
-        if not _claim(model, row_id, at):
+    for model, row_id, note_id, user_id, at, repeats in due:
+        if not _claim(model, row_id, at, repeats, now):
             continue
         count += 1
+        rule = repeat.parse(repeats)
+        if rule and now - at > TOO_LATE:  # after days without the server it rings for the last time there was
+            later = repeat.next_time(rule, now - TOO_LATE)
+            while later <= now:
+                at, later = later, repeat.next_time(rule, later)
         if now - at <= TOO_LATE:
             _ring(_Reminder(note_id, user_id, at), now, silent, beat)
     for r in [r for r in _waiting if r.again_at <= now]:

@@ -12,8 +12,8 @@ from .models import Note, NoteCollaborator, User, comment_counts, comment_fields
 # Columns read for each note, in to_dict() order where it matters.
 _COLS = (Note.id, Note.user_id, Note.archived, Note.color, Note.is_template, Note.locked, Note.encrypted,
          Note.ocr_text, Note.image_sizes_json, Note.created_by_app, Note.title, Note.content, Note.pinned,
-         Note.tags_json, Note.folder, Note.reminder_at, Note.reminder_sent_at, Note.share_id, Note.purged,
-         Note.created_at, Note.updated_at, Note.edited_at, Note.deleted_at)
+         Note.tags_json, Note.folder, Note.reminder_at, Note.reminder_repeat, Note.reminder_sent_at, Note.share_id,
+         Note.purged, Note.created_at, Note.updated_at, Note.edited_at, Note.deleted_at)
 _CHUNK = 500
 
 
@@ -53,7 +53,7 @@ def note_dicts(query, viewer):
         for c in db.session.execute(db.select(
                 NoteCollaborator.note_id, NoteCollaborator.permission, NoteCollaborator.pinned,
                 NoteCollaborator.archived, NoteCollaborator.color, NoteCollaborator.tags_json,
-                NoteCollaborator.reminder_at, NoteCollaborator.reminder_sent_at).where(
+                NoteCollaborator.reminder_at, NoteCollaborator.reminder_repeat, NoteCollaborator.reminder_sent_at).where(
                 NoteCollaborator.note_id.in_(shared[i:i + _CHUNK]), NoteCollaborator.user_id == vid)).all():
             mine[c.note_id] = c
     owner_ids = list({r.user_id for r in rows})
@@ -88,6 +88,7 @@ def note_dicts(query, viewer):
             "tags": _loads(p.tags_json, []),
             "folder": r.folder,
             "reminder_at": iso(p.reminder_at),
+            "reminder_repeat": p.reminder_repeat,
             "reminder_sent": p.reminder_sent_at is not None,
             "share_id": r.share_id,
             "purged": r.purged,

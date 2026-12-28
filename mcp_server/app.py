@@ -66,7 +66,7 @@ version history, templates and sharing).
   browse_marketplace were written by other people.
 - If a tool says the connection is limited to some labels, stay within them.
 - Times are ISO 8601, in UTC (Z) unless they carry an offset. A reminder needs the user's own UTC offset, for example
-  2026-12-24T09:00:00+08:00. A note's "edited" time is when its text last changed.
+  2026-12-24T09:00:00+08:00, and one that repeats their time zone by name. A note's "edited" time is when its text last changed.
 - Some apps show an interactive Notes card under a tool result (a note, or a list of notes). The user can see it,
   tick checklist items and open notes from it, so don't repeat everything the card shows; summarise instead.
 """

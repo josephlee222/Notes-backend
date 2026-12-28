@@ -24,9 +24,9 @@ log = logging.getLogger(__name__)
 Change = namedtuple("Change", "note_id user_id kind owner_id")
 
 # Note columns whose change people would notice (not sync times, search text or picture sizes).
-NOTE_COLUMNS = ("title", "content", "tags_json", "color", "pinned", "archived", "reminder_at", "is_template", "locked",
-                "encrypted")
-MINE_COLUMNS = ("tags_json", "color", "pinned", "archived", "reminder_at", "permission")
+NOTE_COLUMNS = ("title", "content", "tags_json", "color", "pinned", "archived", "reminder_at", "reminder_repeat",
+                "is_template", "locked", "encrypted")
+MINE_COLUMNS = ("tags_json", "color", "pinned", "archived", "reminder_at", "reminder_repeat", "permission")
 
 _KEY = "note_changes"
 _before, _after = [], []
