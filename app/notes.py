@@ -352,9 +352,9 @@ def _settle_reminder(target, had, timed, when, now):
     elif had[0] is None:  # Undo of Done puts back the one that rang (whatever the clock of the device says)
         undone = rang is not None and at <= rang and (rang <= when or rang - at < RINGS_WITHIN)
         past = undone or at < when - PAST_REMINDER
-    else:  # and Undo of a snooze goes back to a time that is over
+    else:  # and Undo of a snooze goes back to a time that is over, or a new rule begins with one that has rung meanwhile
         past = (at < when - PAST_REMINDER or (at < had[0] and at <= when)
-                or (at <= now and _went_on((at, had[1]), had)))
+                or (at <= now and _went_on((at, had[1]), had) and repeat.rings_at(repeat.parse(had[1]), at)))
     if past and rule:
         target.reminder_at = repeat.next_time(rule, now)
     target.reminder_sent_at = now if past and not rule else None
@@ -364,6 +364,13 @@ def _went_on(was, now):
     """Whether a repeating reminder is still the same one, and only rang since."""
     rule = repeat.parse(now[1])
     return bool(was[0] and now[0] and rule and was[1] == now[1] and was[0] < now[0] and repeat.rings_at(rule, now[0]))
+
+
+def _had_its_turn(new, held, at, settings_at):
+    """Whether a repeating reminder went on from the time a device sends, which is over: it was sent before, or the rule rang
+    since then. A snooze that arrives late, when neither is so, still has to ring. at: when it was set on the device."""
+    return _went_on(new, held) and ((settings_at is not None and at <= settings_at)
+                                    or repeat.next_time(repeat.parse(held[1]), new[0]) != held[0])
 
 
 def apply_personal(target, data, now, at=None):
@@ -440,12 +447,10 @@ def _changed_reminder(target, data, base, at):
         was = read(base)
     except APIError:
         was = held
-    if new == was:
+    now = utcnow()
+    if new == was or (new[0] and new[0] <= now and _had_its_turn(new, held, at, target.settings_at)):
         return {}
     if held != was:
-        now = utcnow()
-        if new[0] and new[0] <= now and _went_on(new, held):
-            return {}  # sent before, and it rang since
         if new[0] is None and not knows_rules and at >= was[0] and _went_on(was, held):
             return {}  # "Done" in a web app that knows no rules: it means the time that rang, not all of them
         # (An app that knows no rules may have had another reminder, not this one before it rang. And a device shows the next

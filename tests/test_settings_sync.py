@@ -688,6 +688,35 @@ def test_a_snooze_moves_one_time_and_keeps_the_rule(app, two, way, clock):
     assert (n["reminder_at"], n["reminder_repeat"]) == ("2030-01-01T10:01:00Z", DAILY)
 
 
+def test_a_snooze_that_arrives_late_still_rings_once(app, two, way, clock):
+    """The phone was offline, and asleep when it should have rung."""
+    clock("2030-01-01T09:01:00Z")
+    phone, laptop = two(reminder_at=SECOND, reminder_repeat=DAILY)
+    phone.set(reminder_at="2030-01-01T09:11:00Z")
+    laptop.set(reminder_at="2030-01-01T09:21:00Z")
+    before = phone.base, phone.now
+    clock("2030-01-01T09:40:00Z")
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_repeat"], n["reminder_sent"]) == ("2030-01-01T09:11:00Z", DAILY, False)
+    rings(app, phone.note_id, "2030-01-01T09:40:20Z")
+    phone.base, phone.now = before  # the answer got lost
+    clock("2030-01-01T09:41:00Z")
+    assert way(phone)["reminder_at"] == SECOND
+    rings(app, laptop.note_id, "2030-01-02T09:00:10Z")
+    clock("2030-01-02T09:30:00Z")  # it rang again since then, so that is over
+    assert way(laptop)["reminder_at"] == "2030-01-03T09:00:00Z"
+
+
+def test_a_new_rule_that_arrives_late_still_rings_for_its_first_time(two, way, clock):
+    clock("2030-01-01T09:01:00Z")
+    phone, _ = two(reminder_at=SECOND, reminder_repeat=DAILY)
+    rule = WEEKLY.replace("T09", "T10")
+    phone.set(reminder_at="2030-01-01T10:00:00Z", reminder_repeat=rule)
+    clock("2030-01-01T10:20:00Z")
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_repeat"], n["reminder_sent"]) == ("2030-01-01T10:00:00Z", rule, False)
+
+
 def test_a_repeating_reminder_from_the_past_goes_on_to_its_next_time(client, user_h, clock):
     clock("2030-06-05T12:00:00Z")
     nid = make(client, user_h, reminder_at=FIRST, reminder_repeat=DAILY)

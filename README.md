@@ -573,7 +573,8 @@ rings next:
   every time it missed.
 - Where one that rings once would only be marked as sent (above), it goes on to its next time without a sound, also in Trash:
   a note taken out of there rings at the next time.
-- Setting `reminder_at` moves the next ring only (a snooze); the rule stays. `reminder_at: null` ends both.
+- Setting `reminder_at` moves the next ring only (a snooze); the rule stays. `reminder_at: null` ends both. A snooze that was
+  made offline and arrives after its time still rings, unless the rule has rung since.
 
 **Snooze and Done.** `act` in the push payload lets the web app's service worker answer a notification while the app is
 closed (`app/reminder_actions.py`). It is signed, says which time of which person's reminder it is for, allows nothing else,
