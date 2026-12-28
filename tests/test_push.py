@@ -132,7 +132,7 @@ def test_message_waits_two_days_and_wakes_the_phone(app, client, user_h, service
     [m] = service.got
     assert m["headers"]["ttl"] == "172800" and m["headers"]["Urgency"] == "high"
     assert m["headers"]["Topic"] == n["id"].replace("-", "") and len(m["headers"]["Topic"]) == 32
-    assert (m["title"], m["body"], m["url"]) == ("Pill", "take it", f"/note/{n['id']}?rang={stamp(n)}")
+    assert (m["title"], m["body"], m["url"]) == ("Pill", "take it", f"/note/{n['id']}?rang={stamp(n)}") and m["repeats"] is False
     assert m["at"] == n["reminder_at"]
     assert client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()["reminder_sent"] is True
 
@@ -477,7 +477,7 @@ def test_a_repeating_reminder_rings_and_goes_on(app, client, user_h, service, de
     before = client.get("/api/notes", headers=user_h).get_json()["server_time"]
     assert ring(app) == 1 and ring(app) == 0
     [m] = service.got
-    assert (m["at"], m["url"]) == (n["reminder_at"], f"/note/{n['id']}?rang={stamp(n)}")
+    assert (m["at"], m["url"]) == (n["reminder_at"], f"/note/{n['id']}?rang={stamp(n)}") and m["repeats"] is True
     [now] = client.get(f"/api/notes?since={before}", headers=user_h).get_json()["notes"]  # her other devices hear of it
     assert (now["reminder_at"], now["reminder_repeat"], now["reminder_sent"]) == (next_of(n), n["reminder_repeat"], False)
     assert now["updated_at"] == n["updated_at"]

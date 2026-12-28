@@ -177,13 +177,14 @@ def first_words(content, title="", limit=140):
 def reminder_payload(note, user, at):
     """What the user's devices get. `at`: the time it rings for, so the app and its service worker (public/push-sw.js in the
     web app) can tell whether they showed this reminder already, and the note which one it was opened from (?rang=).
-    `act`: what Snooze and Done on the notification need (app/reminder_actions.py)."""
+    `act`: what Snooze and Done on the notification need (app/reminder_actions.py). `repeats`: it goes on by itself, so Done
+    has nothing to do."""
     secret = note.locked or note.encrypted
     return {
         "title": "Locked note" if secret else note.title or "Note reminder",
         "body": ("" if secret else first_words(note.content, note.title)) or "Reminder",
         "note_id": note.id, "at": iso(at), "url": f"/note/{note.id}?rang={millis(at)}", "tag": f"reminder-{note.id}",
-        "act": token_for(note, user, at),
+        "act": token_for(note, user, at), "repeats": repeat.parse(note.settings_for(user).reminder_repeat) is not None,
     }
 
 
