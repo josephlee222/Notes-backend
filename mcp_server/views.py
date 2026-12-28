@@ -23,6 +23,7 @@ from app import tasks as tasks_mod
 from app.label_prefs import get_prefs
 from app.models import Note, iso
 from app.notes import WIKI_LINK
+from app.repeat_words import in_words
 from app.services import notes as svc
 from app.services.plain import plain_snippet
 
@@ -127,13 +128,19 @@ def _edited(n):
     return iso(n.edited_at or n.updated_at)
 
 
+def _repeats(m):
+    """How a reminder repeats, for a note or its settings, when it does."""
+    words = in_words(m.reminder_repeat, short=True)
+    return {"repeats": words} if words else {}
+
+
 def _base(call, n):
     m = n.settings_for(call.user) or n  # a collaborator's own labels, pin, colour, reminder
     return {
         "id": n.id, "title": (n.title or "").strip(), "updated_at": iso(n.updated_at), "edited_at": _edited(n),
         "labels": list(m.tags or []), "pinned": bool(m.pinned), "archived": bool(m.archived),
         "template": bool(n.is_template), "color": m.color or None, "reminder_at": iso(m.reminder_at),
-        "shared": _shared(call, n), "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai",
+        "shared": _shared(call, n), "link": f"{call.cfg['FRONTEND_URL']}/note/{n.id}?from=ai", **_repeats(m),
     }
 
 
@@ -241,15 +248,23 @@ MAX_AGENDA_EDITS = 200
 
 
 def agenda_payload(call, start, end, reminders, edited, tasks, focus=None, change=None, more_late=0):
-    """The agenda card for start..end: reminders, open tasks due in those days and notes created or edited. Reminders and
-    tasks from before start are overdue ones, which the card shows above today; more_late: how many of them were left
-    out. focus: a note id the card should point at (a reminder just set)."""
+    """The agenda card for start..end: reminders [(note, when it rings)], open tasks due in those days and notes created or
+    edited. Reminders and tasks from before start are overdue ones, which the card shows above today; more_late: how many of
+    them were left out. focus: a note id the card should point at (a reminder just set).
+    A reminder that repeats has a row for each time; only the next can be moved, the others are `later`. Its note says how
+    it repeats, and the rule for Undo."""
     edited = edited[:MAX_AGENDA_EDITS]
-    refs = _refs(call, list(reminders) + list(edited) + [n for n, _ in tasks])
+    refs = _refs(call, [n for n, _ in reminders] + list(edited) + [n for n, _ in tasks])
+    rows = []
+    for n, times in reminders:
+        m = n.settings_for(call.user) or n
+        if repeats := _repeats(m):
+            refs[n.id].update(repeats, rule=m.reminder_repeat)
+        rows += [{"note_id": n.id, "at": iso(at), **({"later": True} if at != m.reminder_at else {})} for at in times]
     labels = sorted({lab for r in refs.values() for lab in r["labels"]})
     return {
         "card": "agenda", "start": iso(start), "end": iso(end),
-        "reminders": [{"note_id": n.id, "at": iso((n.settings_for(call.user) or n).reminder_at)} for n in reminders],
+        "reminders": rows,
         "edits": [{"note_id": n.id, "at": _edited(n), "created_at": iso(n.created_at)} for n in edited],
         "tasks": [task_item(n, t) for n, t in tasks],
         "notes": refs, "focus": focus, "change": change, "more_late": more_late,

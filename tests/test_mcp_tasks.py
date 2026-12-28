@@ -127,6 +127,34 @@ def test_agenda_card(app, client, admin_h, cards):  # noqa: F811
     assert client.get(f"/api/notes/{n['id']}", headers=admin_h).get_json()["reminder_at"] is None
 
 
+def test_cards_with_a_reminder_that_repeats(app, client, admin_h, cards):  # noqa: F811
+    token = pat(client, admin_h)
+    initialize(cards, token)
+    wait_capable(app)
+    now = utcnow().replace(second=0, microsecond=0)
+
+    def day(n):
+        return iso(now + timedelta(days=n, hours=1))
+    start = (now + timedelta(hours=1)).strftime("%Y%m%dT%H%M00")
+    rule = f"FREQ=DAILY;INTERVAL=2;DTSTART={start};TZID=UTC"
+    n = new_note(client, admin_h, title="Pill", content="x", reminder_at=day(0), reminder_repeat=rule)
+    card = raw_call(cards, token, "agenda", start=day(-1), end=day(5))["structuredContent"]
+    row = {"note_id": n["id"]}
+    assert card["reminders"] == [{**row, "at": day(0)}, {**row, "at": day(2), "later": True}, {**row, "at": day(4), "later": True}]
+    assert (card["notes"][n["id"]]["repeats"], card["notes"][n["id"]]["rule"]) == ("every 2 days", rule)
+    assert raw_call(cards, token, "get_note", note_id=n["id"])["structuredContent"]["note"]["repeats"] == "every 2 days"
+
+    def move(**to):
+        got = raw_call(cards, token, "ui_set_reminder", note_id=n["id"], **to)["structuredContent"]
+        d = client.get(f"/api/notes/{n['id']}", headers=admin_h).get_json()
+        assert got["at"] == d["reminder_at"]
+        return got.get("later", [])[:2], d["reminder_repeat"]
+    # A snooze keeps the rule. Clearing ends it, and Undo brings it back.
+    assert move(reminder_at=day(1)) == ([day(2), day(4)], rule)
+    assert move(reminder_at=None) == ([], None)
+    assert move(reminder_at=day(1), reminder_repeat=rule) == ([day(2), day(4)], rule)
+
+
 def test_agenda_card_has_what_is_overdue(app, client, admin_h, cards):  # noqa: F811
     now = utcnow()
 

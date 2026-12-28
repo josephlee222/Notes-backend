@@ -464,6 +464,7 @@ button.tick:disabled { opacity: 0.55; }
 }
 .ag-title span, .ag-edit-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ag-title .icon { color: var(--accent); }
+.ag-title small { display: block; margin-top: -2px; padding-bottom: 4px; white-space: normal; color: var(--ink-2); font-size: 12px; line-height: 16px; }
 .ag-row .task-main { padding-top: 0; }
 .ag-row .due-picker { padding-left: 64px; }
 .ag-edit { width: 100%; min-height: 44px; padding: 0 8px 0 6px; gap: 0; }

@@ -13,6 +13,8 @@ from pydantic import Field
 from app.extensions import db
 from app.models import Note, NoteComment, NoteVersion, iso, prefetch_notes, utcnow
 from app.modules import MODULES
+from app.repeat import next_time
+from app.repeat_words import in_words, rule_from
 from app.search_index import widths
 from app.services import notes as svc
 from app.social import public_places
@@ -31,6 +33,8 @@ MAX_WRITE = 200_000
 MAX_BATCH = 20
 MAX_IMAGE = 10 * 1024 * 1024
 MAX_ROWS = 30  # of each list in an answer that holds several
+TIMES = 10  # of a reminder that repeats, for a range of days
+CARD_TIMES = 31  # the same in a card, which has a row for each
 OVERDUE_FOR = timedelta(days=30)  # how long a reminder that went off is still called overdue
 STALE = "That item was changed somewhere else since the card was shown, so nothing was saved."
 # A line that opens or closes a code block. (tasks.FENCE takes any such line as a switch, like the web app's task list;
@@ -95,7 +99,16 @@ def mine(call, n):
     return n.settings_for(call.user) or n
 
 
-def _flags(call, n, zone=None):
+def _repeats(m, zone, times=()):
+    """How the reminder of m (see mine) repeats, and on which days in the range asked for (times), "" when it doesn't."""
+    words = in_words(m.reminder_repeat)
+    if not words:
+        return ""
+    days = ", ".join(_in_zone(at, zone or timezone.utc).date().isoformat() for at in times[:TIMES])
+    return f"repeats {words}" + (f", in this range on {days}" + " and so on" * (len(times) > TIMES) if days else "")
+
+
+def _flags(call, n, zone=None, times=()):
     bits = []
     m = mine(call, n)
     if m.tags:
@@ -109,7 +122,7 @@ def _flags(call, n, zone=None):
     if m.color:
         bits.append(f"colour: {m.color}")
     if m.reminder_at:
-        bits.append(f"reminder: {_local(m.reminder_at, zone)}")
+        bits.append(", ".join(filter(None, (f"reminder: {_local(m.reminder_at, zone)}", _repeats(m, zone, times)))))
     w = _where(call, n)
     if w:
         bits.append(w)
@@ -150,14 +163,15 @@ def _snippet(n, query="", size=200):
     return where + "…" * (start > 0) + text[start:start + size] + "…" * (start + size < len(text))
 
 
-def note_line(call, n, query="", snippet=True, zone=None):
-    """One note in a list, with the start of its text (or the place where query was found). zone: for its reminder."""
+def note_line(call, n, query="", snippet=True, zone=None, times=()):
+    """One note in a list, with the start of its text (or the place where query was found). zone, times: for its reminder
+    (see _repeats)."""
     if svc.is_locked(n):
         tags = mine(call, n).tags
         bits = [f"id `{n.id}`", f"edited {_edited(n)}"] + (["labels: " + ", ".join(tags)] if tags else [])
         return "- 🔒 Locked note · " + " · ".join(bits)
     head = f"- **{_title(n)}** · id `{n.id}` · edited {_edited(n)}"
-    extra = _flags(call, n, zone)
+    extra = _flags(call, n, zone, times)
     out = head + ("".join(" · " + b for b in extra))
     snip = _snippet(n, query) if snippet else ""
     return out + (f"\n  {snip}" if snip else "")
@@ -439,7 +453,7 @@ def _named_zone(name):
         return ZoneInfo(name) if name else None
     except (KeyError, ValueError, OSError):  # (OSError: "Europe" alone is a folder)
         raise Refused(f"There is no time zone \"{name[:60]}\". Use a name like Europe/Berlin, or "
-                      "leave it out and give start with the user's UTC offset.", log="No such time zone")
+                      "leave it out and give times with the user's UTC offset.", log="No such time zone")
 
 
 def _in_zone(at, zone):
@@ -472,14 +486,33 @@ def _span(start, end, time_zone):
 NO_ZONE = "\n\nGive time_zone, or start with the user's UTC offset, to get their own days and times."
 
 
-def _reminder(value):
-    """_when for a reminder: 9:00 without a zone would go off hours early or late, so that is refused."""
+def _reminder(value, zone=None):
+    """_when for a reminder: 9:00 without a zone would go off hours early or late, so that is refused. zone: the user's, when
+    the app named it."""
     at = _when(value, "reminder_at")
     if at is not None and _zone(value) is None:
+        if zone:
+            return _clock(at, zone)
         t = at.isoformat()
         raise ToolError(f"Nothing was set: reminder_at needs the user's UTC offset, for example {t}+08:00 in Singapore "
                         f"or {t}-05:00 in New York. Ask the user for their time zone if you don't know it.")
     return at
+
+
+def _repeating(when, asked, zone):
+    """The rule for a reminder that repeats as an app asked from `when` on, and the first of its times that is still ahead."""
+    if when is None:
+        raise ToolError("Nothing was set: a reminder that repeats needs reminder_at too, the first time it should ring.")
+    if zone is None:
+        raise ToolError("Nothing was set: a reminder that repeats needs time_zone, the user's time zone by name, for example "
+                        "time_zone=\"Asia/Singapore\", so that it goes by their clocks. Ask the user if you don't know it.")
+    when = when.replace(second=0, microsecond=0)
+    rule = rule_from(asked, _in_zone(when, zone))
+    if rule is None:
+        raise ToolError("Nothing was set: repeat must be none, daily, weekdays, weekly, monthly, yearly or a rule such as "
+                        "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH. FREQ can be DAILY, WEEKLY, MONTHLY or YEARLY, INTERVAL 1 to 99, "
+                        "and BYDAY names the days of a weekly one. It has no end date or count, and no \"first Monday\".")
+    return rule, next_time(rule, max(when - timedelta(seconds=1), utcnow()))
 
 
 def _need_module(call, module_id):
@@ -639,11 +672,19 @@ def _tasks_text(rows, today, total):
     return "\n".join(lines)
 
 
-def _reminders(call, s, e):
-    """Notes with a reminder between s and e, soonest first. Archived ones too: their notification still comes."""
+def _reminders(call, s, e, most=TIMES + 1):
+    """[(note, when its reminder rings between s and e: most times)], soonest first. Archived ones too: their notification
+    still comes."""
     if not call.module_on("reminders"):
         return []
-    return [n for n in svc.reminders_between(call.user, s, e) if svc.in_labels(n, call.labels, call.user)]
+    return [r for r in svc.reminders_between(call.user, s, e, most) if svc.in_labels(r[0], call.labels, call.user)]
+
+
+def _late_first(call, reminders, before):
+    """Those (see _reminders) that went off before then, and the others. One that repeats is never late: it goes on."""
+    late = [r for r in reminders if r[1][0] < before and not mine(call, r[0]).reminder_repeat]
+    ids = {n.id for n, _ in late}
+    return late, [r for r in reminders if r[0].id not in ids]
 
 
 def _changed(call, s, e):
@@ -665,13 +706,12 @@ def _agenda_card(call, s, e, focus=None, change=None, due=None, notes=None):
     many rows as the text has. (due, notes: _due_tasks and _changed, when the caller has them already.)"""
     day, now = timedelta(days=1), utcnow()
     with_today = s - day < now < e + day
-    reminders = _reminders(call, min(s, now - OVERDUE_FOR) if with_today else s, e)
-    late = [n for n in reminders if mine(call, n).reminder_at < s]
+    late, soon = _late_first(call, _reminders(call, min(s, now - OVERDUE_FOR) if with_today else s, e, CARD_TIMES), s)
     due = _due_tasks(call) if due is None else due
     lo, hi = (s - day).date().isoformat(), (e + day).date().isoformat()
     late_tasks = [r for r in due if r[1]["due"] < lo] if with_today else []
     return agenda_payload(
-        call, s, e, late[:MAX_ROWS] + reminders[len(late):], _changed(call, s, e) if notes is None else notes,
+        call, s, e, late[:MAX_ROWS] + soon, _changed(call, s, e) if notes is None else notes,
         late_tasks[:MAX_ROWS] + [r for r in due if lo <= r[1]["due"] <= hi], focus=focus, change=change,
         more_late=sum(max(0, len(rows) - MAX_ROWS) for rows in (late, late_tasks)))
 
@@ -684,17 +724,16 @@ def _agenda_text(call, s, e, day, zone, due, notes):
     current = first <= day <= last
     # Up to this minute, whatever start says: today at 00:00 UTC can be hours after the user's midnight, and now.
     since = min(s, now - OVERDUE_FOR) if current else s
-    reminders = _reminders(call, since, e)
-    late = [n for n in reminders if current and mine(call, n).reminder_at < now]
-    soon = reminders[len(late):]
+    late, soon = _late_first(call, _reminders(call, since, e), now if current else since)
     late_tasks = [r for r in due if current and r[1]["due"] < day]
     tasks = [r for r in due if (day if current else first) <= r[1]["due"] <= last]
-    call.count = len(reminders) + len(late_tasks) + len(tasks) + len(notes)
+    call.count = len(late) + len(soon) + len(late_tasks) + len(tasks) + len(notes)
 
-    def reminder(n):
-        name = "🔒 Locked note" if svc.is_locked(n) else f"**{_title(n)}**"
-        return f"- {_local(mine(call, n).reminder_at, zone)} · {name} · id `{n.id}`" \
-            + " · archived" * mine(call, n).archived
+    def reminder(row):
+        n, times = row
+        m, name = mine(call, n), "🔒 Locked note" if svc.is_locked(n) else f"**{_title(n)}**"
+        return " · ".join(filter(None, (f"- {_local(times[0], zone)}", name, f"id `{n.id}`", _repeats(m, zone, times),
+                                        "archived" * m.archived)))
 
     def task(row):
         return _task_text(*row)
@@ -869,17 +908,19 @@ def register(mcp, run, flask_app, cards=None):
         cursor: Cursor = 0,
         ctx: Context = None,
     ) -> str:
-        """Notes with reminders between two dates, soonest first."""
+        """Notes with reminders between two dates, soonest first. One that repeats is there once, with how it repeats and the
+        first 10 days in that time it rings on."""
         def fn(call):
             now = utcnow()
             s, e, zone = _span(start, end, time_zone)
             s, e = s or now - timedelta(days=7), e or now + timedelta(days=31)
             if e < s or e - s > timedelta(days=400):
                 raise ToolError("end must be after start, at most 400 days apart")
-            notes = _reminders(call, s, e)
-            page = notes[cursor:cursor + limit]
+            rows = _reminders(call, s, e)
+            page = rows[cursor:cursor + limit]
             call.count = len(page)
-            text = _page(page, len(notes), cursor, "No reminders in that range.", lambda n: note_line(call, n, zone=zone))
+            text = _page(page, len(rows), cursor, "No reminders in that range.",
+                         lambda r: note_line(call, r[0], zone=zone, times=r[1]))
             return card_result(call, text + NO_ZONE * (zone is None), _agenda_card(call, s, e) if call.cards else None)
         return await run("list_reminders", "read", fn, client=client_of(ctx))
 
@@ -1106,17 +1147,38 @@ def register(mcp, run, flask_app, cards=None):
     async def set_reminder(
         note_id: NoteId,
         reminder_at: Annotated[str | None, Field(
-            description="ISO 8601 with the user's UTC offset, for example 2026-12-24T09:00:00+08:00, or null to clear")],
+            description="ISO 8601 with the user's UTC offset, for example 2026-12-24T09:00:00+08:00, or null to clear it, with "
+                        "its repeat")],
+        repeat: Annotated[str | None, Field(
+            description="From reminder_at on: daily, weekdays (Monday to Friday), weekly, monthly, yearly, or a rule such as "
+                        "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH (every other week on Monday and Thursday). 'none' stops repeating. "
+                        "Leave it out to move only the next time of a reminder that repeats")] = None,
+        time_zone: Annotated[str | None, Field(
+            description="The user's time zone by name, for example Asia/Singapore. Needed with repeat")] = None,
         ctx: Context = None,
     ) -> str:
-        """Set or clear a note's reminder. The user gets a push notification at that time. It is the user's own, so they can
-        have one on any note they can see."""
+        """Set or clear a note's reminder, once or repeating. The user gets a push notification at that time. It is the user's
+        own, so they can have one on any note they can see."""
         def fn(call):
-            n = _organisable(call, note_id)
-            when = _reminder(reminder_at)
-            svc.organise(call.user, [n], {"reminder_at": iso(when)})
-            text = f"Reminder {'set for ' + _local(when, _zone(reminder_at)) if when else 'cleared'}."
-            card = None
+            n, zone = _organisable(call, note_id), _named_zone(time_zone)
+            when = _reminder(reminder_at, zone)
+            data = {"reminder_at": iso(when)}
+            if repeat is not None:
+                rule = None
+                if repeat.strip().lower() not in ("none", ""):
+                    rule, when = _repeating(when, repeat, zone)
+                data = {"reminder_at": iso(when), "reminder_repeat": rule and str(rule)}
+            svc.organise(call.user, [n], data)
+            m, card = mine(call, n), None
+            when, words = m.reminder_at, in_words(m.reminder_repeat)  # (a time that has passed went on to the next)
+            text = f"Reminder {'set for ' + _local(when, zone or _zone(reminder_at)) if when else 'cleared'}."
+            if words and repeat:
+                text += f" It repeats {words}."
+            elif words:
+                text += f" Only its next time moved: after that it goes on repeating {words}. To stop that, call set_reminder " \
+                        "with repeat=\"none\", or with reminder_at=null to clear it."
+            elif when and m.reminder_sent_at:
+                text += " That time has passed, so it won't ring."
             if when and call.cards and call.module_on("calendar"):  # the week around the new reminder, pointing at it
                 s = when.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
                 card = _agenda_card(call, s, s + timedelta(days=8), focus=n.id, change={"kind": "reminder",
@@ -1488,8 +1550,9 @@ def register(mcp, run, flask_app, cards=None):
         ctx: Context = None,
     ) -> str:
         """What's on between two dates, like the Notes calendar: reminders, open checklist items due on those days, and
-        notes created or edited in that time. When today is among them, what is overdue comes first (tasks due before
-        today, reminders of the last 30 days). Long lists are cut and say how to get the rest."""
+        notes created or edited in that time. A reminder that repeats is there once, at its first time, with the other days
+        it rings on. When today is among them, what is overdue comes first (tasks due before today, reminders of the last 30
+        days). Long lists are cut and say how to get the rest."""
         def fn(call):
             s, e, given = _span(start, end, time_zone)
             zone = given or timezone.utc
@@ -1952,15 +2015,20 @@ def register(mcp, run, flask_app, cards=None):
     async def ui_set_reminder(
         note_id: NoteId,
         reminder_at: Annotated[str | None, Field(description="ISO 8601 date-time with time zone, or null to clear")],
+        reminder_repeat: Annotated[str | None, Field(
+            description="Undo of a clear: the rule it repeated by. Without it, one that repeats goes on repeating")] = None,
     ) -> str:
-        """Card action: move or clear a note's reminder."""
+        """Card action: move or clear a note's reminder. Of one that repeats only the next time moves."""
         def fn(call):
             n = _organisable(call, note_id)
             when = _when(reminder_at, "reminder_at")
-            svc.organise(call.user, [n], {"reminder_at": iso(when)})
+            svc.organise(call.user, [n], {"reminder_at": iso(when),
+                                          **({"reminder_repeat": reminder_repeat} if reminder_repeat else {})})
             call.summary = "moved a reminder" if when else "cleared a reminder"
+            when = mine(call, n).reminder_at
+            later = [iso(at) for at in svc.rings(mine(call, n), when, when + timedelta(days=400), CARD_TIMES)[1:]] if when else []
             return card_result(call, f"Reminder {'set for ' + iso(when) if when else 'cleared'}.",
-                               {"card": "reminder", "note_id": n.id, "at": iso(when)})
+                               {"card": "reminder", "note_id": n.id, "at": iso(when), **({"later": later} if later else {})})
         return await run("ui_set_reminder", "write", fn)
 
     # ---- resources -------------------------------------------------------------

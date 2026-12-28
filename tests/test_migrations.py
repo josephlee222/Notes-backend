@@ -45,32 +45,52 @@ def add_note(sql, note_id, **values):
     sql(f"INSERT INTO notes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", *row.values())
 
 
-@pytest.mark.parametrize("step", ["UPDATE notes SET edited_at", "CREATE INDEX ix_notes_user_edited", "DROP TABLE notebooks"])
-def test_an_interrupted_migration_runs_again(old, step):
-    """The disk is full, or the container is stopped, somewhere in the middle."""
+def interrupted(run, revision, step):
+    """The disk is full, or the container is stopped, somewhere in the middle: at the statement that starts with step."""
     def stop(conn, cursor, statement, *_):
         if statement.strip().startswith(step):
             raise OSError("disk full")
 
-    def interrupted(run, revision):
-        event.listen(Engine, "before_cursor_execute", stop)
-        try:
-            with pytest.raises(OSError):
-                run(revision=revision)
-        finally:
-            event.remove(Engine, "before_cursor_execute", stop)
+    event.listen(Engine, "before_cursor_execute", stop)
+    try:
+        with pytest.raises(OSError):
+            run(revision=revision)
+    finally:
+        event.remove(Engine, "before_cursor_execute", stop)
 
+
+@pytest.mark.parametrize("step", ["UPDATE notes SET edited_at", "CREATE INDEX ix_notes_user_edited", "DROP TABLE notebooks"])
+def test_an_interrupted_migration_runs_again(old, step):
     add_note(old, "a", tags='["\\u4ed5\\u4e8b"]')
     schema = "SELECT name, sql FROM sqlite_master ORDER BY name"
     before = old(schema)
-    interrupted(upgrade, "core@head")
+    interrupted(upgrade, "core@head", step)
     assert old(schema) == before
     upgrade(revision="core@head")
     assert old("SELECT edited_at, tags FROM notes") == [("2026-01-01", '["仕事"]')]
-    step = "ALTER TABLE notes DROP COLUMN edited_at"
-    interrupted(downgrade, BEFORE)
+    interrupted(downgrade, BEFORE, "ALTER TABLE notes DROP COLUMN edited_at")
     downgrade(revision=BEFORE)
     assert old("SELECT tags FROM notes") == [('["\\u4ed5\\u4e8b"]',)]
+
+
+def test_going_back_over_reminders_that_repeat(old):
+    """What the older version finds then: the next time of each, which rings once more, and nothing that repeats."""
+    before, schema = "c8f2a5d9e3b7", "SELECT name, sql FROM sqlite_master ORDER BY name"
+    upgrade(revision=before)
+    add_note(old, "a", reminder_at="2027-01-04 01:00:00")
+    was = old(schema)
+    interrupted(upgrade, "core@head", "ALTER TABLE note_collaborators ADD COLUMN reminder_repeat")
+    assert old(schema) == was
+    upgrade(revision="core@head")
+    assert old("SELECT reminder_at, reminder_repeat FROM notes") == [("2027-01-04 01:00:00", None)]
+    rule = "FREQ=DAILY;DTSTART=20270104T010000;TZID=UTC"
+    old("UPDATE notes SET reminder_repeat = ?", rule)
+    interrupted(downgrade, before, "ALTER TABLE note_collaborators DROP COLUMN reminder_repeat")
+    assert old("SELECT reminder_repeat FROM notes") == [(rule,)]
+    downgrade(revision=before)
+    assert old("SELECT reminder_at, reminder_sent_at FROM notes") == [("2027-01-04 01:00:00", None)]
+    upgrade(revision="core@head")
+    assert old("SELECT reminder_at, reminder_repeat FROM notes") == [("2027-01-04 01:00:00", None)]
 
 
 def test_notes_deleted_forever_long_ago_keep_nothing(old):

@@ -10,6 +10,7 @@ from itertools import accumulate
 
 from flask import current_app
 
+from .. import repeat
 from ..extensions import db, write_lock
 from ..labels import has_label, labelled, moved, read as read_labels, renamed, under
 from ..models import (AccessRevocation, Image, Note, NoteCollaborator, NoteComment, NotePresence, NoteVersion,
@@ -566,11 +567,24 @@ def save_base64_image(user, data_b64, filename):
 
 # ---- reminders ---------------------------------------------------------------
 
-def reminders_between(user, start, end):
+def reminders_between(user, start, end, most=1):
+    """[(note, [when its reminder rings between start and end])], soonest first. One that repeats rings several times: the
+    first `most` of them, from its next one on (when it rang before isn't kept)."""
     from ..notes import mine_col, with_personal
-    when = mine_col(user, "reminder_at")  # a collaborator's reminders are their own
+    when, repeats = (mine_col(user, k) for k in ("reminder_at", "reminder_repeat"))  # a collaborator's are their own
     base = with_personal(accessible_query(user).filter(Note.deleted_at.is_(None)), user)
-    return prefetch_notes(base.filter(when >= start, when <= end).order_by(when).all(), user)
+    notes = prefetch_notes(base.filter(when <= end, db.or_(when >= start, repeats.isnot(None))).all(), user)
+    rows = [(n, rings(n.settings_for(user), start, end, most)) for n in notes]
+    return sorted((r for r in rows if r[1]), key=lambda r: r[1][0])
+
+
+def rings(mine, start, end, most):
+    """When the reminder of mine (a Note or NoteCollaborator) rings from start to end: the first `most` times ahead."""
+    times = [mine.reminder_at] if mine.reminder_at >= start else []
+    rule, at = repeat.parse(mine.reminder_repeat), max(mine.reminder_at, start - timedelta(microseconds=1))
+    while rule and len(times) < most and (at := repeat.next_time(rule, at)) <= end:
+        times.append(at)
+    return times
 
 
 def written_between(user, start, end):

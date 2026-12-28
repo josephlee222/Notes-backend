@@ -111,8 +111,9 @@ def test_reminders_and_notes_of_a_time(client, user_h):
 
     def between(days, until):
         start, end = utcnow() + timedelta(days=days), utcnow() + timedelta(days=until)
-        return [[n.title for n in as_person(client, user_h, lambda user: find(user, start, end))]
-                for find in (svc.reminders_between, svc.written_between)]
+        reminders = as_person(client, user_h, lambda user: svc.reminders_between(user, start, end))
+        written = as_person(client, user_h, lambda user: svc.written_between(user, start, end))
+        return [[n.title for n, _ in reminders], [n.title for n in written]]
 
     assert between(-31, 31) == [["soon"], ["far", "soon"]]
     assert between(80, 100) == [["far"], []]

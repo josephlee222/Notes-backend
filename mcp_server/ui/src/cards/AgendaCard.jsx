@@ -49,7 +49,8 @@ function ReminderEditor({ r, onMove, onClose }) {
   );
 }
 
-/** overdue: among what is overdue, where the day says more than the time. */
+/** overdue: among what is overdue, where the day says more than the time.
+ *  A reminder that repeats has a row for each time (r.later: not the next one, which is the only one that can move). */
 function ReminderRow({ r, note, focus, overdue, canEdit, onMove }) {
   const [editing, setEditing] = useState(false);
   const late = new Date(r.at) < new Date();
@@ -59,7 +60,7 @@ function ReminderRow({ r, note, focus, overdue, canEdit, onMove }) {
         <span class={`ag-time${late ? ' late' : ''}`}>{overdue ? shortDay(dayOf(r.at)) : timeOf(r.at)}</span>
         <button type="button" class="ag-title" onClick={() => openLink(note?.link)}>
           <Icon name="reminder" size={16} />
-          <span>{title(note)}</span>
+          <span>{title(note)}{note?.repeats && <small>Repeats {note.repeats}</small>}</span>
         </button>
         {canEdit && <IconButton icon="edit" label="Change reminder" aria-expanded={editing} onClick={() => setEditing(!editing)} />}
       </div>
@@ -150,15 +151,20 @@ export function AgendaCard({ data: first }) {
   };
 
   // back: set by Undo, the week and day the person was on.
-  const moveReminder = async (r, at, back) => {
+  // rule: also set by Undo, of a reminder that repeated until it was cleared. A move leaves the rule as it is.
+  const moveReminder = async (r, to, back, rule) => {
+    const { note_id } = r;
     const was = r.at;
     try {
-      await callTool('ui_set_reminder', { note_id: r.note_id, reminder_at: at });
-      setData((d) => ({ ...d, focus: r.note_id, reminders: [...d.reminders.filter((x) => x.note_id !== r.note_id), ...(at ? [{ note_id: r.note_id, at }] : [])] }));
-      const name = title(notes[r.note_id]);
-      tellModel(`In the Notes agenda card the user ${at ? `moved the reminder on "${name}" to ${at}` : `cleared the reminder on "${name}"`}. It is saved.`);
-      showSnack(at ? `Reminder moved to ${dayLabel(dayOf(at))}, ${timeOf(at)}` : 'Reminder cleared',
-        { label: 'Undo', run: () => moveReminder({ note_id: r.note_id, at: at || was }, was, back ? undefined : [weekStart, day]) });
+      // (One that repeats goes on at once from a time that has passed, so what counts is the answer.)
+      const { at, later = [] } = (await callTool('ui_set_reminder', { note_id, reminder_at: to, ...(rule && { reminder_repeat: rule }) })).structuredContent;
+      const rows = at ? [{ note_id, at }, ...later.map((x) => ({ note_id, at: x, later: true }))] : [];
+      setData((d) => ({ ...d, focus: note_id, reminders: [...d.reminders.filter((x) => x.note_id !== note_id), ...rows] }));
+      const note = notes[note_id];
+      const kind = note?.repeats ? 'repeating reminder' : 'reminder';
+      tellModel(`In the Notes agenda card the user ${at ? `moved ${note?.repeats ? 'the next time of ' : ''}the ${kind} on "${title(note)}" to ${at}` : `cleared the ${kind} on "${title(note)}"`}. It is saved.`);
+      showSnack(at ? `Reminder moved to ${dayLabel(dayOf(at))}, ${timeOf(at)}` : `${note?.repeats ? 'Repeating reminder' : 'Reminder'} cleared`,
+        { label: 'Undo', run: () => moveReminder({ note_id, at: at || was }, was, back ? undefined : [weekStart, day], at ? undefined : note?.rule) });
       if (back) go(...back);
       else if (at) go(weekWith(dayOf(at), weekStart), dayOf(at)); // the card follows the reminder to its week
     } catch (e) {
@@ -186,8 +192,8 @@ export function AgendaCard({ data: first }) {
   const t = today();
   // A reminder is the person's own, not note text: it also moves for a locked note and one they can only view.
   const reminder = (r, overdue) => (
-    <ReminderRow key={r.note_id} r={r} note={notes[r.note_id]} focus={r.note_id === data.focus} overdue={overdue}
-      canEdit={data.can_write} onMove={moveReminder} />
+    <ReminderRow key={r.later ? `${r.note_id}@${r.at}` : r.note_id} r={r} note={notes[r.note_id]} focus={r.note_id === data.focus && !r.later}
+      overdue={overdue} canEdit={data.can_write && !r.later} onMove={moveReminder} />
   );
   const due = (x, overdue) => <DueRow key={taskKey(x)} x={x} note={notes[x.note_id]} overdue={overdue} onTick={tick} />;
   const late = day !== t ? [] : [

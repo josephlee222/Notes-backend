@@ -108,7 +108,11 @@ BAD = {  # tool: arguments a client might get wrong, each answered with words an
     "set_note_properties": [{"note_ids": ["$NOTE"]}, {"note_ids": ["$NOTE"], "color": "#ff0000"},
                             {"note_ids": ["$NOTE", NO_NOTE], "pinned": True}],
     "set_reminder": [{"note_id": "$NOTE"}, {"note_id": "$NOTE", "reminder_at": "2026-12-27"},
-                     {"note_id": "$NOTE", "reminder_at": "at nine"}],
+                     {"note_id": "$NOTE", "reminder_at": "at nine"},
+                     *({"note_id": "$NOTE", "reminder_at": "2027-01-04T09:00:00+08:00", "time_zone": "Asia/Singapore", **more}
+                       for more in ({"repeat": "hourly"}, {"repeat": "FREQ=DAILY;COUNT=3"}, {"repeat": "FREQ=MONTHLY;BYDAY=1MO"},
+                                    {"repeat": "daily", "time_zone": None}, {"repeat": "daily", "time_zone": "Singapore time"},
+                                    {"repeat": "daily", "reminder_at": None}))],
     "rename_label": [{"old": "nope", "new": "x"}, {"old": "a"}],
     "add_comment": [{"note_id": "$NOTE", "body": ""}, {"note_id": "$NOTE", "body": "x", "quote": "not there"}],
     "resolve_comment": [{"note_id": "$NOTE", "comment_id": 999}, {"note_id": "$NOTE", "comment_id": 10 ** 30}],
@@ -164,6 +168,73 @@ def test_reminder_needs_a_time_zone(app, ask, client, user_h):
     with app.app_context():
         assert db.session.get(Note, n["id"]).reminder_at == datetime(2026, 12, 27, 1)
     assert "cleared" in ask("set_reminder", note_id=n["id"], reminder_at=None)
+
+
+def test_a_reminder_that_repeats(app, ask, client, user_h, monkeypatch):
+    for place in ("mcp_server.tools", "app.services.notes", "app.notes"):
+        monkeypatch.setattr(f"{place}.utcnow", lambda: datetime(2026, 12, 30, 12))
+    n = new_note(client, user_h, title="Pill", content="x")
+
+    def set_to(at, **more):
+        return ask("set_reminder", note_id=n["id"], reminder_at=at, **more)
+
+    def held():
+        d = client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()
+        return d["reminder_at"], d["reminder_repeat"]
+
+    assert "time_zone=" in ask.wrong("set_reminder", note_id=n["id"], reminder_at="2027-01-04T09:00:00+08:00", repeat="daily")
+    here, rule = {"time_zone": "Asia/Singapore"}, "DTSTART=20270102T090000;TZID=Asia/Singapore"
+    # 2 January 2027 is a Saturday: the first ring is on the Monday after it.
+    assert set_to("2027-01-02T09:00:00+08:00", repeat="weekdays", **here) == (
+        "Reminder set for 2027-01-04T09:00:00+08:00. It repeats every weekday at 09:00 (Asia/Singapore).")
+    assert held() == ("2027-01-04T01:00:00Z", f"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;{rule}")
+    # The same moment written another way, on the user's clocks without an offset, and with seconds.
+    for at in ("2027-01-02T01:00:00Z", "2027-01-02T09:00:00", "2027-01-02T09:00:40+08:00"):
+        assert "set for 2027-01-02T09:00:00+08:00. It repeats every 2 weeks on Tuesday and Saturday at" in set_to(
+            at, repeat="RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SA", **here)
+        assert held() == ("2027-01-02T01:00:00Z", f"FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SA;{rule}")
+    # A first time that has passed is where it counts from.
+    assert "set for 2026-12-31T09:00:00+01:00. It repeats every month on day 31 (the last day in shorter months) at 09:00" in set_to(
+        "2026-08-31T09:00:00+02:00", repeat="monthly", time_zone="Europe/Berlin")
+
+    # Without repeat only the next time moves, and the answer says so.
+    text = set_to("2027-01-05T18:00:00+08:00")
+    assert "set for 2027-01-05T18:00:00+08:00. Only its next time moved: after that it goes on repeating every month" in text
+    assert 'repeat="none"' in text and held()[1].startswith("FREQ=MONTHLY")
+    assert "reminder: 2027-01-05T10:00:00Z, repeats every month on day 31 (the last day in shorter months) at 09:00 " \
+           "(Europe/Berlin)" in ask("get_note", note_id=n["id"])
+    assert set_to("2027-01-05T18:00:00+08:00", repeat="none") == "Reminder set for 2027-01-05T18:00:00+08:00."
+    assert held()[1] is None
+    assert set_to("2026-12-27T09:00:00+08:00").endswith("That time has passed, so it won't ring.")
+    set_to("2027-01-02T09:00:00+08:00", repeat="daily", **here)
+    assert set_to(None) == "Reminder cleared." and held() == (None, None)
+
+
+def test_reminders_that_repeat_in_a_range_of_days(ask, client, user_h, monkeypatch):
+    for place in ("mcp_server.tools", "app.notes"):
+        monkeypatch.setattr(f"{place}.utcnow", lambda: datetime(2026, 12, 27, 2))  # 10:00 in Singapore
+    for title, at, rule in (("Pill", "2026-12-28T01:00:00Z", "FREQ=DAILY;DTSTART=20261201T090000;TZID=Asia/Singapore"),
+                            ("Bins", "2026-12-27T12:30:00Z", "FREQ=WEEKLY;BYDAY=MO,TH;DTSTART=20261201T190000;TZID=Asia/Singapore"),
+                            ("Tax", "2027-04-01T01:00:00Z", "FREQ=YEARLY;DTSTART=20260401T090000;TZID=Asia/Singapore")):
+        new_note(client, user_h, title=title, content="", reminder_at=at, reminder_repeat=rule)
+    new_note(client, user_h, title="Once", content="", reminder_at="2027-01-05T01:00:00Z")
+    here = {"time_zone": "Asia/Singapore"}
+    # This week: Bins was snoozed to this evening, and rings on its own days after that.
+    text = ask("agenda", today="2026-12-27", **here)
+    assert [line.split(" · id ")[0] for line in block(text, "Reminders").splitlines()[1:]] == [
+        "- 2026-12-27T20:30:00+08:00 · **Bins**", "- 2026-12-28T09:00:00+08:00 · **Pill**"]
+    assert "repeats every week on Monday and Thursday at 19:00 (Asia/Singapore), in this range on 2026-12-27, 2026-12-28, " \
+           "2026-12-31" in text and "Overdue" not in text
+    # A week to come, before which they ring as well.
+    text = ask("list_reminders", start="2027-01-04", end="2027-01-06", **here)
+    assert "3 note(s)" in text and "Tax" not in text
+    assert "reminder: 2026-12-28T09:00:00+08:00, repeats every day at 09:00 (Asia/Singapore), in this range on 2027-01-04, " \
+           "2027-01-05, 2027-01-06" in text
+    assert "Monday and Thursday at 19:00 (Asia/Singapore), in this range on 2027-01-04" in text
+    # A long time says that there are more, and one that is over has none.
+    text = ask("list_reminders", start="2026-12-27", end="2027-04-30", **here)
+    assert "2027-01-05, 2027-01-06 and so on" in text and "every year on 1 April at 09:00 (Asia/Singapore), in this range on 2027-04-01" in text
+    assert ask("list_reminders", start="2026-12-01", end="2026-12-20", **here) == "No reminders in that range."
 
 
 @pytest.fixture

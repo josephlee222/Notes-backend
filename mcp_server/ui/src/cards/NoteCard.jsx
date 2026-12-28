@@ -23,7 +23,9 @@ export function NoteMeta({ note, labelColors }) {
   const bits = [];
   if (note.pinned) bits.push(<Chip key="pin" icon="pin">Pinned</Chip>);
   if (note.reminder_at) {
-    bits.push(<Chip key="rem" icon="reminder" tone={overdue(note.reminder_at) ? 'late' : undefined}>{when(note.reminder_at)}</Chip>);
+    bits.push(<Chip key="rem" icon="reminder" tone={overdue(note.reminder_at) ? 'late' : undefined} title={note.repeats && `Repeats ${note.repeats}`}>
+      {`${when(note.reminder_at)}${note.repeats ? ' · repeats' : ''}`}
+    </Chip>);
   }
   if (note.shared) {
     bits.push(<Chip key="sh" icon="people" title={note.shared.can_edit ? 'You can edit' : 'View only'}>{`${note.shared.by}${note.shared.can_edit ? '' : ' · view only'}`}</Chip>);

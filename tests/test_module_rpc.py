@@ -213,6 +213,8 @@ def test_remove_drops_grants(client, admin_h, user_h, board):
     client.delete("/api/admin/modules/packages/kanban", headers=admin_h)
     r = call(client, user_h, "labels.list")
     assert (r.status_code, r.get_json()["code"]) == (404, "no_module")  # how a page of it that is open finds out
+    r = client.post("/api/modules/kanban/consent", headers=user_h, json={"allow": True})
+    assert (r.status_code, r.get_json()["code"]) == (404, "no_module")
     install(client, admin_h, package(manifest(permissions=PERMS)))
     client.put("/api/admin/modules/kanban", headers=admin_h, json={"policy": "default_on"})
     assert me_module(client, user_h, "kanban")["custom"]["granted"] == []
@@ -278,6 +280,18 @@ def test_reminders_follow_the_feature(client, user_h, board):
     assert r["reminder_at"] is None
     assert call(client, user_h, "notes.update", id=note["id"], reminder_at="soon").status_code == 400
     assert call(client, user_h, "notes.update", id=note["id"], reminder_at=5).status_code == 400
+    call(client, user_h, "notes.update", id=note["id"], reminder_at="2027-01-04T01:00:00Z")
+    # Of one that repeats a module moves the next time, or ends it.
+    rule = "FREQ=DAILY;DTSTART=20270104T010000;TZID=UTC"
+
+    def after(at, method="notes.update", **which):
+        client.put(f"/api/notes/{note['id']}", headers=user_h, json={"reminder_at": "2027-01-04T01:00:00Z", "reminder_repeat": rule})
+        assert call(client, user_h, method, **(which or {"id": note["id"]}), reminder_at=at).status_code == 200
+        d = client.get(f"/api/notes/{note['id']}", headers=user_h).get_json()
+        return d["reminder_at"], d["reminder_repeat"]
+    assert after("2027-01-04T05:00:00Z") == ("2027-01-04T05:00:00Z", rule)
+    assert after("2027-01-05T01:00:00Z", "notes.updateMany", ids=[note["id"]]) == ("2027-01-05T01:00:00Z", rule)
+    assert after(None) == (None, None)
     call(client, user_h, "notes.update", id=note["id"], reminder_at="2027-01-04T01:00:00Z")
     client.put("/api/modules/reminders", headers=user_h, json={"enabled": False})
     assert call(client, user_h, "notes.get", id=note["id"]).get_json()["result"]["note"]["reminder_at"] is None

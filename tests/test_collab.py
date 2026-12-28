@@ -182,7 +182,7 @@ def test_view_only_collaborator_settings_and_reminders(app, client, user_h):
     got = r.get_json()
     assert got["pinned"] is True and got["tags"] == ["Reading"] and got["content"] == "x"
     at = parse_dt(soon)
-    assert [x.id for x in as_person(client, carol_h, lambda user: svc.reminders_between(user, at, at))] == [nid]
+    assert [x.id for x, _ in as_person(client, carol_h, lambda user: svc.reminders_between(user, at, at))] == [nid]
     assert as_person(client, user_h, lambda user: svc.reminders_between(user, at, at)) == []
     with app.app_context():
         assert send_due_reminders() == 1
