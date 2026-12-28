@@ -47,6 +47,8 @@ def export_notes(user):
                 meta["color"] = n.color
             if n.reminder_at:
                 meta["reminder_at"] = iso(n.reminder_at)
+            if n.reminder_repeat:
+                meta["reminder_repeat"] = n.reminder_repeat
             name = f"{_slug(n.title)}.md"
             i = 1
             while name.lower() in used:

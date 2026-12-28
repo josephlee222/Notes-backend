@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
+from . import repeat
 from .extensions import db, write_lock
 from .http_body import whole_text
 from .labels import MAX_LABEL
@@ -204,7 +205,7 @@ def purge(note, now):
     note.content = ""
     note.tags = []
     note.folder = None
-    note.reminder_at = None
+    note.reminder_at = note.reminder_repeat = None
     note.share_id = None
     note.pinned = False
     note.purged = True
@@ -282,14 +283,18 @@ def _merge_base(note, data, new_title, new_content, no_text):
 # shared note never changes it for anyone else. OWNER_FIELDS (template, lock, encryption, old folders) are the
 # owner's alone: sync clients send every field, so collaborators' values are ignored there, and direct edits
 # (MCP, services.notes.edit) are refused.
-PERSONAL_FIELDS = ("pinned", "archived", "color", "tags", "reminder_at")
+PERSONAL_FIELDS = ("pinned", "archived", "color", "tags", "reminder_at", "reminder_repeat")
 OWNER_FIELDS = ("folder", "is_template", "locked", "encrypted")
 # The settings of a note that a client says it had before (base_settings), so that what it changed can be told from
 # what it only didn't know yet.
 SETTINGS = (*PERSONAL_FIELDS, "is_template", "deleted")
+# A reminder is one setting in two columns: when it rings next, and the rule it repeats by (app/repeat.py), which it has
+# only while it has a time. When a repeating one rings, the server itself sets the next time (app/push.py), and that isn't
+# a change of the person's. A client that sends only a time (a snooze, or an app that knows no rules) moves that once.
+REMINDER = ("reminder_at", "reminder_repeat")
 # A reminder that was set to a time already past has had its turn and never rings: on a new note it comes from an import,
 # on another one it was put back with Undo after it had rung. One made offline still rings when it arrives late, since it
-# was ahead when it was written.
+# was ahead when it was written. A repeating one goes on to its next time instead.
 PAST_REMINDER = timedelta(minutes=5)
 # What an edit of a locked note says about its text.
 LOCKED_TEXT = ("title", "content", "locked", "encrypted", "base_title", "base_content", "base_encrypted", "sent_hashes")
@@ -301,6 +306,11 @@ def _clean_setting(name, value, held):
         return clean_tags(value)
     if name == "reminder_at":  # (one from before years were checked is fine as long as nobody changes it)
         return held if value == iso(held) else parse_dt(value, "reminder_at")
+    if name == "reminder_repeat":
+        rule = repeat.parse(value) if isinstance(value, str) else None
+        if value and not rule:
+            raise APIError("reminder_repeat is not a rule this server knows")
+        return str(rule) if rule else None
     if name == "color":
         if value is not None and not isinstance(value, str):
             raise APIError("color must be a string or null")
@@ -311,20 +321,44 @@ def _clean_setting(name, value, held):
 def _write_settings(target, values, now, at=None):
     """Write clean SETTINGS that are new to target (a Note, or a NoteCollaborator with its PERSONAL_FIELDS).
     at: when they were changed on the person's device; default now."""
-    had = target.reminder_at
+    had = target.reminder_at, target.reminder_repeat
     for name, value in values.items():
         if name == "deleted":
             target.deleted_at = now if value else None
         else:
             setattr(target, name, value)
-        if name == "reminder_at" and value:  # (taken away, it keeps the mark that it rang, for when Undo puts it back)
-            when, rang = at or now, target.reminder_sent_at
-            undone = not had and rang and value <= rang <= when
-            target.reminder_sent_at = now if undone or value < when - PAST_REMINDER else None
+    if not values.keys().isdisjoint(REMINDER):
+        _settle_reminder(target, had, "reminder_at" in values, at or now, now)
     if values and isinstance(target, NoteCollaborator):
         target.settings_at = now  # the server's time: their ?since sync goes by it
-    elif "color" in values or "reminder_at" in values:  # (only these are ever compared by it, see changed_settings)
+    elif not values.keys().isdisjoint(("color", *REMINDER)):  # (only these are ever compared by it, see changed_settings)
         target.settings_at = max(at or now, target.settings_at or datetime.min)
+
+
+def _settle_reminder(target, had, timed, when, now):
+    """After a reminder (had: the one before) was written: whether it has had its turn, and when a repeating one rings
+    next. timed: a time was written, not only a rule. when: the device's time of the change."""
+    at, rang = target.reminder_at, target.reminder_sent_at
+    if at is None and (timed or not target.reminder_repeat):
+        target.reminder_repeat = None  # (the mark that it rang stays, for when Undo puts it back)
+        return
+    rule = repeat.parse(target.reminder_repeat)
+    if at is None:
+        past = True
+    elif at == had[0]:  # only the rule is another one
+        past = rang is not None
+    else:
+        undone = had[0] is None and rang and at <= rang <= when
+        past = undone or at < when - PAST_REMINDER or (at <= now and _went_on((at, had[1]), had))
+    if past and rule:
+        target.reminder_at = repeat.next_time(rule, now)
+    target.reminder_sent_at = now if past and not rule else None
+
+
+def _went_on(was, now):
+    """Whether a repeating reminder is still the same one, and only rang since."""
+    return bool(was[0] and now[0] and was[1] and was[1] == now[1] and was[0] < now[0]
+                and repeat.rings_at(repeat.parse(now[1]), now[0]))
 
 
 def apply_personal(target, data, now, at=None):
@@ -359,7 +393,7 @@ def changed_settings(note, target, data, at):
     base, out = data.get("base_settings"), {}
     base = base if isinstance(base, dict) else {}
     for name in SETTINGS:
-        if name not in data or (name in base and data[name] == base[name]):
+        if name in REMINDER or name not in data or (name in base and data[name] == base[name]):
             continue
         held = note.deleted_at is not None if name == "deleted" else getattr(
             target if name in PERSONAL_FIELDS else note, name)
@@ -380,7 +414,35 @@ def changed_settings(note, target, data, at):
             raise APIError("Only the owner can delete or restore this note" if name == "deleted"
                            else "Only the owner can make this note a template", 403)
         out[name] = new
+    if any(k in data and not (k in base and data[k] == base[k]) for k in REMINDER):
+        out.update(_changed_reminder(target, data, base, at))
     return out
+
+
+def _changed_reminder(target, data, base, at):
+    """changed_settings() for the reminder: its time and its rule belong together, so the later one's are both taken."""
+    held = tuple(getattr(target, k) for k in REMINDER)
+
+    def read(values):
+        when, rule = (_clean_setting(k, values[k], h) if k in values else h for k, h in zip(REMINDER, held))
+        return when, None if when is None and "reminder_at" in values else rule
+
+    new = read(data)
+    try:
+        was = read(base)
+    except APIError:
+        was = held
+    if new == was:
+        return {}
+    if held != was:
+        now = utcnow()
+        if new[0] and new[0] <= now and _went_on(new, held):
+            return {}  # sent before, and it rang since
+        # (A device shows the next time at once when it rings, so it may also be ahead of the server.)
+        rang = _went_on(was, held) or (held[0] and held[0] <= now and _went_on(held, was))
+        if not rang and at < (target.settings_at or at):
+            return {}
+    return {k: v for k, v, h in zip(REMINDER, new, held) if v != h}
 
 
 def owner_fields_changed(note, data):
@@ -661,8 +723,8 @@ def _settings_dict(note, target):
     return {"id": note.id, "updated_at": iso(note.updated_at), "edited_at": iso(note.edited_at or note.updated_at),
             "deleted_at": iso(note.deleted_at), "reminder_sent": target.reminder_sent_at is not None,
             **{k: getattr(target, k) for k in ("pinned", "archived", "color", "tags")},
-            "reminder_at": iso(target.reminder_at), "is_template": note.is_template,
-            "deleted": note.deleted_at is not None}
+            "reminder_at": iso(target.reminder_at), "reminder_repeat": target.reminder_repeat,
+            "is_template": note.is_template, "deleted": note.deleted_at is not None}
 
 
 JUST_SET = timedelta(minutes=1)

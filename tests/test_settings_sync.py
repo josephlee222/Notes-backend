@@ -5,15 +5,17 @@ from datetime import timedelta
 
 import pytest
 
+from app import repeat
 from app.extensions import db
 from app.locked import text_hash
 from app.models import Note, NoteCollaborator, User, iso, utcnow
+from app.utils import parse_dt
 
 from .test_live import Ed, _reg
 from .test_saves import at_once
 
-NONE = {"pinned": False, "archived": False, "color": None, "tags": [], "reminder_at": None, "is_template": False,
-        "deleted": False}
+NONE = {"pinned": False, "archived": False, "color": None, "tags": [], "reminder_at": None, "reminder_repeat": None,
+        "is_template": False, "deleted": False}
 
 
 def at(seconds=0):
@@ -46,7 +48,7 @@ class Device:
         return self
 
     def settings(self):
-        keys = NONE if self.base["permission"] == "owner" else list(NONE)[:5]
+        keys = NONE if self.base["permission"] == "owner" else list(NONE)[:6]
         return {k: self.now[k] for k in keys}
 
     def body(self):
@@ -71,6 +73,8 @@ class Device:
     def item(self):
         mine, had = self.settings(), {k: self.base[k] for k in self.settings()}
         changed = [k for k in mine if mine[k] != had[k]]
+        if "reminder_at" in changed or "reminder_repeat" in changed:  # (one setting in two columns)
+            changed = [*dict.fromkeys([*changed, "reminder_at", "reminder_repeat"])]
         return {"id": self.note_id, "settings_at": self.now.get("settings_at"), **{k: mine[k] for k in changed},
                 "base_settings": {k: had[k] for k in changed}}
 
@@ -126,7 +130,7 @@ def test_two_devices_that_each_changed_something_else(two, way):
         way(laptop)
         n = phone.pull()
         assert {k: n[k] for k in NONE} == {
-            "pinned": True, "reminder_at": "2030-01-01T09:00:00Z", "tags": ["Health"], "archived": True, "color": "red",
+            "pinned": True, "reminder_at": "2030-01-01T09:00:00Z", "reminder_repeat": None, "tags": ["Health"], "archived": True, "color": "red",
             "is_template": True, "deleted": False}, clocks
 
 
@@ -585,3 +589,112 @@ def test_settings_changed_on_the_server_count_as_changed_now(app, client, user_h
     with app.app_context():
         assert db.session.get(Note, phone.note_id).settings_at > utcnow() - timedelta(seconds=30)
         assert NoteCollaborator.query.count() == 0
+
+
+# ---- reminders that repeat ----
+
+DAILY = "FREQ=DAILY;DTSTART=20300101T090000;TZID=UTC"
+WEEKLY = "FREQ=WEEKLY;BYDAY=TU;DTSTART=20300101T090000;TZID=UTC"
+FIRST, SECOND = "2030-01-01T09:00:00Z", "2030-01-02T09:00:00Z"
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Sets the server's clock, and the devices' with it."""
+    def set_to(text):
+        monkeypatch.setattr("app.notes.utcnow", lambda: parse_dt(text))
+        monkeypatch.setitem(globals(), "at", lambda seconds=0: iso(parse_dt(text) + timedelta(seconds=seconds)))
+    return set_to
+
+
+def rings(app, nid, when):
+    """What the worker does when a repeating reminder rings: on to its next time."""
+    with app.app_context():
+        note = db.session.get(Note, nid)
+        note.reminder_at = repeat.next_time(repeat.parse(note.reminder_repeat), parse_dt(when))
+        note.synced_at = utcnow()
+        db.session.commit()
+
+
+def test_a_repeating_reminder_set_changed_and_taken_away(two, way):
+    phone, laptop = two()
+    phone.set(reminder_at=FIRST, reminder_repeat=DAILY)
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_repeat"], n["reminder_sent"]) == (FIRST, DAILY, False)
+    laptop.pull()
+    laptop.set(reminder_repeat=None)
+    n = way(laptop)
+    assert (n["reminder_at"], n["reminder_repeat"]) == (FIRST, None)
+    laptop.set(reminder_repeat=WEEKLY)
+    way(laptop)
+    laptop.set(reminder_at=None)  # by an app that knows no rules, or by a module
+    n = way(laptop)
+    assert (n["reminder_at"], n["reminder_repeat"]) == (None, None)
+
+
+def test_a_reminder_that_rang_meanwhile_was_not_changed_by_anyone(app, two, way, clock):
+    clock("2030-01-01T08:00:00Z")
+    phone, laptop = two(reminder_at=FIRST, reminder_repeat=DAILY)
+    for device, change, then in ((phone, {"pinned": True}, (SECOND, DAILY)), (laptop, {"reminder_at": None}, (None, None))):
+        device.set(**change)  # offline, before it rings
+        rings(app, device.note_id, FIRST)
+        clock("2030-01-01T10:00:00Z")
+        n = way(device)
+        assert (n["reminder_at"], n["reminder_repeat"]) == then, change
+
+
+def test_a_change_made_before_it_rang_does_not_ring_twice(app, two, way, clock):
+    clock("2030-01-01T08:00:00Z")
+    phone, laptop = two(reminder_at=FIRST, reminder_repeat=DAILY)
+    phone.set(reminder_repeat=WEEKLY)
+    laptop.set(reminder_repeat=None)
+    rings(app, phone.note_id, FIRST)
+    clock("2030-01-01T09:04:00Z")
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_repeat"], n["reminder_sent"]) == ("2030-01-08T09:00:00Z", WEEKLY, False)
+    clock("2030-01-01T09:04:30Z")
+    phone.set(reminder_at=FIRST, reminder_repeat=DAILY)
+    way(phone)
+    assert phone.base["reminder_at"] == SECOND
+    phone.set(reminder_repeat=None, reminder_at=FIRST)
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_repeat"], n["reminder_sent"]) == (FIRST, None, True)
+
+
+def test_the_same_repeating_reminder_sent_again_after_it_rang(app, two, way, clock):
+    """The answer got lost, and the device tries again."""
+    clock("2030-01-01T08:00:00Z")
+    phone, _ = two()
+    phone.set(reminder_at=FIRST, reminder_repeat=DAILY)
+    before = phone.base, phone.now
+    way(phone)
+    phone.base, phone.now = before
+    rings(app, phone.note_id, FIRST)
+    clock("2030-01-01T09:02:00Z")
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_sent"]) == (SECOND, False)
+
+
+def test_a_snooze_moves_one_time_and_keeps_the_rule(app, two, way, clock):
+    clock("2030-01-01T09:01:00Z")
+    phone, laptop = two(reminder_at=SECOND, reminder_repeat=DAILY)
+    phone.set(reminder_at="2030-01-01T10:01:00Z")
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_repeat"]) == ("2030-01-01T10:01:00Z", DAILY)
+    clock("2030-01-01T09:00:30Z")
+    laptop.set(reminder_repeat=WEEKLY)  # earlier, on a device that hasn't heard of the snooze
+    clock("2030-01-01T09:30:00Z")
+    n = way(laptop)
+    assert (n["reminder_at"], n["reminder_repeat"]) == ("2030-01-01T10:01:00Z", DAILY)
+
+
+def test_a_repeating_reminder_from_the_past_goes_on_to_its_next_time(client, user_h, clock):
+    clock("2030-06-05T12:00:00Z")
+    nid = make(client, user_h, reminder_at=FIRST, reminder_repeat=DAILY)
+    n = client.get(f"/api/notes/{nid}", headers=user_h).get_json()
+    assert (n["reminder_at"], n["reminder_sent"]) == ("2030-06-06T09:00:00Z", False)
+    n = client.patch(f"/api/notes/{nid}/mine", json={"reminder_at": None}, headers=user_h).get_json()
+    assert (n["reminder_at"], n["reminder_repeat"]) == (None, None)
+    n = client.patch(f"/api/notes/{nid}/mine", json={"reminder_repeat": WEEKLY}, headers=user_h).get_json()
+    assert (n["reminder_at"], n["reminder_repeat"]) == ("2030-06-11T09:00:00Z", WEEKLY)
+    assert client.patch(f"/api/notes/{nid}/mine", json={"reminder_repeat": "FREQ=HOURLY"}, headers=user_h).status_code == 400
