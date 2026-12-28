@@ -235,6 +235,11 @@ def test_reminders_that_repeat_in_a_range_of_days(ask, client, user_h, monkeypat
     text = ask("list_reminders", start="2026-12-27", end="2027-04-30", **here)
     assert "2027-01-05, 2027-01-06 and so on" in text and "every year on 1 April at 09:00 (Asia/Singapore), in this range on 2027-04-01" in text
     assert ask("list_reminders", start="2026-12-01", end="2026-12-20", **here) == "No reminders in that range."
+    # Moved to an hour earlier it rings twice on one day, which is still one day.
+    new_note(client, user_h, title="Early", content="", reminder_at="2027-05-05T00:00:00Z",
+             reminder_repeat="FREQ=WEEKLY;BYDAY=WE;DTSTART=20270505T090000;TZID=Asia/Singapore")
+    text = ask("list_reminders", start="2027-05-05", end="2027-05-12", **here)
+    assert "Wednesday at 09:00 (Asia/Singapore), in this range on 2027-05-05, 2027-05-12\n" in text
 
 
 @pytest.fixture

@@ -104,7 +104,8 @@ def _repeats(m, zone, times=()):
     words = in_words(m.reminder_repeat)
     if not words:
         return ""
-    days = ", ".join(_in_zone(at, zone or timezone.utc).date().isoformat() for at in times[:TIMES])
+    # (One that was moved to an earlier time of the same day is on that day twice.)
+    days = ", ".join(dict.fromkeys(_in_zone(at, zone or timezone.utc).date().isoformat() for at in times[:TIMES]))
     return f"repeats {words}" + (f", in this range on {days}" + " and so on" * (len(times) > TIMES) if days else "")
 
 

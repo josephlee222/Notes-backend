@@ -547,7 +547,7 @@ uses, and what custom modules keep (`modules/<id>.json`), which no import reads 
 
 When `reminder_at` passes, every subscription of the note's owner (or of the collaborator whose reminder it is) gets one
 push with payload `{title, body, note_id, at: "<reminder_at>", url: "/note/<id>?rang=<that time in ms>", tag: "reminder-<id>",
-act: "<token>"}`, and the note's `reminder_sent` becomes true. Changing `reminder_at` re-arms it. `body` is the note's first line that isn't its title, as
+act: "<token>", repeats: <whether it does>}`, and the note's `reminder_sent` becomes true. Changing `reminder_at` re-arms it. `body` is the note's first line that isn't its title, as
 plain text; a locked note only says "Locked note". Archived notes ring too.
 
 - Each reminder is marked as sent just before it goes out, so a second worker or a restart never sends it twice.
