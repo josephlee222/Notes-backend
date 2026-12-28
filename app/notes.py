@@ -448,8 +448,10 @@ def _changed_reminder(target, data, base, at):
             return {}  # sent before, and it rang since
         if new[0] is None and not knows_rules and at >= was[0] and _went_on(was, held):
             return {}  # "Done" in a web app that knows no rules: it means the time that rang, not all of them
-        # (A device shows the next time at once when it rings, so it may also be ahead of the server.)
-        rang = _went_on(was, held) or (held[0] and held[0] <= now and _went_on(held, was))
+        # (An app that knows no rules may have had another reminder, not this one before it rang. And a device shows the next
+        # time at once when it rings, so it may also be ahead of the server.)
+        rang = (_went_on(was, held) and (knows_rules or repeat.rings_at(repeat.parse(held[1]), was[0]))
+                or (held[0] and held[0] <= now and _went_on(held, was)))
         if not rang and at < (target.settings_at or at):
             return {}
     return {k: v for k, v, h in zip(REMINDER, new, held) if v != h}

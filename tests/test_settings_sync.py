@@ -765,6 +765,18 @@ def test_a_web_app_that_knows_no_rules(app, two, clock):
     assert old_app(laptop, at(), reminder_at=None) == (None, None)
 
 
+def test_a_web_app_that_knows_no_rules_had_another_reminder(app, two, way, clock):
+    """It took that one away offline. The one that repeats was set later on another device, and has rung since."""
+    clock("2030-01-01T08:00:00Z")
+    phone, laptop = two(reminder_at="2030-01-01T08:30:00Z")
+    clock("2030-01-01T08:20:00Z")
+    laptop.set(reminder_at=FIRST, reminder_repeat=DAILY)
+    way(laptop)
+    rings(app, laptop.note_id, FIRST)
+    clock("2030-01-01T09:05:00Z")
+    assert old_app(phone, "2030-01-01T08:10:00Z", reminder_at=None) == (SECOND, DAILY)
+
+
 def test_a_change_from_before_the_web_app_knew_rules(two, way):
     """It was made offline, and the app was updated before it could be sent: then its base names no rule."""
     phone, laptop = two(reminder_at=FIRST)
