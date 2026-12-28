@@ -296,6 +296,8 @@ REMINDER = ("reminder_at", "reminder_repeat")
 # on another one it was put back with Undo after it had rung. One made offline still rings when it arrives late, since it
 # was ahead when it was written. A repeating one goes on to its next time instead.
 PAST_REMINDER = timedelta(minutes=5)
+# A reminder rings this soon after its time, while the worker runs (REMINDER_POLL_SECONDS).
+RINGS_WITHIN = timedelta(minutes=2)
 # What an edit of a locked note says about its text.
 LOCKED_TEXT = ("title", "content", "locked", "encrypted", "base_title", "base_content", "base_encrypted", "sent_hashes")
 
@@ -347,9 +349,12 @@ def _settle_reminder(target, had, timed, when, now):
         past = True
     elif at == had[0]:  # only the rule is another one
         past = rang is not None
-    else:
-        undone = had[0] is None and rang and at <= rang <= when
-        past = undone or at < when - PAST_REMINDER or (at <= now and _went_on((at, had[1]), had))
+    elif had[0] is None:  # Undo of Done puts back the one that rang (whatever the clock of the device says)
+        undone = rang is not None and at <= rang and (rang <= when or rang - at < RINGS_WITHIN)
+        past = undone or at < when - PAST_REMINDER
+    else:  # and Undo of a snooze goes back to a time that is over
+        past = (at < when - PAST_REMINDER or (at < had[0] and at <= when)
+                or (at <= now and _went_on((at, had[1]), had)))
     if past and rule:
         target.reminder_at = repeat.next_time(rule, now)
     target.reminder_sent_at = now if past and not rule else None
@@ -357,8 +362,8 @@ def _settle_reminder(target, had, timed, when, now):
 
 def _went_on(was, now):
     """Whether a repeating reminder is still the same one, and only rang since."""
-    return bool(was[0] and now[0] and was[1] and was[1] == now[1] and was[0] < now[0]
-                and repeat.rings_at(repeat.parse(now[1]), now[0]))
+    rule = repeat.parse(now[1])
+    return bool(was[0] and now[0] and rule and was[1] == now[1] and was[0] < now[0] and repeat.rings_at(rule, now[0]))
 
 
 def apply_personal(target, data, now, at=None):
@@ -428,6 +433,9 @@ def _changed_reminder(target, data, base, at):
         return when, None if when is None and "reminder_at" in values else rule
 
     new = read(data)
+    knows_rules = "reminder_repeat" in data
+    if knows_rules and "reminder_at" in base:  # (a note the web app changed before it knew rules: there was none then)
+        base = {"reminder_repeat": None, **base}
     try:
         was = read(base)
     except APIError:
@@ -438,6 +446,8 @@ def _changed_reminder(target, data, base, at):
         now = utcnow()
         if new[0] and new[0] <= now and _went_on(new, held):
             return {}  # sent before, and it rang since
+        if new[0] is None and not knows_rules and at >= was[0] and _went_on(was, held):
+            return {}  # "Done" in a web app that knows no rules: it means the time that rang, not all of them
         # (A device shows the next time at once when it rings, so it may also be ahead of the server.)
         rang = _went_on(was, held) or (held[0] and held[0] <= now and _went_on(held, was))
         if not rang and at < (target.settings_at or at):
@@ -543,7 +553,7 @@ def _apply(note, data, now, is_new=False, owner=True, mine=None):
     if "is_template" in data:
         note.is_template = bool(data.get("is_template"))
     if owner:
-        apply_personal(note, data, now, _settings_time(data, now))
+        apply_personal(note, data, now, _settings_time(data, now, is_new))
         if is_new:
             note.settings_at = None  # nobody has changed them since: whoever does is later, also on a slow clock
     if "folder" in data or note.folder:
@@ -564,9 +574,12 @@ def _apply(note, data, now, is_new=False, owner=True, mine=None):
     _touch(note, now)
 
 
-def _settings_time(data, now):
-    """When the client's settings were last changed on its device."""
-    return min(parse_dt(data.get("settings_at"), "settings_at") or now, now)
+def _settings_time(data, now, is_new=False):
+    """When the client's settings were last changed on its device. (One that doesn't say made a new note with them.)"""
+    at = parse_dt(data.get("settings_at"), "settings_at")
+    if at is None and is_new:
+        at = parse_dt(data.get("updated_at"), "updated_at")
+    return min(at or now, now)
 
 
 # ---- notes -----------------------------------------------------------------
@@ -761,7 +774,6 @@ def _upsert(user, note, data, note_id=None):
         note.created_at = min(created, now) if created else now
         note.title, note.content, note.tags_json = "", "", "[]"
         _apply(note, data, now, is_new=True)
-        note.reminder_sent_at = now if note.reminder_at and note.reminder_at < note.updated_at - PAST_REMINDER else None
         db.session.add(note)
         db.session.commit()
         return jsonify(note.to_dict()), 201

@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import http_ece
@@ -16,6 +16,7 @@ from app import push
 from app.extensions import db
 from app.models import Note, PushSubscription, User, utcnow
 from app.push import first_words, send_due_reminders
+from app.utils import parse_dt
 
 from .conftest import login
 
@@ -113,6 +114,11 @@ def ring(app, later=timedelta(), **kw):
         return send_due_reminders(utcnow() + later, **kw)
 
 
+def stamp(note):
+    """Its reminder's time as JavaScript's Date.parse has it."""
+    return int(parse_dt(note["reminder_at"]).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
 def to(service):
     return [m["to"] for m in service.got]
 
@@ -126,7 +132,7 @@ def test_message_waits_two_days_and_wakes_the_phone(app, client, user_h, service
     [m] = service.got
     assert m["headers"]["ttl"] == "172800" and m["headers"]["Urgency"] == "high"
     assert m["headers"]["Topic"] == n["id"].replace("-", "") and len(m["headers"]["Topic"]) == 32
-    assert (m["title"], m["body"], m["url"]) == ("Pill", "take it", f"/note/{n['id']}")
+    assert (m["title"], m["body"], m["url"]) == ("Pill", "take it", f"/note/{n['id']}?rang={stamp(n)}")
     assert m["at"] == n["reminder_at"]
     assert client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()["reminder_sent"] is True
 
@@ -445,7 +451,148 @@ def test_archived_note_rings(app, client, user_h, service, device):
     assert to(service) == ["/phone/ok"]
 
 
+# ---- reminders that repeat ---------------------------------------------------
+
+def daily(minutes_ago=1, every=1):
+    """The fields of one that rang (or should have) that long ago for the first time."""
+    first = (utcnow() - timedelta(minutes=minutes_ago)).replace(second=0, microsecond=0)
+    return {"reminder_at": first.isoformat() + "Z", "updated_at": ago(days=9),
+            "reminder_repeat": f"FREQ=DAILY{f';INTERVAL={every}' * (every > 1)};DTSTART={first:%Y%m%dT%H%M}00;TZID=UTC"}
+
+
+def next_of(note, days=1):
+    return (parse_dt(note["reminder_at"]) + timedelta(days=days)).isoformat() + "Z"
+
+
+def shared_with_bob(client, user_h, **fields):
+    """A note of Alice's that Bob may view."""
+    bob, n = person(client, "bob"), add_note(client, user_h, **fields)
+    client.post(f"/api/notes/{n['id']}/collaborators", headers=user_h, json={"username": "bob", "permission": "view"})
+    return bob, n
+
+
+def test_a_repeating_reminder_rings_and_goes_on(app, client, user_h, service, device):
+    device(user_h, "phone/ok")
+    n = add_note(client, user_h, **daily())
+    before = client.get("/api/notes", headers=user_h).get_json()["server_time"]
+    assert ring(app) == 1 and ring(app) == 0
+    [m] = service.got
+    assert (m["at"], m["url"]) == (n["reminder_at"], f"/note/{n['id']}?rang={stamp(n)}")
+    [now] = client.get(f"/api/notes?since={before}", headers=user_h).get_json()["notes"]  # her other devices hear of it
+    assert (now["reminder_at"], now["reminder_repeat"], now["reminder_sent"]) == (next_of(n), n["reminder_repeat"], False)
+    assert now["updated_at"] == n["updated_at"]
+    assert ring(app, timedelta(days=1)) == 1 and len(service.got) == 2 and service.got[1]["at"] == next_of(n)
+
+
+def test_a_repeating_reminder_of_someone_it_is_shared_with(app, client, user_h, service, device):
+    bob, n = shared_with_bob(client, user_h)
+    device(user_h, "phone/ok")
+    device(bob, "bob/ok")
+    first = daily()
+    client.patch(f"/api/notes/{n['id']}/mine", headers=bob, json=first)
+    before = client.get("/api/notes", headers=bob).get_json()["server_time"]
+    assert ring(app) == 1 and to(service) == ["/bob/ok"]
+    [now] = client.get(f"/api/notes?since={before}", headers=bob).get_json()["notes"]
+    assert (now["reminder_at"], now["reminder_repeat"]) == (next_of(first), first["reminder_repeat"])
+    assert client.get(f"/api/notes?since={before}", headers=user_h).get_json()["notes"] == []
+
+
+def test_a_repeating_reminder_is_sent_once_by_several_workers(app, client, user_h, service, device):
+    device(user_h, "phone/ok")
+    for i in range(6):
+        add_note(client, user_h, title=f"n{i}", **daily())
+    workers = [threading.Thread(target=ring, args=(app,)) for _ in range(3)]
+    [w.start() for w in workers]
+    [w.join() for w in workers]
+    assert sorted(m["title"] for m in service.got) == sorted(f"n{i}" for i in range(6))
+
+
+@pytest.mark.parametrize("change, rings", [
+    ({}, True), ({"pinned": True}, True), ({"reminder_at": "snooze"}, False), ({"reminder_at": None}, False),
+    ({"reminder_repeat": None}, False)])
+def test_a_retry_after_a_repeating_reminder_went_on(app, client, user_h, service, device, change, rings):
+    device(user_h, "phone/busy")
+    n = add_note(client, user_h, **daily())
+    ring(app)
+    service.got.clear()
+    if change.get("reminder_at"):
+        change = {"reminder_at": ago(minutes=-60)}
+    if change:
+        client.patch(f"/api/notes/{n['id']}/mine", headers=user_h, json=change)
+    ring(app, timedelta(minutes=5))
+    assert [m["at"] for m in service.got] == [n["reminder_at"]] * rings
+
+
+def test_a_repeating_reminder_that_is_days_late_goes_on_without_a_sound(app, client, user_h, service, device):
+    device(user_h, "phone/ok")
+    n = add_note(client, user_h, **daily(minutes_ago=2 * 24 * 60 + 5, every=3))
+    ring(app)
+    now = client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()
+    assert service.got == [] and (now["reminder_at"], now["reminder_sent"]) == (next_of(n, days=3), False)
+
+
+def test_a_repeating_reminder_does_not_ring_for_times_that_passed_in_trash(app, client, user_h, service, device):
+    first = daily()
+    bob, n = shared_with_bob(client, user_h, **first)
+    client.patch(f"/api/notes/{n['id']}/mine", headers=bob, json=first)
+    once = add_note(client, user_h, title="Once", reminder_at=first["reminder_at"], updated_at=ago(days=9))
+    device(user_h, "phone/ok")
+    device(bob, "bob/ok")
+    for note in (n, once):
+        client.delete(f"/api/notes/{note['id']}", headers=user_h)
+    ring(app)
+    assert service.got == []
+    for note in (n, once):
+        client.patch(f"/api/notes/{note['id']}", headers=user_h, json={"deleted": False})
+    ring(app, timedelta(hours=1))
+    assert [m["title"] for m in service.got] == ["Once"]
+    for h in (user_h, bob):
+        assert client.get(f"/api/notes/{n['id']}", headers=h).get_json()["reminder_at"] == next_of(n)
+    ring(app, timedelta(days=1))
+    assert sorted(to(service)[1:]) == ["/bob/ok", "/phone/ok"]
+
+
+def test_a_rule_that_changes_while_it_falls_due(app, client, user_h, service, device, monkeypatch):
+    """The worker has read the reminder, and before it marks it as sent the person makes it repeat."""
+    device(user_h, "phone/ok")
+    fields = daily()
+    n = add_note(client, user_h, reminder_at=fields["reminder_at"], updated_at=ago(days=9))
+    real = push._claim
+
+    def slow(*a):
+        monkeypatch.setattr(push, "_claim", real)
+        client.patch(f"/api/notes/{n['id']}/mine", headers=user_h, json={"reminder_repeat": fields["reminder_repeat"]})
+        return real(*a)
+
+    monkeypatch.setattr(push, "_claim", slow)
+    assert (ring(app), ring(app), ring(app)) == (0, 1, 0) and len(service.got) == 1
+    now = client.get(f"/api/notes/{n['id']}", headers=user_h).get_json()
+    assert (now["reminder_at"], now["reminder_sent"]) == (next_of(n), False)
+
+
+def test_a_rule_nobody_can_read_any_more_rings_once(app, client, user_h, service, device):
+    device(user_h, "phone/ok")
+    n = add_note(client, user_h, **daily())
+    with app.app_context():
+        db.session.get(Note, n["id"]).reminder_repeat = "FREQ=DAILY;DTSTART=20260101T090000;TZID=Mars/Base"
+        db.session.commit()
+    assert ring(app) == 1 and ring(app) == 0 and len(service.got) == 1
+    r = client.patch(f"/api/notes/{n['id']}/mine", headers=user_h, json={"reminder_at": ago(minutes=-5)})
+    assert r.status_code == 200 and r.get_json()["reminder_sent"] is False
+    assert ring(app, timedelta(minutes=6)) == 1
+
+
 # ---- what it says ------------------------------------------------------------
+
+@pytest.mark.parametrize("letter", ["日", "😀", "\""])
+def test_the_longest_message_fits(app, client, user_h, service, device, letter):
+    """Push services refuse one of more than 4 KB."""
+    device(user_h, "phone/ok")
+    add_note(client, user_h, title=letter * 255, content=letter * 500, reminder_at=ago(minutes=1))
+    ring(app)
+    [m] = service.got
+    assert m["title"] == letter * 255 and int(m["headers"]["Content-Length"]) < 2300
+
 
 @pytest.mark.parametrize("content, text", [
     ("![photo](https://h/uploads/0f.png)\nBuy milk", "Buy milk"),

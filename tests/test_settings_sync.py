@@ -698,3 +698,115 @@ def test_a_repeating_reminder_from_the_past_goes_on_to_its_next_time(client, use
     n = client.patch(f"/api/notes/{nid}/mine", json={"reminder_repeat": WEEKLY}, headers=user_h).get_json()
     assert (n["reminder_at"], n["reminder_repeat"]) == ("2030-06-11T09:00:00Z", WEEKLY)
     assert client.patch(f"/api/notes/{nid}/mine", json={"reminder_repeat": "FREQ=HOURLY"}, headers=user_h).status_code == 400
+
+
+def test_undo_of_a_snooze_does_not_ring_again(app, client, user_h, two, way, clock):
+    clock("2030-01-01T09:00:30Z")
+    phone, laptop = two(reminder_at=FIRST, updated_at="2030-01-01T08:00:00Z")
+    with app.app_context():
+        db.session.get(Note, phone.note_id).reminder_sent_at = parse_dt("2030-01-01T09:00:20Z")
+        db.session.commit()
+    phone.set(reminder_at="2030-01-01T10:00:30Z")
+    assert way(phone)["reminder_sent"] is False
+    phone.set(reminder_at=FIRST)
+    n = way(phone)
+    assert (n["reminder_at"], n["reminder_sent"]) == (FIRST, True)
+    # One that repeats goes on, also when the phone snoozed it before the server knew that it rang.
+    laptop.pull()
+    laptop.set(reminder_at="2030-01-01T10:00:30Z", reminder_repeat=DAILY)
+    way(laptop)
+    laptop.set(reminder_at=FIRST)
+    n = way(laptop)
+    assert (n["reminder_at"], n["reminder_repeat"], n["reminder_sent"]) == (SECOND, DAILY, False)
+
+
+@pytest.mark.parametrize("slow", [0, 90, 900])
+def test_done_and_undo_on_a_slow_clock_does_not_ring_again(app, client, user_h, clock, slow):
+    """For someone it is shared with, whose clock is behind: it says that this was before the reminder rang."""
+    bob = _reg(client, "bob")
+    nid = make(client, user_h)
+    share(client, user_h, nid, "bob", "view")
+    clock("2030-01-01T08:59:00Z")
+    phone = Device(client, bob, nid)
+    phone.set(reminder_at=FIRST).settle()
+    with app.app_context():
+        NoteCollaborator.query.one().reminder_sent_at = parse_dt("2030-01-01T09:00:20Z")
+        db.session.commit()
+    clock("2030-01-01T09:01:00Z")
+    phone.clock = -slow
+    phone.pull()
+    phone.set(reminder_at=None).settle()
+    n = phone.set(reminder_at=FIRST).settle()
+    assert (n["reminder_at"], n["reminder_sent"]) == (FIRST, True)
+
+
+def old_app(device, changed_at, **changed):
+    """A change of the reminder from a web app that knows no rules yet."""
+    d = post(device.c, device.h, [{"id": device.note_id, **changed, "settings_at": changed_at,
+                                   "base_settings": {"reminder_at": device.base["reminder_at"]}}])
+    return d["notes"][0]["reminder_at"], d["notes"][0]["reminder_repeat"]
+
+
+def test_a_web_app_that_knows_no_rules(app, two, clock):
+    clock("2030-01-01T08:00:00Z")
+    phone, laptop = two(reminder_at=FIRST, reminder_repeat=DAILY)
+    later = "2030-01-01T18:00:00Z"
+    assert old_app(phone, at(), reminder_at=later) == (later, DAILY)  # moves the next time
+    phone.pull()
+    assert old_app(phone, at(1), reminder_at=FIRST) == (FIRST, DAILY)
+    phone.pull()
+    rings(app, phone.note_id, FIRST)
+    clock("2030-01-01T09:05:00Z")
+    # "Done" for the time that rang is not the end of all of them. Taken away before it rang, it is gone.
+    assert old_app(phone, at(), reminder_at=None) == (SECOND, DAILY)
+    assert old_app(phone, "2030-01-01T08:30:00Z", reminder_at=None) == (None, None)
+    laptop.pull()
+    laptop.set(reminder_at=SECOND, reminder_repeat=DAILY).settle()
+    assert old_app(laptop, at(), reminder_at=None) == (None, None)
+
+
+def test_a_change_from_before_the_web_app_knew_rules(two, way):
+    """It was made offline, and the app was updated before it could be sent: then its base names no rule."""
+    phone, laptop = two(reminder_at=FIRST)
+    phone.write(content="typed offline").set(pinned=True)
+    laptop.set(reminder_repeat=DAILY)
+    way(laptop)
+    base = {k: v for k, v in phone.body()["base_settings"].items() if k != "reminder_repeat"}
+    n = phone.put(base_settings=base)
+    assert (n["content"], n["pinned"], n["reminder_at"], n["reminder_repeat"]) == ("typed offline", True, FIRST, DAILY)
+
+
+def test_a_new_note_made_offline_with_a_repeating_reminder(client, user_h, clock):
+    """It arrives after the first time, and was typed in since: that time still rings, and the next ones do."""
+    clock("2030-01-01T09:40:00Z")
+    fields = {"reminder_at": FIRST, "reminder_repeat": DAILY, "updated_at": "2030-01-01T09:30:00Z"}
+    nid = make(client, user_h, **fields, settings_at="2030-01-01T08:50:00Z")
+    n = client.get(f"/api/notes/{nid}", headers=user_h).get_json()
+    assert (n["reminder_at"], n["reminder_sent"]) == (FIRST, False)
+    nid = make(client, user_h, **fields)  # put in at half past nine, say by an import
+    n = client.get(f"/api/notes/{nid}", headers=user_h).get_json()
+    assert (n["reminder_at"], n["reminder_sent"]) == (SECOND, False)
+
+
+def test_a_rule_that_cannot_be_read_any_more_stops_nothing(app, two, way):
+    phone, laptop = two(reminder_at=FIRST, reminder_repeat=DAILY)
+    broken = DAILY.replace("TZID=UTC", "TZID=Mars/Base")
+    with app.app_context():
+        db.session.get(Note, phone.note_id).reminder_repeat = broken
+        db.session.commit()
+    phone.set(pinned=True)
+    n = way(phone)
+    assert (n["pinned"], n["reminder_at"], n["reminder_repeat"]) == (True, FIRST, broken)
+    laptop.set(reminder_at=SECOND, reminder_repeat=WEEKLY)
+    n = way(laptop)
+    assert (n["reminder_at"], n["reminder_repeat"]) == (SECOND, WEEKLY)
+
+
+def test_reminders_very_far_away(client, user_h):
+    """Years ahead, and back again: none of it is too much for the calendar."""
+    nid = make(client, user_h)
+    far = "FREQ=YEARLY;INTERVAL=99;DTSTART=21990228T235900;TZID=Pacific/Kiritimati"
+    for when in ("9000-12-31T23:59:59Z", "1900-01-01T00:00:00Z", "2199-02-28T09:59:00Z"):
+        r = client.patch(f"/api/notes/{nid}/mine", json={"reminder_at": when, "reminder_repeat": far}, headers=user_h)
+        n = r.get_json()
+        assert r.status_code == 200 and n["reminder_at"] == ("2199-02-28T09:59:00Z" if when[0] < "9" else when), when
