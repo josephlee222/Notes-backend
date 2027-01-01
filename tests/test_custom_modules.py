@@ -291,7 +291,8 @@ def test_files_are_served_on_the_module_origin(client, admin_h, user_h):
     js = client.get(base + "js/app.js", headers=HOST)
     assert js.status_code == 200 and js.headers["Content-Type"].startswith("text/javascript")
     assert "immutable" in js.headers["Cache-Control"]
-    for path in ("/kanban/1.0.0/module.json", base + "module.json", "/kanban/1.0.0/../../test.db",
+    for path in ("/kanban/1.0.0/module.json", base + "module.json", base + "/module.json", base + "./module.json",
+                 "/kanban/1.0.0//module.json", "/kanban/1.0.0/../../test.db",
                  base + "../../../test.db", "/kanban/1.0.0/%2e%2e/x.js", "/kanban/1.0.0%0a/index.html",
                  "/kanban/2.0.0/index.html", "/other/1.0.0/index.html", "/", "/kanban/1.0.0/missing.js"):
         assert client.get(path, headers=HOST).status_code == 404, path

@@ -127,7 +127,9 @@ class ExtHost:
         """(the file, its ending), or None when there is none to give out."""
         ext = os.path.splitext(rel)[1].lower()
         path = safe_join(folder, *rel.split("/"))
-        if rel == "module.json" or ext not in FILE_TYPES or not path or not os.path.isfile(path):
+        if ext not in FILE_TYPES or not path or not os.path.isfile(path):
+            return None
+        if os.path.relpath(path, folder) == "module.json":  # (also when it is asked for as ./module.json)
             return None
         try:
             return open(path, "rb"), ext

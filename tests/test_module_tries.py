@@ -53,7 +53,7 @@ def test_opened_without_being_installed(client, admin_h, user_h, app):  # noqa: 
     assert "frame-ancestors https://notes.example.test" in csp and "notes-api" not in csp
     js = page(client, info, "js/app.js")
     assert js.data == b"1" and js.headers["Cache-Control"] == "private, max-age=7200"
-    for path in ("module.json", "js/", "missing.js", "../", "../../test.db", "%2e%2e/x.js"):
+    for path in ("module.json", "/module.json", "./module.json", "js/", "missing.js", "../", "../../test.db", "%2e%2e/x.js"):
         assert page(client, info, path).status_code == 404, path
     for path in ("/_try/", f"/_try/{'0' * 32}/", f"/_try/{'0' * 31}/index.html", own.removeprefix(EXT)[:-1]):
         assert client.get(path, headers=HOST).status_code == 404, path
