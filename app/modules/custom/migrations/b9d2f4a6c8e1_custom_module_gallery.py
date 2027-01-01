@@ -1,13 +1,13 @@
 """Custom modules: module_gallery (what people share in them) and module_gallery_reports
 
 Revision ID: b9d2f4a6c8e1
-Revises: a8f1c3e5b7d9
+Revises: c6d2e8a4f1b5
 """
 import sqlalchemy as sa
 from alembic import op
 
 revision = "b9d2f4a6c8e1"
-down_revision = "a8f1c3e5b7d9"
+down_revision = "c6d2e8a4f1b5"
 branch_labels = None
 depends_on = None
 

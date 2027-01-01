@@ -14,7 +14,7 @@ module.json:
   permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), uploads (add
              pictures to the person's files, rpc.py), events (hear of note changes while open), webhooks, packages (offer a
              zip that it made to save or install, rpc.py; only its pages may run scripts made there, ext_host.py), gallery
-             (what people on this server shared with it, and sharing more)
+             (what people on this server shared with it, and sharing more, gallery.py)
              ("ui" is implied)
   optionalPermissions  what it may ask for later, when someone wants the part that needs it (OPTIONAL_PERMISSIONS); it has
              to work without. None of them may be in "permissions" too
