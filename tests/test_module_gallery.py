@@ -193,6 +193,9 @@ def test_odd_but_fine(client, user_h, maker):
     got = ask(client, user_h, "get", id=r.get_json()["result"]["shared"]["id"])["item"]
     assert (got["title"], got["title_localized"], got["description"]) == ("Stars and more", {"fr": "Étoiles"}, "")
     assert (got["languages"], got["card"], got["content"]) == ([], {}, [1, "\0"])
+    deep = '{"kind":"x","title":"Deep","content":' + "[" * 900 + "]" * 900 + "}"
+    r = client.post("/api/ext/maker/gallery", headers={**user_h, "Content-Type": "application/json"}, data=deep)
+    assert ask(client, user_h, "get", id=r.get_json()["result"]["shared"]["id"])["item"]["content"]
     for params in ({"sort": "old"}, {"limit": 61}, {"limit": "5"}, {"offset": -1}, {"mine": 1}, {"query": "x" * 101}, {"kind": 5}):
         assert call(client, user_h, "gallery.list", "maker", **params).status_code == 400, params
     assert call(client, user_h, "gallery.get", "maker").status_code == 400
