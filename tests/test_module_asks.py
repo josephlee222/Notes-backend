@@ -155,6 +155,13 @@ def test_what_can_be_asked_for(client, admin_h, user_h, maker, app):  # noqa: F8
     assert ask(client, None).status_code == 401 and zips(app) == []
 
 
+def test_a_new_line_counts_as_one(client, admin_h, user_h, maker):
+    words = "For our team\r\n" * 20 + "x" * 39 + "\r\n"  # (as browsers send a form: 300 in the field)
+    asked(client, user_h, words=words)
+    assert waiting(client, admin_h)[0]["words"] == "For our team\n" * 20 + "x" * 39
+    assert ask(client, user_h, words="x\r\n" * 150 + "xx").status_code == 400
+
+
 def test_how_much_may_wait(client, admin_h, user_h, bob_h, app):  # noqa: F811
     app.config["MODULE_ASKS_PER_PERSON"] = 2
     asked(client, user_h)

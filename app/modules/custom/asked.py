@@ -138,7 +138,7 @@ def add(user, via, data, words, builtin_ids):
     makes way. PackageError says what is wrong with the zip."""
     from . import _one_at_a_time, active_packages, against, look_at
 
-    words = words.strip()
+    words = words.replace("\r\n", "\n").strip()  # (a form sends every new line as two characters)
     if len(words) > MAX_WORDS:
         raise RpcError(f"\"words\" can be up to {MAX_WORDS} characters")
     about = look_at(data, builtin_ids)
