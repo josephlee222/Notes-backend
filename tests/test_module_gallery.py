@@ -119,6 +119,26 @@ def test_shared_again(app, client, admin_h, user_h, bob_h, maker):  # noqa: F811
     assert share(client, user_h, id="nope").status_code == 404
 
 
+def test_the_same_key_is_never_there_twice(client, admin_h, user_h, bob_h, maker):
+    first = shared(client, user_h, key="module-abc")
+    client.post(f"/api/ext/maker/gallery/{first}/report", headers=bob_h, json={})
+    # (The answer got lost, or another page was open: the module doesn't know that it is there.)
+    r = share(client, user_h, key="module-abc", title="Water for all")
+    assert r.get_json()["result"]["shared"] == {"id": first, "revision": 2}
+    assert titles(client, user_h) == ["Water for all"]
+    others = {shared(client, user_h, key="part-abc"), shared(client, bob_h, key="module-abc"), shared(client, user_h)}
+    assert len(others | {first}) == 4
+    # What was shared before there were keys stays what it is, as long as its id comes along.
+    old = shared(client, user_h)
+    assert shared(client, user_h, id=old, key="module-old") == old
+    # And once it isn't shared any more, it begins anew.
+    assert ask(client, user_h, "remove", id=first) == {"removed": True}
+    assert share(client, user_h, id=first, key="module-abc").get_json()["code"] == "gone"
+    r = share(client, user_h, key="module-abc")
+    assert r.get_json()["result"]["shared"]["revision"] == 1
+    assert ask(client, bob_h, "get", id=r.get_json()["result"]["shared"]["id"])["item"]["takes"] == 0
+
+
 def test_search_kinds_and_order(app, client, user_h, bob_h, maker):  # noqa: F811
     water = shared(client, user_h)
     pots = shared(client, bob_h, title="Expense pots", kind="part", title_localized={}, description="100% of_it",
@@ -180,7 +200,8 @@ def test_only_the_apps_windows_share_and_report(client, admin_h, user_h, maker):
     {"title": "  "}, {"title": None}, {"title": 5}, {"title": "x" * 81}, {"title_localized": {"ja": "x" * 81}},
     {"title_localized": ["ja"]}, {"title_localized": {"not a language": "x"}}, {"description": "x" * 501},
     {"description_localized": {"ja": 5}}, {"kind": None}, {"kind": "My kind"}, {"kind": "x" * 21}, {"languages": "en"},
-    {"languages": ["e"]}, {"card": "icon"}, {"content": None}, {"id": 5}, {"id": ""}])
+    {"languages": ["e"]}, {"card": "icon"}, {"content": None}, {"id": 5}, {"id": ""},
+    {"key": 5}, {"key": ""}, {"key": "a b"}, {"key": "x" * 65}])
 def test_refused(client, user_h, maker, body):
     r = share(client, user_h, **body)
     assert r.status_code == 400 and r.get_json()["error"], r.get_json()

@@ -12,8 +12,10 @@ Methods (rpc.py):
   gallery.take    {id} -> {takes}: this person took a copy. One's own isn't counted
   gallery.remove  {id} -> {removed: true}: one's own. The copies others have stay with them
 Sharing and reporting aren't methods. The app asks the person in a window of its own, and then sends it here:
-  POST /api/ext/<module id>/gallery  {id?, kind, title, title_localized?, description?, description_localized?, languages?,
-                  card?, content} -> {shared: {id, revision}}; with the id of one's own it takes the place of what is there
+  POST /api/ext/<module id>/gallery  {id?, key?, kind, title, title_localized?, description?, description_localized?,
+                  languages?, card?, content} -> {shared: {id, revision}}; with the id of one's own it takes the place of
+                  what is there. key: the module's own name for it. What this person shared under the same one is never
+                  there twice, also when the answer got lost the first time, or from two pages that were open
   POST /api/ext/<module id>/gallery/<item id>/report  {reason?} -> {reported: true}
 An item: {id, kind, title, description, both with their _localized if there are any, languages (that of title first), card,
 author (a name), mine, takes, revision, size (bytes: card and content), made_with (the module's version), created_at,
@@ -23,6 +25,7 @@ Codes: gone (404), not_yours (403), too_big (413), gallery_full (409), rate_limi
 import json
 import re
 import unicodedata
+import uuid
 from datetime import timedelta
 
 from flask import Blueprint, current_app, jsonify, request
@@ -38,6 +41,7 @@ from .params import _flag, _int, _text
 bp = Blueprint("module_gallery", __name__, url_prefix="/api")
 
 KIND_RE = re.compile(r"[a-z][a-z0-9-]{0,19}")
+KEY_RE = re.compile(r"[\w-]{1,64}", re.ASCII)
 MAX_TITLE = 80
 MAX_DESCRIPTION = 500
 MAX_REASON = 500
@@ -209,6 +213,9 @@ def share(user, body, ctx):
     kind = body.get("kind")
     if not isinstance(kind, str) or not KIND_RE.fullmatch(kind):
         raise RpcError("\"kind\" must be up to 20 of a-z, 0-9 and -, starting with a letter")
+    key = body.get("key")
+    if key is not None and not (isinstance(key, str) and KEY_RE.fullmatch(key)):
+        raise RpcError("\"key\" must be up to 64 of a-z, A-Z, 0-9, _ and -")
     languages = _languages(body.get("languages"))
     card = body.get("card")
     if card is not None and not isinstance(card, dict):
@@ -221,11 +228,12 @@ def share(user, body, ctx):
     texts = [t for said in (title, description) for v in said.values() for t in (v.values() if isinstance(v, dict) else [v])]
 
     write_lock()  # what is counted from here on is still so when this is saved
-    item = _own(user, mid, body["id"]) if body.get("id") is not None else None
+    own_id = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{user.id}/{mid}/{key}")) if key else None
+    item = _own(user, mid, body["id"]) if body.get("id") is not None else own_id and db.session.get(ModuleGalleryItem, own_id)
     _check_room(user, mid, item, size)
     now = utcnow()
     if item is None:
-        item = ModuleGalleryItem(module_id=mid, author_id=user.id, created_at=now)
+        item = ModuleGalleryItem(id=own_id, module_id=mid, author_id=user.id, created_at=now)
         db.session.add(item)
     else:
         item.revision += 1

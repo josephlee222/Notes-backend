@@ -1000,9 +1000,10 @@ it from in a list) and `content` (up to 300 KB, the thing itself): both are the 
   `author` (a name), `mine`, `takes`, `revision`, `size`, `made_with` (the module's version), `created_at`, `updated_at` and,
   when an admin hid it, `hidden`: then only its author and admins see it.
 - Sharing and reporting can't be called by a module (`unknown_method`): the web app asks the person in a window of its own
-  and sends it. `POST /api/ext/<id>/gallery` `{id?, kind, title, title_localized?, description?, description_localized?,
+  and sends it. `POST /api/ext/<id>/gallery` `{id?, key?, kind, title, title_localized?, description?, description_localized?,
   languages?, card?, content}` → `{"result": {"shared": {"id", "revision"}}}`; with the `id` of one's own it takes the place of
-  what is there, and takes, reports and hiding stay. `POST /api/ext/<id>/gallery/<item>/report` `{reason?}` →
+  what is there, and takes, reports and hiding stay. `key` is the module's own name for it: what this person shared under the same
+  one is never there twice, also when the answer got lost the first time. `POST /api/ext/<id>/gallery/<item>/report` `{reason?}` →
   `{"result": {"reported": true}}`.
 - Refused with 404 `gone`, 403 `not_yours`, 413 `too_big`, 409 `gallery_full` (50 items for each person and module, and
   `MODULE_GALLERY_MB`, 100, for a module in all) and 429 `rate_limited` (20 shares a day for each person and module).
