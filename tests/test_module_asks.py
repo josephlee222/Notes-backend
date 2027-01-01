@@ -87,7 +87,8 @@ def test_asked_and_installed(client, admin_h, user_h, maker, app):  # noqa: F811
     assert now["state"] == "installed" and now["decided_at"] and now["seen"] is False
     assert "asks_waiting" not in client.get("/api/auth/me", headers=admin_h).get_json()
     # Said once, then only on the list, until the person takes it off.
-    assert client.post("/api/module-asks/seen", headers=user_h, json={}).get_json()["asked"] == [{**now, "seen": True}]
+    told = {"asks": [row["ask"]]}
+    assert client.post("/api/module-asks/seen", headers=user_h, json=told).get_json()["asked"] == [{**now, "seen": True}]
     r = client.delete(f"/api/module-asks/{row['ask']}", headers=user_h)
     assert r.get_json() == {"asked": []} and mine(client, user_h) == []
     assert client.delete(f"/api/module-asks/{row['ask']}", headers=user_h).get_json()["code"] == "gone"
@@ -111,6 +112,22 @@ def test_asking_again_takes_the_place_of_the_first(client, admin_h, user_h, make
     # And once more, with the very same zip.
     third = asked(client, user_h, water("1.1.0"))
     assert third["state"] == "waiting" and third["answer"] == "" and mine(client, user_h) == [third]
+
+
+def test_only_what_was_told_counts_as_seen(client, admin_h, user_h, bob_h):
+    """An admin may answer another one while the app says how the first was decided."""
+    first, second = asked(client, user_h), asked(client, user_h, package(manifest(id="tea")))
+    others = asked(client, bob_h)
+    for row in (first, second, others):
+        decide(client, admin_h, row["ask"], "decline")
+
+    def seen(asks):
+        return client.post("/api/module-asks/seen", headers=user_h, json={"asks": asks})
+    assert {a["ask"]: a["seen"] for a in seen([first["ask"], others["ask"], 7]).get_json()["asked"]} == {
+        first["ask"]: True, second["ask"]: False}
+    assert mine(client, bob_h)[0]["seen"] is False
+    assert seen("all").status_code == client.post("/api/module-asks/seen", headers=user_h).status_code == 400
+    assert [a["seen"] for a in seen([second["ask"]]).get_json()["asked"]] == [True, True]
 
 
 def test_taking_it_back(client, admin_h, user_h, bob_h, app):  # noqa: F811
@@ -158,6 +175,17 @@ def test_how_much_may_wait(client, admin_h, user_h, bob_h, app):  # noqa: F811
     assert len(zips(app)) == 3
 
 
+def test_nobody_takes_the_room_of_all(client, user_h, bob_h, app):  # noqa: F811
+    app.config["MODULE_ASKED_MB_PER_PERSON"] = len(water()) * 1.5 / 2**20
+    asked(client, user_h)
+    r = ask(client, user_h, package(manifest(id="tea")))
+    assert (r.status_code, r.get_json()["code"]) == (409, "too_many_asked")
+    asked(client, user_h, water("1.0.1"))  # in the place of the first
+    asked(client, bob_h, package(manifest(id="tea")))
+    app.config["MODULE_ASKED_MB_PER_PERSON"] = 0  # one alone may be as large as a module can be
+    asked(client, user_h, water("1.0.2"))
+
+
 def test_a_question_before_it_takes_the_place_of_something(client, admin_h, user_h, maker):
     row = asked(client, user_h, water("1.1.0"), "please")
     install(client, admin_h, water("1.2.0"))
@@ -172,6 +200,19 @@ def test_a_question_before_it_takes_the_place_of_something(client, admin_h, user
     r = decide(client, admin_h, row["ask"], "install", sure=True, on=True)
     assert r.status_code == 201 and me_module(client, user_h, "water")["custom"]["version"] == "1.1.0"
     assert next(m for m in r.get_json()["modules"] if m["id"] == "water")["policy"] == "always_on"
+
+
+def test_what_it_replaces_has_its_own_name(client, admin_h, user_h, maker):
+    """A zip can call itself what it likes; what matters is whose place it takes."""
+    install(client, admin_h, water("1.0.0"))
+    data = package(manifest(id="water", name="Recipes", version="1.0.1"))
+    asked(client, user_h, data)
+    [card] = waiting(client, admin_h)
+    runs = {"version": "1.0.0", "name": "Water", "name_localized": {"ja": "水"}, "permissions": ["notes.read"]}
+    assert (card["name"], card["id"], card["installed"]) == ("Recipes", "water", runs)
+    install(client, admin_h, water("1.0.1"))
+    about = decide(client, admin_h, card["ask"], "install").get_json()
+    assert (about["code"], about["name"], about["id"], about["runs"]) == ("same_version", "Recipes", "water", {**runs, "version": "1.0.1"})
 
 
 def test_the_same_zip_installed_another_way(client, admin_h, user_h, bob_h, app):  # noqa: F811
@@ -202,22 +243,35 @@ def test_two_admins_at_once(client, admin_h, user_h, maker, monkeypatch):
         assert install(client.application.test_client(), admin_h, data).status_code == 201
         return out
     monkeypatch.setattr(module, "zip_of", then_installed)
-def test_what_it_replaces_has_its_own_name(client, admin_h, user_h, maker):
-    """A zip can call itself what it likes; what matters is whose place it takes."""
-    install(client, admin_h, water("1.0.0"))
-    data = package(manifest(id="water", name="Recipes", version="1.0.1"))
-    asked(client, user_h, data)
-    [card] = waiting(client, admin_h)
-    runs = {"version": "1.0.0", "name": "Water", "name_localized": {"ja": "水"}, "permissions": ["notes.read"]}
-    assert (card["name"], card["id"], card["installed"]) == ("Recipes", "water", runs)
-    install(client, admin_h, water("1.0.1"))
-    about = decide(client, admin_h, card["ask"], "install").get_json()
-    assert (about["code"], about["name"], about["id"], about["runs"]) == ("same_version", "Recipes", "water", {**runs, "version": "1.0.1"})
-
-
     r = decide(client, admin_h, row["ask"], "install")
     assert (r.status_code, r.get_json()["code"]) == (404, "gone")
     assert mine(client, user_h)[0]["state"] == "installed"
+
+
+def test_installed_while_somebody_asks(client, admin_h, user_h, maker, monkeypatch, app):  # noqa: F811
+    """Nobody would ever answer a request for what runs already."""
+    from app.modules import custom
+
+    data, read = water(), custom.look_at
+
+    def then_installed(*args):
+        out = read(*args)
+        monkeypatch.undo()
+        assert install(client.application.test_client(), admin_h, data).status_code == 201
+        return out
+    monkeypatch.setattr(custom, "look_at", then_installed)
+    r = ask(client, user_h, data)
+    assert (r.status_code, r.get_json()["code"]) == (409, "same_version")
+    assert r.get_json()["error"] == "Water is already installed"
+    assert mine(client, user_h) == [] and zips(app) == []
+
+
+def test_asked_for_again_at_the_same_moment(client, user_h, maker, at_once):
+    """The next request takes its place before this one is answered."""
+    with at_once(db.session, "commit", "DELETE FROM module_asks"):
+        row = asked(client, user_h)
+    assert (row["id"], row["state"], row["seen"]) == ("water", "waiting", False) and row["asked_at"]
+    assert mine(client, user_h) == []
 
 
 def test_the_file_is_missing(client, admin_h, user_h, maker, app):  # noqa: F811

@@ -136,25 +136,28 @@ def for_admins():
 def add(user, via, data, words, builtin_ids):
     """Ask for the module in this zip, which the module `via` offered. What the person asked for of the same module before
     makes way. PackageError says what is wrong with the zip."""
-    from . import _one_at_a_time, look_at
+    from . import _one_at_a_time, active_packages, against, look_at
 
     words = words.strip()
     if len(words) > MAX_WORDS:
         raise RpcError(f"\"words\" can be up to {MAX_WORDS} characters")
     about = look_at(data, builtin_ids)
-    code, runs = about.pop("code"), about.pop("installed")  # (worked out again for each list)
-    if code:
-        raise RpcError(f"{runs['name']} is already installed", 409, code=code)
+    del about["code"], about["installed"]  # (worked out again each time)
     row = ModuleAsk(id=new_id(), user_id=user.id, via=via, module_id=about["id"], version=about["version"],
                     names_json=json.dumps({k: about[k] for k in ("name", "name_localized") if k in about}),
                     sha256=hashlib.sha256(data).hexdigest(), size=len(data), words=words, about_json=json.dumps(about))
     with _one_at_a_time():
+        # (Only now: an admin may have installed it a moment ago, and then nobody would answer this one.)
+        runs = against(about, active_packages().get(row.module_id))
+        if runs["code"]:
+            raise RpcError(f"{runs['installed']['name']} is already installed", 409, code=runs["code"])
         others = ModuleAsk.query.filter(db.or_(ModuleAsk.user_id != row.user_id, ModuleAsk.module_id != row.module_id),
                                         ModuleAsk.state == "waiting")
-        room = current_app.config["MODULE_ASKED_MB"] * 1024 * 1024
-        if others.filter_by(user_id=row.user_id).count() >= current_app.config["MODULE_ASKS_PER_PERSON"]:
+        limits, count_and_size = current_app.config, (db.func.count(), db.func.coalesce(db.func.sum(ModuleAsk.size), 0))
+        count, size = others.filter_by(user_id=row.user_id).with_entities(*count_and_size).one()
+        if count >= limits["MODULE_ASKS_PER_PERSON"] or count and size + row.size > limits["MODULE_ASKED_MB_PER_PERSON"] * 2**20:
             raise RpcError("Too many requests. Take one back first.", 409, code="too_many_asked")
-        if (others.with_entities(db.func.sum(ModuleAsk.size)).scalar() or 0) + row.size > room:
+        if others.with_entities(*count_and_size).one()[1] + row.size > limits["MODULE_ASKED_MB"] * 2**20:
             raise RpcError("No room for more requests. Tell an admin.", 409, code="asked_full")
         os.makedirs(folder(), exist_ok=True)
         write_upload(io.BytesIO(data), zip_path(row.id))
@@ -162,12 +165,14 @@ def add(user, via, data, words, builtin_ids):
             before = waiting_ids(user_id=row.user_id, module_id=row.module_id)
             ModuleAsk.query.filter_by(user_id=row.user_id, module_id=row.module_id).delete()
             db.session.add(row)
+            db.session.flush()
+            asked = view(row)  # (once it is saved, the next request may take its place)
             db.session.commit()
         except BaseException:
             drop_zips([row.id])
             raise
         drop_zips(before)
-    return view(row)
+    return asked
 
 
 def m_asked(user, p, ctx):
@@ -194,9 +199,12 @@ def take_back(user, ask_id):
 @bp.post("/module-asks/seen")
 @login_required
 def seen(user):
-    """The person was told how their requests were decided."""
-    ModuleAsk.query.filter(ModuleAsk.user_id == user.id, ModuleAsk.state != "waiting",
-                           ModuleAsk.seen_at.is_(None)).update({"seen_at": utcnow()})
+    """The person was told how these requests were decided: {"asks": [their ids]}. Another may have been meanwhile."""
+    asks = (request.get_json(silent=True) or {}).get("asks")
+    if not isinstance(asks, list):
+        raise RpcError("Send {\"asks\": [...]}")
+    ModuleAsk.query.filter(ModuleAsk.user_id == user.id, ModuleAsk.id.in_([str(i) for i in asks[:MAX_LISTED]]),
+                           ModuleAsk.state != "waiting", ModuleAsk.seen_at.is_(None)).update({"seen_at": utcnow()})
     db.session.commit()
     return jsonify({"asked": of_person(user.id)})
 

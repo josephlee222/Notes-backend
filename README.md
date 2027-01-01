@@ -962,7 +962,8 @@ from a `blob:`, to try what is being made in a frame inside the page, which has 
 **Asking an admin** (`asked.py`): who is no admin sends the zip on, with a few `words` (up to 300 characters), and it waits in
 `MODULES_DIR/_asked/` until an admin installs or declines it. `module_asks` has one row per person and module. Asking again puts
 one with a new id in the place of the old one, so an admin never installs something else than what they looked at: the old id is
-404 `gone` then. Up to `MODULE_ASKS_PER_PERSON` (5) of one person wait (409 `too_many_asked`), and the zips that wait have
+404 `gone` then. Up to `MODULE_ASKS_PER_PERSON` (5) of one person wait, and with more than one these have
+`MODULE_ASKED_MB_PER_PERSON` (15) together (409 `too_many_asked`), and all zips that wait have
 `MODULE_ASKED_MB` (50) in all (409 `asked_full`); a version that isn't newer than the one that runs is 409 `older` or
 `same_version`. The same zip installed any other way answers the request too. Zips are deleted once it is decided, rows 90 days
 after that. Waiting zips are in the backups.
@@ -975,7 +976,7 @@ offered it reads how they stand with `packages.asked`.
 |---|---|---|---|
 | POST | `/api/ext/<id>/packages/ask` | multipart: `file`, `words` | `{"result": {"asked": ...}}`; what is wrong with the zip is a 422 `bad_package` |
 | DELETE | `/api/module-asks/<ask>` | | `{"asked": [...]}`: takes back one that waits, or a decided one off the list |
-| POST | `/api/module-asks/seen` | | `{"asked": [...]}`: the person was told how they were decided |
+| POST | `/api/module-asks/seen` | `{"asks": ["<ask>", ...]}` | `{"asked": [...]}`: the person was told how these were decided |
 | GET | `/api/admin/module-asks` | | `{"asked": [...]}`: the ones that wait, oldest first, each with `ask`, `by` (`{"id", "name"}`), `via`, `words`, `asked_at`, `file` (false when the zip is missing) and what the offer said about the zip |
 | POST | `/api/admin/module-asks/<ask>/install` | `{"sure"?, "on"?}` | 201 `{"installed", "modules", "asked"}`; 409 as for installing a zip, until `sure`; 410 `no_file`. `on`: switched on for the person who asked, and `available` when it was off for everyone |
 | POST | `/api/admin/module-asks/<ask>/decline` | `{"answer"?}` | `{"asked": [...]}` |
