@@ -106,7 +106,7 @@ def test_shared_again(app, client, admin_h, user_h, bob_h, maker):  # noqa: F811
     client.patch(f"{ADMIN}/{item}", headers=admin_h, json={"hidden": True})
     install(client, admin_h, package(manifest(**MAKER, version="1.1.0", permissions=["gallery"])))
     r = share(client, user_h, id=item, title="Water 2", title_localized=None, languages=["en"], content={"z": "abc"})
-    assert r.get_json()["result"]["shared"] == {"id": item, "revision": 2}
+    assert r.get_json()["result"]["shared"] == {"id": item, "revision": 2, "hidden": True}
     now = ask(client, user_h, "get", id=item)["item"]
     assert (now["title"], now["languages"], now["content"], now["made_with"]) == ("Water 2", ["en"], {"z": "abc"}, "1.1.0")
     assert "title_localized" not in now and now["description_localized"] == {"ja": "飲んだ量"}
@@ -137,6 +137,40 @@ def test_the_same_key_is_never_there_twice(client, admin_h, user_h, bob_h, maker
     r = share(client, user_h, key="module-abc")
     assert r.get_json()["result"]["shared"]["revision"] == 1
     assert ask(client, bob_h, "get", id=r.get_json()["result"]["shared"]["id"])["item"]["takes"] == 0
+
+
+def test_hidden_also_once_it_was_taken_out(app, client, admin_h, user_h, bob_h, maker, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gallery, "MAX_ITEMS", 1)
+    item = shared(client, user_h, key="module-abc")
+    report(client, bob_h, item, reason="Spam")
+    client.patch(f"{ADMIN}/{item}", headers=admin_h, json={"hidden": True})
+    assert ask(client, user_h, "remove", id=item) == {"removed": True}
+
+    # For its author it is gone, with all that was in it. Admins still see what it was, and why it was reported.
+    assert titles(client, user_h, mine=True) == []
+    for h in (user_h, admin_h, bob_h):
+        assert ask(client, h, "get", id=item) == ask(client, h, "remove", id=item) == (404, "gone")
+    assert "modules/maker.gallery.json" not in zipfile.ZipFile(BytesIO(client.get("/api/export", headers=user_h).data)).namelist()
+    with app.app_context():
+        row = db.session.get(ModuleGalleryItem, item)
+        assert (row.card_json, row.content_json, row.size) == ("{}", "null", 0)
+    listed = client.get(f"{ADMIN}?reported=1&hidden=1", headers=admin_h).get_json()["items"]
+    assert [(i["title"], i["report_count"]) for i in listed] == [("Water", 1)]
+
+    # It takes up none of the person's room, and shared again it is the same one.
+    other = shared(client, user_h)
+    assert share(client, user_h, key="module-abc").get_json()["code"] == "gallery_full"
+    ask(client, user_h, "remove", id=other)
+    again = share(client, user_h, key="module-abc").get_json()["result"]["shared"]
+    assert again == {"id": item, "revision": 2, "hidden": True}
+    assert titles(client, bob_h) == [] and ask(client, user_h, "get", id=item)["item"]["content"] == WATER["content"]
+
+    # Shown again by an admin there is nothing to see as long as it isn't shared.
+    ask(client, user_h, "remove", id=item)
+    client.patch(f"{ADMIN}/{item}", headers=admin_h, json={"hidden": False})
+    assert titles(client, bob_h) == []
+    assert share(client, user_h, key="module-abc").get_json()["result"]["shared"] == {"id": item, "revision": 3}
+    assert titles(client, bob_h) == ["Water"]
 
 
 def test_search_kinds_and_order(app, client, user_h, bob_h, maker):  # noqa: F811

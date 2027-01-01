@@ -10,12 +10,14 @@ Methods (rpc.py):
                   total}, without their content. mine: only what this person shared, with what an admin hid of it
   gallery.get     {id} -> {item}, with its content
   gallery.take    {id} -> {takes}: this person took a copy. One's own isn't counted
-  gallery.remove  {id} -> {removed: true}: one's own. The copies others have stay with them
+  gallery.remove  {id} -> {removed: true}: one's own. The copies others have stay with them. Of what an admin hid, admins
+                  keep the title, the description and the reports: shared again under its key it is still hidden
 Sharing and reporting aren't methods. The app asks the person in a window of its own, and then sends it here:
   POST /api/ext/<module id>/gallery  {id?, key?, kind, title, title_localized?, description?, description_localized?,
-                  languages?, card?, content} -> {shared: {id, revision}}; with the id of one's own it takes the place of
-                  what is there. key: the module's own name for it. What this person shared under the same one is never
-                  there twice, also when the answer got lost the first time, or from two pages that were open
+                  languages?, card?, content} -> {shared: {id, revision, hidden?}}, hidden only when an admin hid it; with the id
+                  of one's own it takes the place of what is there. key: the module's own name for it. What this person
+                  shared under the same one is never there twice, also when the answer got lost the first time, or from two
+                  pages that were open
   POST /api/ext/<module id>/gallery/<item id>/report  {reason?} -> {reported: true}
 An item: {id, kind, title, description, both with their _localized if there are any, languages (that of title first), card,
 author (a name), mine, takes, revision, size (bytes: card and content), made_with (the module's version), created_at,
@@ -85,7 +87,9 @@ def _find(user, module_id, item_id, *options):
     if not isinstance(item_id, str) or not item_id:
         raise RpcError("\"id\" must be one from the gallery")
     item = db.session.get(ModuleGalleryItem, item_id, options=options)
-    if item is None or item.module_id != module_id or item.hidden and item.author_id != user.id and not user.is_admin:
+    if item is None or item.module_id != module_id or not item.size:
+        raise _gone()
+    if item.hidden and item.author_id != user.id and not user.is_admin:
         raise _gone()
     return item
 
@@ -97,6 +101,11 @@ def _own(user, module_id, item_id):
     return item
 
 
+def _there():
+    """Those that are shared. (One that an admin hid and its author took out has nothing in it any more: see m_remove.)"""
+    return ModuleGalleryItem.query.filter(ModuleGalleryItem.size > 0)
+
+
 def _gone():
     return RpcError("No longer shared", 404, code="gone")
 
@@ -104,7 +113,7 @@ def _gone():
 def export(user):
     """{module id: [what this person shared in it]}, with the content, for their export."""
     out = {}
-    for item in ModuleGalleryItem.query.filter_by(author_id=user.id).options(db.undefer(ModuleGalleryItem.content_json)) \
+    for item in _there().filter_by(author_id=user.id).options(db.undefer(ModuleGalleryItem.content_json)) \
             .order_by(ModuleGalleryItem.module_id, ModuleGalleryItem.created_at):
         out.setdefault(item.module_id, []).append({**_view(item, user), "content": json.loads(item.content_json)})
     return out
@@ -117,7 +126,7 @@ def m_list(user, p, ctx):
     kind, sort = _text(p, "kind", 20), p.get("sort", "popular")
     if sort not in ("popular", "new"):
         raise RpcError("\"sort\" must be popular or new")
-    items = _with_words(ModuleGalleryItem.query.filter_by(module_id=ctx["module_id"]), _text(p, "query", 100))
+    items = _with_words(_there().filter_by(module_id=ctx["module_id"]), _text(p, "query", 100))
     items = items.filter_by(author_id=user.id) if _flag(p, "mine") else items.filter_by(hidden=False)
     if kind:
         items = items.filter_by(kind=kind)
@@ -151,7 +160,13 @@ def m_take(user, p, ctx):
 
 
 def m_remove(user, p, ctx):
-    db.session.delete(_own(user, ctx["module_id"], p.get("id")))
+    write_lock()  # so that nobody hides it before this is saved
+    item = _own(user, ctx["module_id"], p.get("id"))
+    if item.hidden:
+        # Or it would only have to be shared anew for all to see it again, and what they reported would be gone.
+        item.card_json, item.content_json, item.size = "{}", "null", 0
+    else:
+        db.session.delete(item)
     db.session.commit()
     ctx["count"] = 1
     return {"removed": True}
@@ -248,7 +263,8 @@ def share(user, body, ctx):
                                outcome="ok", count=1))
     ctx["audited"] = True
     db.session.flush()
-    shared = {"id": item.id, "revision": item.revision}  # (once it is saved, it may be deleted)
+    # (Once it is saved, it may be deleted.)
+    shared = {"id": item.id, "revision": item.revision, **({"hidden": True} if item.hidden else {})}
     db.session.commit()
     return {"shared": shared}
 
@@ -260,8 +276,8 @@ def _check_room(user, module_id, item, size):
         ModuleAudit.outcome == "ok", ModuleAudit.created_at > utcnow() - timedelta(days=1)).count()
     if today >= SHARES_A_DAY:
         raise RpcError(f"You can only share {SHARES_A_DAY} times a day", 429, code="rate_limited")
-    there = ModuleGalleryItem.query.filter_by(module_id=module_id)
-    if item is None and there.filter_by(author_id=user.id).count() >= MAX_ITEMS:
+    there = _there().filter_by(module_id=module_id)
+    if not (item and item.size) and there.filter_by(author_id=user.id).count() >= MAX_ITEMS:
         raise RpcError("You've shared too many. Stop sharing one first.", 409, code="gallery_full")
     used = there.with_entities(db.func.coalesce(db.func.sum(ModuleGalleryItem.size), 0)).scalar()
     if used - (item.size if item else 0) + size > current_app.config["MODULE_GALLERY_MB"] * 1024 * 1024:

@@ -996,12 +996,14 @@ it from in a list) and `content` (up to 300 KB, the thing itself): both are the 
 - `gallery.list` `{kind?, query?, mine?, sort?: "popular"|"new", limit? (24, up to 60), offset?}` → `{items, total}`, without
   the content. Every word of `query` has to be in a title or a description, in whichever language. `gallery.get` `{id}` →
   `{item}` with its content, `gallery.take` `{id}` → `{takes}` (one's own isn't counted), `gallery.remove` `{id}` for one's own.
+  When an admin hid that, its content goes, and its title, description and reports stay for admins: shared again under its key, it is
+  still hidden.
 - An item has `id`, `kind` (the module's own word), `title`, `description`, both `_localized` if they are, `languages`, `card`,
   `author` (a name), `mine`, `takes`, `revision`, `size`, `made_with` (the module's version), `created_at`, `updated_at` and,
   when an admin hid it, `hidden`: then only its author and admins see it.
 - Sharing and reporting can't be called by a module (`unknown_method`): the web app asks the person in a window of its own
   and sends it. `POST /api/ext/<id>/gallery` `{id?, key?, kind, title, title_localized?, description?, description_localized?,
-  languages?, card?, content}` → `{"result": {"shared": {"id", "revision"}}}`; with the `id` of one's own it takes the place of
+  languages?, card?, content}` → `{"result": {"shared": {"id", "revision", "hidden"?}}}`; with the `id` of one's own it takes the place of
   what is there, and takes, reports and hiding stay. `key` is the module's own name for it: what this person shared under the same
   one is never there twice, also when the answer got lost the first time. `POST /api/ext/<id>/gallery/<item>/report` `{reason?}` →
   `{"result": {"reported": true}}`.
