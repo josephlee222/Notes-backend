@@ -44,7 +44,7 @@ from flask import current_app
 
 from ...extensions import db
 from ...models import ModuleData, ModuleGalleryItem, ModuleGrant, ModulePackage, ModulePolicy, UserModule, utcnow
-from . import asked, tries, webhooks
+from . import asked, webhooks
 
 # 2 added notes.updateMany, labels.rename and more to notes.list (rpc.py), and code blocks that change their own text.
 HOST_APIS = (1, 2)
