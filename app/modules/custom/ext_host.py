@@ -19,7 +19,7 @@ from werkzeug.security import safe_join
 from werkzeug.wrappers import Response
 from werkzeug.wsgi import wrap_file
 
-from . import FILE_TYPES, ID_RE, VERSION_RE, installed, stamp
+from . import FILE_TYPES, ID_RE, VERSION_RE, installed, optional, stamp
 
 PATH_RE = re.compile(rf"/({ID_RE.pattern})/([^/]{{1,40}})/(?:([0-9a-f]{{12}})/)?(.*)")
 COMMON = {
@@ -36,9 +36,9 @@ COMMON = {
 def module_csp(origin, module_id, version, network, uploads, frame_ancestors, makes_modules=False):
     """The policy for one module's pages: its own files only (by path), plus the hosts it declared and, for pictures,
     the ones uploaded to Notes (`uploads`, the address they are under). WebAssembly runs, eval() doesn't. A page without
-    an origin can't start a worker from an address, so workers come from a blob: (which keeps to this policy too). makes_modules: it has the packages permission, so it may
-    also run scripts from a blob:, to try the module that is being made in a frame of its own inside the page (which has no
-    origin either, and keeps to this policy)."""
+    an origin can't start a worker from an address, so workers come from a blob: (which keeps to this policy too).
+    makes_modules: it has the packages permission or may ask for it, so it may also run scripts from a blob:, to try the
+    module that is being made in a frame of its own inside the page (which has no origin either, and keeps to this policy)."""
     own = f"{origin}/{module_id}/{version}/"
     hosts = "".join(f" {host}" for host in network)
     return "; ".join([
@@ -106,7 +106,7 @@ class ExtHost:
                    "Cache-Control": "public, max-age=31536000, immutable" if final else "no-store",
                    "Content-Security-Policy": module_csp(self.origin, module_id, version, manifest.get("network", []),
                                                          self.uploads, self.frame_ancestors,
-                                                         "packages" in manifest.get("permissions", []))}
+                                                         "packages" in [*manifest.get("permissions", []), *optional(manifest)])}
         if ext in (".html",):
             # Kept for a few minutes in the browser only, so a note with many of a module's code blocks asks once
             # (a removed module is gone from the app at once either way). no-transform keeps Cloudflare

@@ -107,6 +107,14 @@ def test_install_switch_and_remove(client, admin_h, user_h, app):
         assert UserModule.query.filter_by(module_id="kanban").count() == 0
 
 
+def test_what_a_module_may_ask_for_later_reaches_the_apps(client, admin_h, user_h):
+    install(client, admin_h, package(manifest(permissions=["gallery"], optionalPermissions=["storage", "labels.read", "storage"])))
+    got = me_module(client, user_h, "kanban")["custom"]
+    assert (got["permissions"], got["optional"]) == (["gallery"], ["labels.read", "storage"])
+    install(client, admin_h, package(manifest(version="1.0.1", optionalPermissions=[])))
+    assert me_module(client, user_h, "kanban")["custom"]["optional"] == []
+
+
 def test_only_admins_install(client, user_h):
     assert install(client, user_h, package()).status_code == 403
 
@@ -198,6 +206,10 @@ def _symlink_zip():
     (package(manifest(version="1.0")), "\"version\""),
     (package(manifest(hostApi=9)), "newer version of Notes"),
     (package(manifest(permissions=["notes.delete"])), "\"permissions\""),
+    (package(manifest(optionalPermissions=["webhooks"])), "\"optionalPermissions\" may hold notes.read"),
+    (package(manifest(optionalPermissions="storage")), "\"optionalPermissions\" may hold"),
+    (package(manifest(optionalPermissions=["storage", "notes.read"])),
+     "\"notes.read\" is in \"permissions\" and in \"optionalPermissions\""),
     (package(manifest(slots=[])), "\"slots\""),
     (package(manifest(slots=[{"type": "codeblock", "language": "mermaid"}])), "codeblock"),
     (package(manifest(slots=[{"type": "page"}, {"type": "page"}])), "listed twice"),

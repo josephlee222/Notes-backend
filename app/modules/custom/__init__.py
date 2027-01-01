@@ -13,8 +13,11 @@ module.json:
   entry      the page the apps open (default index.html); icon: optional .svg or .png in the package
   permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), uploads (add
              pictures to the person's files, rpc.py), events (hear of note changes while open), webhooks, packages (offer a
-             zip that it made to save or install, rpc.py; only its pages may run scripts made there, ext_host.py)
+             zip that it made to save or install, rpc.py; only its pages may run scripts made there, ext_host.py), gallery
+             (what people on this server shared with it, and sharing more)
              ("ui" is implied)
+  optionalPermissions  what it may ask for later, when someone wants the part that needs it (OPTIONAL_PERMISSIONS); it has
+             to work without. None of them may be in "permissions" too
   slots      where it shows, each {type, entry?}: page, panel and note_action (title), codeblock (language; title and
              template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
   network    https origins it may connect to and load pictures from (ext_host.py); people are asked about each host
@@ -50,7 +53,9 @@ ID_RE = re.compile(r"[a-z][a-z0-9-]{2,31}")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z.-]{1,20})?")
 LANG_RE = re.compile(r"[a-z][a-z0-9-]{0,29}")
 PORT = r"(?::([1-9][0-9]{0,4}))?"
-PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads", "events", "webhooks", "packages")
+PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads", "events", "webhooks", "packages", "gallery")
+# What a module may leave until later. Not where notes are sent to: people agree to that word by word, before anything runs.
+OPTIONAL_PERMISSIONS = tuple(p for p in PERMISSIONS if p != "webhooks")
 SLOT_TYPES = ("page", "settings", "panel", "codeblock", "note_action", "command")
 # Longest starting text for a new code block.
 MAX_TEMPLATE = 2000
@@ -235,6 +240,13 @@ def check_manifest(m, files, builtin_ids):
     if not isinstance(perms, list) or any(p not in PERMISSIONS and p != "ui" for p in perms):
         raise PackageError("module.json: \"permissions\" may hold " + ", ".join(PERMISSIONS))
     out["permissions"] = sorted({p for p in perms if p != "ui"})
+    later = m.get("optionalPermissions", [])
+    if not isinstance(later, list) or any(p not in OPTIONAL_PERMISSIONS for p in later):
+        raise PackageError("module.json: \"optionalPermissions\" may hold " + ", ".join(OPTIONAL_PERMISSIONS))
+    if both := sorted({*later} & {*perms}):
+        raise PackageError(f"module.json: \"{both[0]}\" is in \"permissions\" and in \"optionalPermissions\"")
+    if later:
+        out["optionalPermissions"] = sorted({*later})
 
     slots = m.get("slots", [])
     if not isinstance(slots, list) or not slots or len(slots) > 20:
@@ -315,6 +327,11 @@ def asks(manifest):
     version which talks to another one asks them again."""
     permissions = [hook_permission(manifest["webhook"]) if p == "webhooks" else p for p in manifest["permissions"]]
     return permissions + list(dict.fromkeys(f"network:{urlsplit(o).netloc}" for o in manifest["network"]))
+
+
+def optional(manifest):
+    """What people may allow as well, when the module asks for it (rpc.consent). It runs without them."""
+    return manifest.get("optionalPermissions", [])
 
 
 def asked_before(module_id, manifest):
@@ -434,7 +451,8 @@ MAX_ICON_KB = 60
 def look_at(data, builtin_ids):
     """What is in a zip, without installing it: what the apps show before it is saved or installed. PackageError says what
     is wrong with it. code: same_version or older, as for AskFirst, when it isn't newer than the version that runs (see
-    installed); icon: the picture itself, as a data: address; permissions as people are asked for them (asks)."""
+    installed); icon: the picture itself, as a data: address; permissions as people are asked for them (asks), and optional,
+    what it may ask for later."""
     manifest, files = read_package(data, builtin_ids)
     active = active_packages().get(manifest["id"])
     try:
@@ -450,7 +468,7 @@ def look_at(data, builtin_ids):
         icon = None
     texts = ("id", "name", "name_localized", "summary", "summary_localized", "version", "slots")
     return {**{k: manifest[k] for k in texts if k in manifest}, "icon": icon, "permissions": asks(manifest),
-            "files": len(files), "size": len(data), "code": code,
+            "optional": optional(manifest), "files": len(files), "size": len(data), "code": code,
             "installed": {"version": active.version, "name": active.name, "permissions": asks(active.manifest)} if active else None}
 
 
@@ -551,10 +569,11 @@ def base_url(row):
 
 def app_info(row):
     """What the apps need to show and open a custom module (sent with /api/auth/me)."""
-    m = row.manifest
-    return {k: v for k, v in {
-        "name": m["name"], "name_localized": m.get("name_localized"), "summary": m.get("summary"),
-        "summary_localized": m.get("summary_localized"), "version": row.version, "hostApi": row.host_api,
-        "base": base_url(row), "entry": m["entry"], "icon": m.get("icon"), "permissions": asks(m),
-        "slots": m["slots"], "network": m["network"],
-    }.items() if v is not None}
+    return info_of(row.manifest, base_url(row))
+
+
+def info_of(manifest, base):
+    """app_info() of a package whose files are at this address, installed or not."""
+    texts = ("name", "name_localized", "summary", "summary_localized", "version", "hostApi", "entry", "icon", "slots", "network")
+    return {**{k: manifest[k] for k in texts if k in manifest}, **({"base": base} if base else {}),
+            "permissions": asks(manifest), "optional": optional(manifest)}
