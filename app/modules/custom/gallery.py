@@ -247,7 +247,7 @@ def _check_room(user, module_id, item, size):
         raise RpcError(f"You can only share {SHARES_A_DAY} times a day", 429, code="rate_limited")
     there = ModuleGalleryItem.query.filter_by(module_id=module_id)
     if item is None and there.filter_by(author_id=user.id).count() >= MAX_ITEMS:
-        raise RpcError("Too many shared here. Remove one first.", 409, code="gallery_full")
+        raise RpcError("You've shared too many. Remove one first.", 409, code="gallery_full")
     used = there.with_entities(db.func.coalesce(db.func.sum(ModuleGalleryItem.size), 0)).scalar()
     if used - (item.size if item else 0) + size > current_app.config["MODULE_GALLERY_MB"] * 1024 * 1024:
         raise RpcError("The gallery is full. Tell an admin.", 409, code="gallery_full")
