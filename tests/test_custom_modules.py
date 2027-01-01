@@ -107,6 +107,14 @@ def test_install_switch_and_remove(client, admin_h, user_h, app):
         assert UserModule.query.filter_by(module_id="kanban").count() == 0
 
 
+def test_what_a_module_may_ask_for_later_reaches_the_apps(client, admin_h, user_h):
+    install(client, admin_h, package(manifest(permissions=["gallery"], optionalPermissions=["storage", "labels.read", "storage"])))
+    got = me_module(client, user_h, "kanban")["custom"]
+    assert (got["permissions"], got["optional"]) == (["gallery"], ["labels.read", "storage"])
+    install(client, admin_h, package(manifest(version="1.0.1", optionalPermissions=[])))
+    assert me_module(client, user_h, "kanban")["custom"]["optional"] == []
+
+
 def test_only_admins_install(client, user_h):
     assert install(client, user_h, package()).status_code == 403
 
@@ -198,6 +206,10 @@ def _symlink_zip():
     (package(manifest(version="1.0")), "\"version\""),
     (package(manifest(hostApi=9)), "newer version of Notes"),
     (package(manifest(permissions=["notes.delete"])), "\"permissions\""),
+    (package(manifest(optionalPermissions=["webhooks"])), "\"optionalPermissions\" may hold notes.read"),
+    (package(manifest(optionalPermissions="storage")), "\"optionalPermissions\" may hold"),
+    (package(manifest(optionalPermissions=["storage", "notes.read"])),
+     "\"notes.read\" is in \"permissions\" and in \"optionalPermissions\""),
     (package(manifest(slots=[])), "\"slots\""),
     (package(manifest(slots=[{"type": "codeblock", "language": "mermaid"}])), "codeblock"),
     (package(manifest(slots=[{"type": "page"}, {"type": "page"}])), "listed twice"),
@@ -279,7 +291,8 @@ def test_files_are_served_on_the_module_origin(client, admin_h, user_h):
     js = client.get(base + "js/app.js", headers=HOST)
     assert js.status_code == 200 and js.headers["Content-Type"].startswith("text/javascript")
     assert "immutable" in js.headers["Cache-Control"]
-    for path in ("/kanban/1.0.0/module.json", base + "module.json", "/kanban/1.0.0/../../test.db",
+    for path in ("/kanban/1.0.0/module.json", base + "module.json", base + "/module.json", base + "./module.json",
+                 "/kanban/1.0.0//module.json", "/kanban/1.0.0/../../test.db",
                  base + "../../../test.db", "/kanban/1.0.0/%2e%2e/x.js", "/kanban/1.0.0%0a/index.html",
                  "/kanban/2.0.0/index.html", "/other/1.0.0/index.html", "/", "/kanban/1.0.0/missing.js"):
         assert client.get(path, headers=HOST).status_code == 404, path
@@ -385,8 +398,9 @@ def test_asks_before_it_installs_something_unexpected(client, admin_h, user_h, a
                                               "installed": None}
     assert me_module(client, user_h, "cards") is None
     assert install(client, admin_h, cards, **{"for": "kanban", "sure": "1"}).status_code == 201
-    assert ask(package(manifest(version="1.9.0"))) == {"code": "same_version", "name": "Kanban", "version": "1.9.0",
-                                                      "installed": "1.9.0"}
+    runs = {"version": "1.9.0", "name": "Kanban", "permissions": ["notes.read"]}
+    assert ask(package(manifest(version="1.9.0", name="Board"))) == {
+        "code": "same_version", "name": "Board", "version": "1.9.0", "installed": "1.9.0", "id": "kanban", "runs": runs}
     # A newer one needs no question (1.10.0 comes after 1.9.0, and 2.0.0-beta.2 before 2.0.0).
     assert install(client, admin_h, package(manifest(version="1.10.0")), **{"for": "kanban"}).status_code == 201
     assert state() == ("1.10.0", True)
@@ -401,7 +415,9 @@ def test_asks_before_it_installs_something_unexpected(client, admin_h, user_h, a
 
     # Back to an older one on purpose, which can be undone too.
     old = package(manifest(version="1.9.0"), files={"index.html": "old"})
-    assert ask(old, **{"for": "kanban"}) == {"code": "older", "name": "Kanban", "version": "1.9.0", "installed": "1.10.0"}
+    assert ask(old, **{"for": "kanban"}) == {
+        "code": "older", "name": "Kanban", "version": "1.9.0", "installed": "1.10.0", "id": "kanban",
+        "runs": {**runs, "version": "1.10.0"}}
     assert install(client, admin_h, old, **{"for": "kanban", "sure": "1"}).status_code == 201
     assert state() == ("1.9.0", True) and client.get(base_of(client, user_h), headers=HOST).data == b"old"
     client.post("/api/admin/modules/packages/kanban/undo", headers=admin_h)

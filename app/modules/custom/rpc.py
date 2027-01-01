@@ -9,7 +9,8 @@ permissions and forwards it here with the person's token:
 The server checks again, on its own: the module is installed and on for this person, the person agreed to the
 permission the method needs (else 403 code consent_needed), and the per-person limits (all calls are counted in each web
 process on its own, changes in the database). Every call is written to module_audit (ids and counts only). Consent is
-recorded with POST /api/modules/<id>/consent, for what the person was shown.
+recorded with POST /api/modules/<id>/consent, for what the person was shown: all that the module needs at once, and what is
+optional when it asks for it.
 
 Methods (the ones marked 2 came with host API 2, and so did the fields with a *):
   notes.list   notes.read   {query?, label?, nested*?, archived? (false), templates? (false), limit? (20, up to 200),
@@ -24,13 +25,17 @@ Methods (the ones marked 2 came with host API 2, and so did the fields with a *)
   labels.list  labels.read  {} -> {labels: [{name, count}]}
   labels.rename 2 notes.write  {from, to} -> {changed}: on all the person's notes, with the labels under it
   storage.*    storage      small JSON values the module keeps for this person (storage.py)
+  packages.asked packages   {} -> {asked}: what the person asked an admin to install through this module (asked.py)
+  gallery.*    gallery      what people share in the module for others to take a copy of (gallery.py)
 A picture isn't JSON, so it has an address of its own (permission uploads): POST /api/ext/<module id>/uploads, the file in
 the multipart field "file" -> {id, url, width, height, size, mime_type}. It is one of the person's files like those in their
 notes: it counts towards their quota, and is deleted some time after nothing uses it (file_uses.py; what the module keeps in
 storage counts as a use, so it has to keep the url there or put it in a note).
 A module that makes modules (permission packages) offers a zip to the app, which asks here what is in it, shows that to the
 person and lets them save it or, if they are an admin, install it (POST /api/admin/modules/packages, which the module can't
-reach): POST /api/ext/<module id>/packages, the zip in "file" -> look_at() in __init__.py, or 422 with what is wrong.
+reach): POST /api/ext/<module id>/packages, the zip in "file" -> look_at() in __init__.py and `asked`, what the person asked
+for of that module before, or 422 with what is wrong. Anyone else can ask an admin for it: POST .../packages/ask, the zip and
+their `words` (asked.py). That only the app does, when the person presses the button in its window.
 Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*;
 in lists an excerpt instead of the text, and image* (the address of the first picture, or null). `template` says whether
 it is a note template. A reminder may repeat (app/repeat.py), which modules aren't told: reminder_at is the next time then,
@@ -49,13 +54,14 @@ from flask import Blueprint, current_app, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from ... import tasks
-from ...extensions import db
+from ...extensions import db, write_lock
 from ...models import ModuleAudit, ModuleGrant, Note, iso, prefetch_notes, utcnow
 from ...services import notes as svc
 from ...services.plain import plain_snippet
 from ...utils import APIError, admin_required, login_required, parse_dt
-from . import storage, webhooks
+from . import asked, gallery, storage, tries, webhooks
 from .errors import RpcError
+from .params import _flag, _int, _text
 
 bp = Blueprint("module_rpc", __name__, url_prefix="/api")
 
@@ -144,7 +150,10 @@ def _audit(user, module_id, version, method, kind, outcome, note_id=None, count=
 
 def prune(now=None):
     days = current_app.config["MCP_AUDIT_RETENTION_DAYS"]
-    ModuleAudit.query.filter(ModuleAudit.created_at < (now or utcnow()) - timedelta(days=days)).delete()
+    now = now or utcnow()
+    ModuleAudit.query.filter(ModuleAudit.created_at < now - timedelta(days=days)).delete()
+    asked.tidy(now)
+    tries.tidy()
 
 
 # ---- Methods ----------------------------------------------------------------------------------------------------------
@@ -206,29 +215,6 @@ def cover(content):
         if re.match(r"https?://", url) and not _AUDIO.search(url.split("?")[0]):
             return f"{url}?w=320" if _UPLOAD.search(url) else url
     return None
-
-
-def _int(params, key, default, lo, hi):
-    v = params.get(key, default)
-    if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
-        raise RpcError(f"\"{key}\" must be a whole number from {lo} to {hi}")
-    return v
-
-
-def _text(params, key, limit=None):
-    v = params.get(key)
-    if v is None:
-        return None
-    if not isinstance(v, str) or (limit and len(v) > limit):
-        raise RpcError(f"\"{key}\" must be text" + (f" of up to {limit} characters" if limit else ""))
-    return v
-
-
-def _flag(params, key):
-    v = params.get(key, False)
-    if not isinstance(v, bool):
-        raise RpcError(f"\"{key}\" must be true or false")
-    return v
 
 
 def _labels(v, key="tags"):
@@ -362,6 +348,8 @@ METHODS = {
     "labels.list": (m_labels_list, "labels.read", "read"),
     "labels.rename": (m_labels_rename, "notes.write", "write"),
     **storage.METHODS,
+    **asked.METHODS,
+    **gallery.METHODS,
 }
 
 
@@ -433,13 +421,31 @@ def _save_picture(user, ctx):
 @login_required
 def offer_package(user, module_id):
     """What is in a zip that the module made (see the top of this file). Nothing is kept or installed."""
+    from . import look_at
+
+    def look(data, builtin_ids):
+        about = look_at(data, builtin_ids)
+        return {**about, "asked": asked.for_module(user.id, about["id"])}
+
     row = _package(user, module_id)
-    return _run(user, row, "packages.offer", "packages", "upload", lambda ctx: _look_at_package())
+    return _run(user, row, "packages.offer", "packages", "upload", lambda ctx: _with_package(look))
 
 
-def _look_at_package():
+@bp.post("/ext/<module_id>/packages/ask")
+@login_required
+def ask_for_package(user, module_id):
+    """Ask an admin to install it (asked.py)."""
+    def ask(data, builtin_ids):
+        return {"asked": asked.add(user, module_id, data, request.form.get("words", ""), builtin_ids)}
+
+    row = _package(user, module_id)
+    return _run(user, row, "packages.ask", "packages", "upload", lambda ctx: _with_package(ask))
+
+
+def _with_package(work):
+    """work(the zip that was sent, the ids of the built-in modules)."""
     from .. import ALL_MODULES
-    from . import PackageError, look_at
+    from . import PackageError
 
     too_big = f"The package is over {current_app.config['MODULE_MAX_ZIP_MB']:g} MB"
     try:
@@ -449,15 +455,36 @@ def _look_at_package():
     if file is None:
         raise RpcError("Send the zip in the multipart field \"file\"")
     try:
-        return look_at(file.read(), set(ALL_MODULES))
+        return work(file.read(), set(ALL_MODULES))
     except PackageError as e:
         raise RpcError(str(e), 422, code="bad_package") from None
 
 
+@bp.post("/ext/<module_id>/gallery")
+@login_required
+def share_in_gallery(user, module_id):
+    """Share something in the module's gallery, or share it again (gallery.share)."""
+    row = _package(user, module_id)
+    body = request.get_json(silent=True) or {}
+    return _run(user, row, "gallery.share", "gallery", "store", lambda ctx: gallery.share(user, body, ctx))
+
+
+@bp.post("/ext/<module_id>/gallery/<item_id>/report")
+@login_required
+def report_in_gallery(user, module_id, item_id):
+    """Tell the admins about something in the module's gallery (gallery.report)."""
+    row = _package(user, module_id)
+    body = request.get_json(silent=True) or {}
+    return _run(user, row, "gallery.report", "gallery", "store", lambda ctx: gallery.report(user, item_id, body, ctx))
+
+
 def _run(user, row, method, perm, kind, work):
-    """The answer to a module's call, when the module may make it. work(ctx) does it. Every call is written down."""
+    """The answer to a module's call, when the module may make it. work(ctx) does it. Every call is written down: here, unless
+    work() did so itself (ctx["audited"])."""
+    from . import optional
+
     module_id = row.module_id
-    if perm not in row.manifest["permissions"]:
+    if perm not in [*row.manifest["permissions"], *optional(row.manifest)]:
         _audit(user, module_id, row.version, method, kind, "denied")
         raise RpcError(f"{row.name} didn't ask for {perm} in its module.json", 403, code="not_declared")
     if perm not in granted(user.id, module_id):
@@ -467,15 +494,24 @@ def _run(user, row, method, perm, kind, work):
     if why:
         _audit(user, module_id, row.version, method, kind, "limited")
         raise RpcError(why, 429, code="rate_limited")
-    ctx = {"module_id": module_id, "source": f"{row.name} (module)", "note_id": None, "count": 0}
+    ctx = {"module_id": module_id, "version": row.version, "source": f"{row.name} (module)", "note_id": None, "count": 0,
+           "audited": False}
     try:
         result = work(ctx)
     except APIError as e:
-        _audit(user, module_id, row.version, method, kind, "conflict" if e.status == 409 else "error",
+        _audit(user, module_id, row.version, method, kind, {409: "conflict", 429: "limited"}.get(e.status, "error"),
                ctx["note_id"], ctx["count"])
         raise
-    _audit(user, module_id, row.version, method, kind, "ok", ctx["note_id"], ctx["count"])
+    if not ctx["audited"]:
+        _audit(user, module_id, row.version, method, kind, "ok", ctx["note_id"], ctx["count"])
     return jsonify({"result": result})
+
+
+def _updated_meanwhile(user, row):
+    from .. import as_list
+
+    db.session.rollback()  # nothing is kept, and nobody has to wait for the list
+    raise RpcError(f"{row.name} was updated. Reload the app.", 409, code="consent_changed", modules=as_list(user))
 
 
 @bp.post("/modules/<module_id>/consent")
@@ -483,29 +519,42 @@ def _run(user, row, method, perm, kind, work):
 def consent(user, module_id):
     """Agree to what the module asks for: {"allow": true, "permissions": [what the person was shown]}. When its active
     version asks for something that wasn't on the screen (it was updated meanwhile), nothing is granted: 409 code
-    consent_changed with the `modules` list as it is now, to ask again. {"allow": false} takes it all back."""
+    consent_changed with the `modules` list as it is now, to ask again. {"allow": false} takes it all back.
+
+    With "optional": [...] it is about these alone, which the module asked for while it was open: allowed as well, or taken
+    back. consent_changed here: the version that runs now doesn't have one of them, or needs a yes to all it asks for first."""
     from .. import as_list
-    from . import active_packages, asked_before, asks
+    from . import active_packages, asked_before, asks, optional
 
     row = active_packages().get(module_id)
     if row is None:
         raise RpcError("No such module", 404, code="no_module")
-    body = request.get_json(silent=True) or {}
-    allow = body.get("allow", True)
+    body = request.get_json(silent=True)
+    body = body if isinstance(body, dict) else {}
+    allow, later = body.get("allow", True), body.get("optional")
     if not isinstance(allow, bool):
         raise RpcError("Send {\"allow\": true|false}")
-    if allow:
+    if later is not None and not (isinstance(later, list) and later and all(isinstance(p, str) for p in later)):
+        raise RpcError("\"optional\" must be a list of permissions")
+    write_lock()  # two of these at once would otherwise both start from what was allowed before
+    have, wanted, extra = set(granted(user.id, module_id)), asks(row.manifest), optional(row.manifest)
+    if later is not None:
+        if not allow:
+            grant(user, module_id, have.difference(later), row.version)
+        elif have.issuperset(wanted) and {*wanted, *extra}.issuperset(later):
+            grant(user, module_id, [*wanted, *have.intersection(extra), *later], row.version)
+        else:
+            _updated_meanwhile(user, row)
+    elif allow:
         shown = body.get("permissions")
         if shown is None:
             # A web app from before it said what it showed. Its list may be from before the last update.
             shown = asked_before(module_id, row.manifest)
         if not isinstance(shown, list) or not all(isinstance(p, str) for p in shown):
             raise RpcError("\"permissions\" must be a list of what the person was shown")
-        wanted = asks(row.manifest)
-        if not {*granted(user.id, module_id), *shown}.issuperset(wanted):
-            raise RpcError(f"{row.name} was updated and asks for something new. Reload the app to see what.", 409,
-                           code="consent_changed", modules=as_list(user))
-        grant(user, module_id, wanted, row.version)
+        if not {*have, *shown}.issuperset(wanted):
+            _updated_meanwhile(user, row)
+        grant(user, module_id, [*wanted, *have.intersection(extra)], row.version)
     else:
         ModuleGrant.query.filter_by(user_id=user.id, module_id=module_id).delete()
         db.session.commit()

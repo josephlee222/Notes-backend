@@ -13,8 +13,11 @@ module.json:
   entry      the page the apps open (default index.html); icon: optional .svg or .png in the package
   permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), uploads (add
              pictures to the person's files, rpc.py), events (hear of note changes while open), webhooks, packages (offer a
-             zip that it made to save or install, rpc.py; only its pages may run scripts made there, ext_host.py)
+             zip that it made to save or install, rpc.py; only its pages may run scripts made there, ext_host.py), gallery
+             (what people on this server shared with it, and sharing more, gallery.py)
              ("ui" is implied)
+  optionalPermissions  what it may ask for later, when someone wants the part that needs it (OPTIONAL_PERMISSIONS); it has
+             to work without. None of them may be in "permissions" too
   slots      where it shows, each {type, entry?}: page, panel and note_action (title), codeblock (language; title and
              template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
   network    https origins it may connect to and load pictures from (ext_host.py); people are asked about each host
@@ -32,6 +35,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import zipfile
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -39,8 +43,8 @@ from urllib.parse import urlsplit
 from flask import current_app
 
 from ...extensions import db
-from ...models import ModuleData, ModuleGrant, ModulePackage, ModulePolicy, UserModule, utcnow
-from . import webhooks
+from ...models import ModuleData, ModuleGalleryItem, ModuleGrant, ModulePackage, ModulePolicy, UserModule, utcnow
+from . import asked, webhooks
 
 # 2 added notes.updateMany, labels.rename and more to notes.list (rpc.py), and code blocks that change their own text.
 HOST_APIS = (1, 2)
@@ -50,7 +54,9 @@ ID_RE = re.compile(r"[a-z][a-z0-9-]{2,31}")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z.-]{1,20})?")
 LANG_RE = re.compile(r"[a-z][a-z0-9-]{0,29}")
 PORT = r"(?::([1-9][0-9]{0,4}))?"
-PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads", "events", "webhooks", "packages")
+PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads", "events", "webhooks", "packages", "gallery")
+# What a module may leave until later. Not where notes are sent to: people agree to that word by word, before anything runs.
+OPTIONAL_PERMISSIONS = tuple(p for p in PERMISSIONS if p != "webhooks")
 SLOT_TYPES = ("page", "settings", "panel", "codeblock", "note_action", "command")
 # Longest starting text for a new code block.
 MAX_TEMPLATE = 2000
@@ -123,23 +129,36 @@ def has_files(module_id, version):
     return installed(package_dir(module_id, version)) is not None
 
 
+def by_age(folder):
+    """What is in a folder that may not be there: [(seconds since it was touched, path)], the oldest first."""
+    out = []
+    for name in os.listdir(folder) if os.path.isdir(folder) else ():
+        path = os.path.join(folder, name)
+        try:
+            out.append((time.time() - os.path.getmtime(path), path))
+        except FileNotFoundError:
+            pass  # gone since it was listed
+    return sorted(out, reverse=True)
+
+
 @contextmanager
 def _one_at_a_time():
-    """Only one package is installed, undone or removed at a time, whichever process it is in."""
+    """Only one package is installed, asked for, undone or removed at a time, whichever process it is in."""
     root = current_app.config["MODULES_DIR"]
     os.makedirs(root, exist_ok=True)
+    # Whoever goes first may have to write, which something unsaved here would keep them from. And what is read from here on is
+    # what they left.
+    db.session.commit()
     with open(os.path.join(root, ".lock"), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)  # until the file is closed
-        db.session.commit()  # so that what is read now is what the one before left
         yield
 
 
 @contextmanager
-def _in_place(module_id, version, files, manifest):
-    """Unpacks a package into its folder. Files that were there make way in one step, and come back if the block fails."""
-    final = package_dir(module_id, version)
+def _in_place(final, files, manifest):
+    """Unpacks a package into this folder. Files that were there make way in one step, and come back if the block fails."""
     os.makedirs(os.path.dirname(final), exist_ok=True)
-    work = tempfile.mkdtemp(prefix=f".{version}-", dir=os.path.dirname(final))
+    work = tempfile.mkdtemp(prefix=f".{os.path.basename(final)}-", dir=os.path.dirname(final))
     new, old = os.path.join(work, "new"), os.path.join(work, "old")
     try:
         for path, body in {**files, "module.json": json.dumps(manifest).encode()}.items():
@@ -235,6 +254,13 @@ def check_manifest(m, files, builtin_ids):
     if not isinstance(perms, list) or any(p not in PERMISSIONS and p != "ui" for p in perms):
         raise PackageError("module.json: \"permissions\" may hold " + ", ".join(PERMISSIONS))
     out["permissions"] = sorted({p for p in perms if p != "ui"})
+    later = m.get("optionalPermissions", [])
+    if not isinstance(later, list) or any(p not in OPTIONAL_PERMISSIONS for p in later):
+        raise PackageError("module.json: \"optionalPermissions\" may hold " + ", ".join(OPTIONAL_PERMISSIONS))
+    if both := sorted({*later} & {*perms}):
+        raise PackageError(f"module.json: \"{both[0]}\" is in \"permissions\" and in \"optionalPermissions\"")
+    if later:
+        out["optionalPermissions"] = sorted({*later})
 
     slots = m.get("slots", [])
     if not isinstance(slots, list) or not slots or len(slots) > 20:
@@ -315,6 +341,11 @@ def asks(manifest):
     version which talks to another one asks them again."""
     permissions = [hook_permission(manifest["webhook"]) if p == "webhooks" else p for p in manifest["permissions"]]
     return permissions + list(dict.fromkeys(f"network:{urlsplit(o).netloc}" for o in manifest["network"]))
+
+
+def optional(manifest):
+    """What people may allow as well, when the module asks for it (rpc.consent). It runs without them."""
+    return manifest.get("optionalPermissions", [])
 
 
 def asked_before(module_id, manifest):
@@ -407,6 +438,12 @@ def _order(version):
     return [int(n) for n in numbers.split(".")], not pre, parts
 
 
+def _runs(active):
+    """What the apps hear of the version that runs: a package may come under another name than it."""
+    texts = {k: active.manifest[k] for k in ("name_localized",) if k in active.manifest}
+    return {"version": active.version, "name": active.name, **texts, "permissions": asks(active.manifest)}
+
+
 def _ask(manifest, active, expected, back):
     """AskFirst when this package may not be the one the admin means. active: the version of this module that runs now, or
     None; expected: the id of the module they were updating, if they said; back: it only brings back missing files."""
@@ -419,6 +456,7 @@ def _ask(manifest, active, expected, back):
                        **about)
     if active is None or back:
         return
+    about.update(id=mid, runs=_runs(active))
     if version == active.version:
         raise AskFirst(f"Version {version} of {name} is already installed; raise \"version\" in module.json to update it",
                        code="same_version", **about)
@@ -433,15 +471,9 @@ MAX_ICON_KB = 60
 
 def look_at(data, builtin_ids):
     """What is in a zip, without installing it: what the apps show before it is saved or installed. PackageError says what
-    is wrong with it. code: same_version or older, as for AskFirst, when it isn't newer than the version that runs (see
-    installed); icon: the picture itself, as a data: address; permissions as people are asked for them (asks)."""
+    is wrong with it. code and installed: how it compares with what runs (against); icon: the picture itself, as a data:
+    address; permissions as people are asked for them (asks), and optional, what it may ask for later."""
     manifest, files = read_package(data, builtin_ids)
-    active = active_packages().get(manifest["id"])
-    try:
-        _ask(manifest, active, None, False)
-        code = None
-    except AskFirst as e:
-        code = e.about["code"]
     icon = files.get(manifest.get("icon"))
     if icon is not None and len(icon) <= MAX_ICON_KB * 1024:
         kind = FILE_TYPES[os.path.splitext(manifest["icon"])[1]]
@@ -450,8 +482,19 @@ def look_at(data, builtin_ids):
         icon = None
     texts = ("id", "name", "name_localized", "summary", "summary_localized", "version", "slots")
     return {**{k: manifest[k] for k in texts if k in manifest}, "icon": icon, "permissions": asks(manifest),
-            "files": len(files), "size": len(data), "code": code,
-            "installed": {"version": active.version, "name": active.name, "permissions": asks(active.manifest)} if active else None}
+            "optional": optional(manifest), "files": len(files), "size": len(data),
+            **against(manifest, active_packages().get(manifest["id"]))}
+
+
+def against(about, active):
+    """How a package (its manifest, or what look_at() said) compares with the version of its module that runs, or None:
+    {code: same_version or older, as for AskFirst, or None when it is newer; installed: that version, with its own name}."""
+    try:
+        _ask(about, active, None, False)
+        code = None
+    except AskFirst as e:
+        code = e.about["code"]
+    return {"code": code, "installed": active and _runs(active)}
 
 
 def install(data, admin, builtin_ids, expected=None, sure=False):
@@ -472,8 +515,8 @@ def install(data, admin, builtin_ids, expected=None, sure=False):
                 and (row.active or active is not None and _order(version) < _order(active.version)))
         if not sure:
             _ask(manifest, active, expected, back)
-        dropped = []
-        with _in_place(mid, version, files, {**manifest, "sha256": sha}):
+        dropped, had = [], []
+        with _in_place(package_dir(mid, version), files, {**manifest, "sha256": sha}):
             if row is None:
                 row = ModulePackage(module_id=mid, version=version)
                 db.session.add(row)
@@ -489,9 +532,11 @@ def install(data, admin, builtin_ids, expected=None, sure=False):
                 row.active, row.installed_by, row.installed_at = True, admin.id, utcnow()
             if row.active:
                 webhooks.sync_hook(mid, manifest)
+                had = asked.fulfil(mid, sha, admin)
             db.session.commit()
         for old in dropped:
             shutil.rmtree(package_dir(mid, old), ignore_errors=True)
+        asked.drop_zips(had)
         return {"id": mid, "version": version}  # not the row: another admin may remove it as soon as the lock is free
 
 
@@ -513,8 +558,8 @@ def use_previous(module_id):
 
 
 def remove(module_id):
-    """Remove a custom module: its files, versions, policy, everyone's choice, and what it kept for them. Returns
-    False if not installed. (Turning it off instead keeps all of that.)"""
+    """Remove a custom module: its files, versions, policy, everyone's choice, what it kept for them and what they shared
+    in it. Returns False if not installed. (Turning it off instead keeps all of that.)"""
     with _one_at_a_time():
         rows = ModulePackage.query.filter_by(module_id=module_id).all()
         if not rows:
@@ -525,6 +570,7 @@ def remove(module_id):
         UserModule.query.filter_by(module_id=module_id).delete()
         ModuleGrant.query.filter_by(module_id=module_id).delete()
         ModuleData.query.filter_by(module_id=module_id).delete()
+        ModuleGalleryItem.query.filter_by(module_id=module_id).delete()
         webhooks.drop(module_id)
         db.session.commit()
         shutil.rmtree(os.path.join(current_app.config["MODULES_DIR"], module_id), ignore_errors=True)
@@ -551,10 +597,11 @@ def base_url(row):
 
 def app_info(row):
     """What the apps need to show and open a custom module (sent with /api/auth/me)."""
-    m = row.manifest
-    return {k: v for k, v in {
-        "name": m["name"], "name_localized": m.get("name_localized"), "summary": m.get("summary"),
-        "summary_localized": m.get("summary_localized"), "version": row.version, "hostApi": row.host_api,
-        "base": base_url(row), "entry": m["entry"], "icon": m.get("icon"), "permissions": asks(m),
-        "slots": m["slots"], "network": m["network"],
-    }.items() if v is not None}
+    return info_of(row.manifest, base_url(row))
+
+
+def info_of(manifest, base):
+    """app_info() of a package whose files are at this address, installed or not."""
+    texts = ("name", "name_localized", "summary", "summary_localized", "version", "hostApi", "entry", "icon", "slots", "network")
+    return {**{k: manifest[k] for k in texts if k in manifest}, **({"base": base} if base else {}),
+            "permissions": asks(manifest), "optional": optional(manifest)}

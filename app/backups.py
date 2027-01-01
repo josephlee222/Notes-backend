@@ -1,11 +1,11 @@
 """Nightly backups of the SQLite database, the uploads folder and the installed custom modules.
 
 Each backup is a small .tar.gz holding a consistent SQLite snapshot (via the sqlite3 backup API, checked with
-PRAGMA quick_check), the files of the custom modules in modules/, and a manifest of the upload files that existed at
-that moment. Uploads are immutable (unique names), so they are copied once into a shared BACKUP_DIR/uploads/ store
-instead of into every archive. The newest BACKUP_KEEP archives are kept, and the last one of each of the newest
-BACKUP_KEEP days; stored uploads that no kept manifest references are pruned. With BACKUP_S3_* configured the same
-layout is mirrored to the bucket.
+PRAGMA quick_check), the files of the custom modules in modules/ (and the zips that wait for an admin to install them), and
+a manifest of the upload files that existed at that moment. Uploads are immutable (unique names), so they are copied once
+into a shared BACKUP_DIR/uploads/ store instead of into every archive. The newest BACKUP_KEEP archives are kept, and the
+last one of each of the newest BACKUP_KEEP days; stored uploads that no kept manifest references are pruned. With
+BACKUP_S3_* configured the same layout is mirrored to the bucket.
 
 A nightly backup that failed, or that was missed because the server was down, is made up for (_nightly_due).
 
@@ -14,6 +14,7 @@ notes.db-wal and notes.db-shm in /data first (SQLite would replay the old -wal i
 damage it), then extract the archive's notes.db and modules/ into /data and copy the files listed in
 uploads-manifest.txt from the uploads store to /data/uploads.
 """
+import contextlib
 import shutil
 import io
 import logging
@@ -29,6 +30,7 @@ from flask import Blueprint, current_app, jsonify
 
 from .extensions import db
 from .models import BackupRun, ModulePackage, User, iso, utcnow
+from .modules.custom import asked
 from .utils import APIError, admin_required
 
 bp = Blueprint("backups", __name__, url_prefix="/api/admin/backups")
@@ -127,7 +129,7 @@ def check_space(folder, need, what):
 def _space_needed(out_dir):
     """What a backup writes at most: the snapshot, the archive (no larger than what goes in) and new uploads."""
     data = sum(_size(db_path() + suffix) or 0 for suffix in ("", "-wal"))
-    data += db.session.query(db.func.sum(ModulePackage.size)).scalar() or 0
+    data += (db.session.query(db.func.sum(ModulePackage.size)).scalar() or 0) + asked.waiting_bytes()
     return 2 * data + sum(_new_uploads(out_dir, _upload_files()).values())
 
 
@@ -139,7 +141,8 @@ def problems(con, check="quick_check"):
 
 
 def _snapshot(path):
-    """Copy the live database to path and check the copy. Returns the custom modules in it, [(id, version)]."""
+    """Copy the live database to path and check the copy. Returns the custom modules in it, [(id, version)], and the ids
+    of the requests for one that wait."""
     src = sqlite3.connect(db_path())
     dst = sqlite3.connect(path)
     try:
@@ -147,7 +150,8 @@ def _snapshot(path):
         bad = problems(dst)
         if bad:
             raise RuntimeError(f"The database is damaged: {'; '.join(bad)}"[:500])
-        return dst.execute("SELECT module_id, version FROM module_packages").fetchall()
+        return (dst.execute("SELECT module_id, version FROM module_packages").fetchall(),
+                [i for (i,) in dst.execute("SELECT id FROM module_asks WHERE state = 'waiting'")])
     finally:
         dst.close()
         src.close()
@@ -161,7 +165,7 @@ def create_archive(out_dir):
     archive = os.path.join(out_dir, name)
     with tempfile.TemporaryDirectory(prefix=TMP_PREFIX, dir=out_dir) as tmp:
         snap = os.path.join(tmp, "notes.db")
-        packages = _snapshot(snap)
+        packages, asks = _snapshot(snap)
         # Listed after the snapshot, so a file uploaded in between is there for the note that shows it.
         files, copied = sync_uploads(out_dir, _upload_files())
         with tarfile.open(os.path.join(tmp, name), "w:gz") as tar:
@@ -169,6 +173,9 @@ def create_archive(out_dir):
             for module_id, version in packages:
                 if os.path.isdir(package_dir(module_id, version)):
                     tar.add(package_dir(module_id, version), arcname=f"modules/{module_id}/{version}")
+            for ask in asks:
+                with contextlib.suppress(FileNotFoundError):  # decided or taken back since
+                    tar.add(asked.zip_path(ask), arcname=f"modules/_asked/{ask}.zip")
             data = ("\n".join(files) + "\n").encode()
             info = tarfile.TarInfo(MANIFEST)
             info.size = len(data)

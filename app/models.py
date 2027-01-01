@@ -768,6 +768,80 @@ class ModuleDelivery(db.Model):
     attempts = db.Column(db.Integer, nullable=False, default=0)
 
 
+class ModuleAsk(db.Model):
+    """What someone asked an admin to install (app/modules/custom/asked.py). One row per person and module: asking again makes
+    a new one in its place, with an id of its own. The zip of one that waits is MODULES_DIR/_asked/<id>.zip."""
+    __tablename__ = "module_asks"
+    __table_args__ = (db.UniqueConstraint("user_id", "module_id", name="uq_module_ask"),)
+
+    id = db.Column(db.String(36), primary_key=True, default=new_id)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    via = db.Column(db.String(40), nullable=False)  # the module that offered it
+    module_id = db.Column(db.String(40), nullable=False)
+    version = db.Column(db.String(40), nullable=False)
+    names_json = db.Column("names", db.Text, nullable=False)  # {name, name_localized?} as in its module.json
+    sha256 = db.Column(db.String(64), nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    words = db.Column(db.String(300), nullable=False, default="")  # what the person wrote
+    state = db.Column(db.String(10), nullable=False, default="waiting", index=True)  # waiting | installed | declined
+    answer = db.Column(db.String(300), nullable=False, default="")  # what the admin wrote
+    asked_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    decided_at = db.Column(db.DateTime, nullable=True)
+    decided_by = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    seen_at = db.Column(db.DateTime, nullable=True)  # when the person was told how it was decided
+    # What is in the zip, as look_at() said it then, so that a list of them reads no zips. With a picture it can be 180 KB: it
+    # comes last in the row, so that what /api/auth/me reads is found without going through it.
+    about_json = db.deferred(db.Column("about", db.Text, nullable=False))
+
+    user = db.relationship("User", foreign_keys=[user_id])
+
+
+class ModuleGalleryItem(db.Model):
+    """Something a person shared in a custom module, for others to take a copy of (app/modules/custom/gallery.py)."""
+    __tablename__ = "module_gallery"
+    __table_args__ = (db.Index("ix_module_gallery_popular", "module_id", "hidden", "takes"),
+                      db.Index("ix_module_gallery_new", "module_id", "hidden", "updated_at"))
+
+    id = db.Column(db.String(36), primary_key=True, default=new_id)
+    module_id = db.Column(db.String(40), nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = db.Column(db.String(20), nullable=False)  # the module's word for what it is
+    title = db.Column(db.String(80), nullable=False)
+    description = db.Column(db.String(500), nullable=False, default="")
+    # {title_localized, description_localized}: the two in other languages, where there are any.
+    said_json = db.Column("said", db.Text, nullable=False, default="{}")
+    languages_json = db.Column("languages", db.Text, nullable=False, default="[]")
+    # All titles and descriptions, the way they are looked for (gallery.folded).
+    search = db.deferred(db.Column(db.Text, nullable=False, default=""))
+    card_json = db.Column("card", db.Text, nullable=False, default="{}")  # the module's own JSON, as the content is
+    size = db.Column(db.Integer, nullable=False)  # bytes: card + content
+    revision = db.Column(db.Integer, nullable=False, default=1)  # goes up when it is shared again
+    made_with = db.Column(db.String(40), nullable=False)  # the module's version then
+    takes = db.Column(db.Integer, nullable=False, default=0)
+    hidden = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # The thing itself. Last in the row, because SQLite reads through it for every column after it.
+    content_json = db.deferred(db.Column("content", db.Text, nullable=False))
+
+    author = db.relationship("User")
+    reports = db.relationship("ModuleGalleryReport", cascade="all, delete-orphan", passive_deletes=True,
+                              order_by="ModuleGalleryReport.created_at.desc()")
+
+
+class ModuleGalleryReport(db.Model):
+    """What a person told the admins about something in a module's gallery: once for each person and thing."""
+    __tablename__ = "module_gallery_reports"
+
+    item_id = db.Column(db.String(36), db.ForeignKey("module_gallery.id", ondelete="CASCADE"), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    reason = db.Column(db.String(500), nullable=False, default="")
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def to_dict(self):
+        return {"user_id": self.user_id, "reason": self.reason, "created_at": iso(self.created_at)}
+
+
 class OAuthClient(db.Model):
     """An OAuth client: registered through DCR, or identified by a Client ID Metadata Document URL."""
     __tablename__ = "oauth_clients"

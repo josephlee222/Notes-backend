@@ -391,7 +391,7 @@ def admin_undo(admin, module_id):
 @bp.delete("/admin/modules/packages/<module_id>")
 @admin_required
 def admin_remove(admin, module_id):
-    """Remove a custom module: its files, its policy, everyone's choice and what it kept for them."""
+    """Remove a custom module: its files, its policy, everyone's choice, what it kept for them and its gallery."""
     from .custom import remove
 
     if not remove(module_id):

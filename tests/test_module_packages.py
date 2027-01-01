@@ -77,3 +77,19 @@ def test_only_such_a_module_may_run_scripts_it_made(client, admin_h, user_h, mak
                          ("kanban", f"script-src {EXT}/kanban/1.0.0/ 'wasm-unsafe-eval';")):
         csp = client.get(base_of(client, user_h, mid), headers=HOST).headers["Content-Security-Policy"]
         assert scripts in csp and "frame-src 'none'" in csp
+
+
+def test_what_it_may_ask_for_later(client, admin_h, user_h, maker):
+    """Optional permissions: said on their own, and pages of a module that may ask for packages can run what they make."""
+    water = manifest(id="water", permissions=["storage"], optionalPermissions=["packages", "notes.read"])
+    said = offer(client, user_h, package(water)).get_json()["result"]
+    assert (said["permissions"], said["optional"]) == (["storage"], ["notes.read", "packages"])
+    assert offer(client, user_h).get_json()["result"]["optional"] == []
+    install(client, admin_h, package(water))
+    client.put("/api/admin/modules/water", headers=admin_h, json={"policy": "default_on"})
+    csp = client.get(base_of(client, user_h, "water"), headers=HOST).headers["Content-Security-Policy"]
+    assert f"script-src {EXT}/water/1.0.0/ 'wasm-unsafe-eval' blob:;" in csp
+    allow(client, user_h, "water")
+    assert offer(client, user_h, mid="water").get_json()["code"] == "consent_needed"
+    r = client.post("/api/modules/water/consent", headers=user_h, json={"allow": True, "optional": ["packages"]})
+    assert r.status_code == 200 and offer(client, user_h, mid="water").status_code == 200

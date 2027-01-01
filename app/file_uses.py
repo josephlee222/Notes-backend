@@ -1,8 +1,9 @@
 """Which uploads are in use, and the nightly clean-up of those that aren't.
 
 A file is in use while its name stands anywhere in the database: in anyone's notes (Trash included) and their old
-versions, in what is being typed live, a comment, a template on the marketplace, what a custom module keeps. _texts()
-reads every column with text in it rather than a list of them, so that one added later counts as well.
+versions, in what is being typed live, a comment, a template on the marketplace, what a custom module keeps or somebody
+shared in one. _texts() reads every column with text in it rather than a list of them, so that one added later counts as
+well.
 
 A file can be in no note for a while and still be wanted: cut from one note, and pasted into another on a phone that is
 offline for three weeks. So a file nothing uses is only marked at first (images.orphaned_at). The mark goes when it is
@@ -21,8 +22,8 @@ from flask import current_app
 from . import live
 from .backups import last_planned
 from .extensions import db, write_lock
-from .models import (AccessRevocation, AppSetting, Image, ModuleData, Note, NoteCollaborator, NoteComment, NoteLiveDoc,
-                     NoteVersion, TemplateListing, iso, utcnow)
+from .models import (AccessRevocation, AppSetting, Image, ModuleData, ModuleGalleryItem, Note, NoteCollaborator,
+                     NoteComment, NoteLiveDoc, NoteVersion, TemplateListing, iso, utcnow)
 from .modules import enabled as modules_enabled
 from .social import _in_notebook
 from .utils import parse_dt
@@ -163,7 +164,7 @@ def where_used(user, files):
                                                      versions of it still have the file, and nothing else does.
                                                      shared: other people can open the note too
       {"type": "template", "id", "title", "mine"}    in a template on the marketplace
-      {"type": "module", "id"}                       in what this custom module keeps for the person
+      {"type": "module", "id"}                       in what this custom module keeps for the person, or in its gallery
       {"type": "other"}                              in something of somebody else's that this person can't open
     Locked notes aren't in it: only the person's own devices can read them."""
     ids = {_id_of(f): f.id for f in files}
@@ -194,6 +195,11 @@ def where_used(user, files):
         add(f"{t.description}\n{t.content}", place if mine or not t.hidden else OTHER)
     for d in db.session.query(ModuleData.user_id, ModuleData.module_id, ModuleData.value_json):
         add(d.value_json, {"type": "module", "id": d.module_id} if d.user_id == user.id else OTHER)
+    for g in db.session.query(ModuleGalleryItem.author_id, ModuleGalleryItem.module_id, ModuleGalleryItem.hidden,
+                              ModuleGalleryItem.description, ModuleGalleryItem.card_json,
+                              ModuleGalleryItem.content_json).yield_per(100):
+        seen = g.author_id == user.id or not g.hidden
+        add(f"{g.description}\n{g.card_json}\n{g.content_json}", {"type": "module", "id": g.module_id} if seen else OTHER)
     left = ids.keys() - {_id_of(f) for f in files if places[f.id]}
     old = db.session.query(NoteVersion.note_id, NoteVersion.content).join(Note).filter(
         NoteVersion.encrypted.is_(None), db.or_(Note.user_id == user.id, Note.id.in_(shared_with_me)))

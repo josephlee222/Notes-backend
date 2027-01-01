@@ -98,6 +98,48 @@ def test_only_what_was_on_the_screen_is_granted(client, admin_h, user_h):
     assert answer(permissions="notes.read")[0].status_code == 400
 
 
+def test_optional_permissions_are_allowed_one_by_one(client, admin_h, user_h):
+    def answer(**body):
+        r = client.post("/api/modules/kanban/consent", headers=user_h, json=body)
+        return r.status_code, me_module(client, user_h, "kanban")["custom"]["granted"]
+
+    def update(version, needs, later):
+        m = manifest(version=version, permissions=needs, optionalPermissions=later)
+        assert install(client, admin_h, package(m)).status_code == 201
+
+    update("1.0.0", ["storage"], ["notes.read", "labels.read", "uploads"])
+    client.put("/api/admin/modules/kanban", headers=admin_h, json={"policy": "default_on"})
+    # What it needs comes first, and nothing of the rest comes with it.
+    r = client.post("/api/modules/kanban/consent", headers=user_h, json={"allow": True, "optional": ["notes.read"]})
+    assert r.status_code == 409 and r.get_json()["code"] == "consent_changed" and r.get_json()["modules"]
+    assert allow(client, user_h)["custom"]["granted"] == ["storage"]
+    r = call(client, user_h, "notes.list")
+    assert r.status_code == 403 and r.get_json()["code"] == "consent_needed" and r.get_json()["permission"] == "notes.read"
+    assert answer(allow=True, optional=["notes.read", "labels.read"]) == (200, ["labels.read", "notes.read", "storage"])
+    assert call(client, user_h, "notes.list").status_code == 200
+    # A yes to all it needs, given again, keeps them. One taken back leaves the others.
+    assert answer(allow=True, permissions=["storage"]) == (200, ["labels.read", "notes.read", "storage"])
+    assert answer(allow=False, optional=["labels.read"]) == (200, ["notes.read", "storage"])
+    assert call(client, user_h, "labels.list").get_json()["code"] == "consent_needed"
+    # Only what it may ask for, and never everything by mistake.
+    assert answer(allow=True, optional=["notes.write"]) == (409, ["notes.read", "storage"])
+    for wrong in ([], "labels.read", [1], {"labels.read": True}):
+        assert answer(allow=False, optional=wrong) == (400, ["notes.read", "storage"])
+
+    # An update that needs one of them asks only those who hadn't allowed it, one that drops it takes it away.
+    update("1.1.0", ["storage", "notes.read"], ["uploads"])
+    entry = me_module(client, user_h, "kanban")["custom"]
+    assert set(entry["permissions"]) <= set(entry["granted"]) and entry["optional"] == ["uploads"]
+    assert answer(allow=True, optional=["uploads", "notes.read"]) == (200, ["notes.read", "storage", "uploads"])
+    update("1.2.0", ["storage"], ["labels.read"])
+    assert call(client, user_h, "notes.list").get_json()["code"] == "not_declared"
+    assert answer(allow=True, optional=["uploads"])[0] == 409
+    assert answer(allow=True, optional=["labels.read"]) == (200, ["labels.read", "storage"])
+    update("1.3.0", ["storage", "labels.read", "notes.read"], [])
+    assert answer(allow=True, permissions=["storage"])[0] == 409
+    assert answer(allow=False) == (200, [])
+
+
 def test_another_website_is_asked_about(client, admin_h, user_h, board):
     allow(client, user_h)
     sites = ["https://api.example.com", "https://files.example.com:8443", "https://api.example.com"]

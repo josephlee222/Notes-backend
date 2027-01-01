@@ -76,10 +76,10 @@ never delay reminders. `/api/health` includes `workers: {main, slow}` with heart
 
 ### Backups
 
-Backups are deduplicated: each nightly archive holds only the DB snapshot, the files of the installed custom modules
-(`modules/`) and an `uploads-manifest.txt`; uploads are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept
-archive references them. The snapshot is checked (`PRAGMA quick_check`) before it counts as a backup, and a backup only
-starts with enough free space. A nightly backup that fails is tried again every 30 minutes, up to 5 times; one missed
+Backups are deduplicated: each nightly archive holds only the DB snapshot, the files of the installed custom modules and
+the zips of those that wait for an admin (`modules/`), and an `uploads-manifest.txt`; uploads are copied once into
+`$BACKUP_DIR/uploads/` and pruned when no kept archive references them. The snapshot is checked (`PRAGMA quick_check`)
+before it counts as a backup, and a backup only starts with enough free space. A nightly backup that fails is tried again every 30 minutes, up to 5 times; one missed
 because the server was down runs when it is back. The Admin page warns when the last good one is over 36 hours old.
 
 To restore one, in a shell in the app's container (Coolify: Terminal):
@@ -124,8 +124,8 @@ nothing goes in the first 30 days after this is turned on, and after a night wit
 days start again.
 
 - **In use** is a file whose name stands in any text in the database: notes of anyone (Trash included), old versions,
-  what is being typed live, comments, marketplace templates, what custom modules keep. A new table or column with text
-  counts by itself.
+  what is being typed live, comments, marketplace templates, what custom modules keep and what people share in them. A new
+  table or column with text counts by itself.
 - **Locked notes** can't be read by the server. The files of a person with a locked note or a locked old version are never
   deleted by themselves, nor are those of the people they share or have shared notes with.
 - An error ends the look with nothing deleted; it is tried again after an hour. Files with a name that isn't one the
@@ -161,13 +161,19 @@ The container runs `flask db upgrade heads` (every branch) on every start; plain
 "multiple heads". Each revision is one transaction (`migrations/env.py`): one that is interrupted leaves nothing behind and
 runs again at the next start. To undo one branch: `flask db downgrade <id>@-1`.
 
-An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, make a
-backup, run the downgrade in the running **new** container (`flask db downgrade <the older image's newest core revision>`)
-and start the older image right after: a restart of the new one migrates up again. Going back from `e4a7c2f9d1b6` to
-`c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks; the notes stay.
+An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, have the older
+image ready, make a backup, run the downgrade in the running **new** container and start the older image at once: until it runs,
+the new one may miss tables that it reads at every sign-in, and a restart of it migrates up again. The downgrade is
+`flask db downgrade <the older image's newest revision>` for each branch that has moved on: that of the core does nothing for the
+tables of a module.
+
+Going back from `e4a7c2f9d1b6` to `c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks;
+the notes stay.
 From `c8f2a5d9e3b7` to `f3b8d1c6a2e7` only since when each file has been unused is lost.
 From `d7b3e9a1f5c2` (`flask db downgrade c8f2a5d9e3b7`) every reminder that repeats rings once more, at its next time, and
 stops repeating: only the rules are lost.
+From `b9d2f4a6c8e1`, which has tables of custom modules only (`flask db downgrade a8f1c3e5b7d9`), what people asked an admin to
+install and all that they shared in modules' galleries is deleted. Nobody can sign in from then until the older image runs.
 
 ## Deploy (Coolify)
 
@@ -535,7 +541,8 @@ the text and sizes of its pictures. Writes to a purged note are ignored.
 
 The web app makes its own exports (Settings, Export notes): those can hold locked notes that are unlocked, and pictures and
 files with links that work in other apps. Its import (Settings, Import notes) reads both. This one also has the files no note
-uses, and what custom modules keep (`modules/<id>.json`), which no import reads back.
+uses, what custom modules keep (`modules/<id>.json`) and what the person shared in them (`modules/<id>.gallery.json`), which no
+import reads back.
 
 ### Reminders (Web Push)
 
@@ -596,7 +603,7 @@ snoozed or removed since answers 409 `reminder_moved`, so the second of two devi
 has `used_in`, the places the person can be told about, and `delete_on`, the day an unused one will be deleted (null when
 it won't be). A place has a `type`: `note`, `comment` (on a note) or `history` (only a note's old versions still have it),
 with the note's `id`, `title`, `trashed` and `shared` (others can open it too: shared, by link or in a public notebook);
-`template` with `id`, `title` and `mine`; `module` with the custom module's `id`; `other` for something of somebody
+`template` with `id`, `title` and `mine`; `module` with the custom module's `id` (what it keeps, or its gallery); `other` for something of somebody
 else's. Locked notes aren't in it: the app looks through those itself. Deleting is for good and doesn't ask: the app does
 that.
 
@@ -870,8 +877,8 @@ themselves are ordinary notes, so they keep syncing.
 
 Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
 (multipart `file`, and optionally `for` and `sure`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before
-the last update) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
-`hostApi`, entry, icon, permissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
+the last update, whose files go at once, also for pages that are open in it; installing the older zip again keeps them) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices, saved data and gallery). The zip holds `module.json` (id, name, version,
+`hostApi`, entry, icon, permissions, optionalPermissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
 types, file count and unpacked size are checked (422 with a sentence for the admin), and nothing in it runs on the server.
 Files go to `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
 version's files are missing, it has no `base`, Admin lists it with `files_missing`, and installing the same zip again
@@ -880,10 +887,11 @@ A package that may not be the one the admin means installs nothing until the sam
 answer is 409 `{"error", "code", "name", "version", "installed"}`: `other_module` (the zip holds another module than `for`,
 the id of the one being updated), `older` (than the version that runs) or `same_version` (as the one that runs; this one then
 takes its place, and data, choices and the version before stay). `name` and `version` are the zip's, `installed` is the
-version that runs of the module in the zip, or null. A name with translations comes with its `name_localized`.
+version that runs of the module in the zip, or null. With `older` and `same_version` come the module's `id` and what `runs`
+(`{"version", "name", "permissions"}`), whose name may be another one. A name with translations comes with its `name_localized`.
 
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
-version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
+version, `base` URL, entry, permissions, `optional`, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
 the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new
 blocks), `panel` and `note_action` (with a `title`); `settings` and `command` are accepted and not shown yet.
 `name`, `summary` and a slot's `title` and `template` may have translations next to them (`name_localized`:
@@ -896,7 +904,7 @@ zip's SHA-256, so a repaired package with the same version number has addresses 
 that are there now, with `no-store`. A version installed before addresses had a stamp has none in its folder's `module.json`
 and stays at `/<id>/<version>/`; server versions from before that serve every folder there, so going back is safe. Each page
 has a CSP that allows only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
-WebAssembly and workers from a `blob:` (not `eval`; a module with the `packages` permission may run scripts from a `blob:` too),
+WebAssembly and workers from a `blob:` (not `eval`; a module that has or may ask for the `packages` permission may run scripts from a `blob:` too),
 `frame-ancestors` = the web app (`FRONTEND_URL` and the https `CORS_ORIGINS`), `nosniff`,
 `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so their own scripts load cross-origin), no
 cookies. That keeps a module's mistakes in, not one that means harm: a module that may read notes can still pass them on
@@ -926,6 +934,13 @@ the module wants more than was listed (it was updated while they read), nothing 
 `consent_changed` with the fresh `modules`; web apps from before that send no `permissions`, and get it only when the last
 update changed what is asked. `{"allow": false}` takes it all back.
 
+What a module lists in `optionalPermissions` (any but `webhooks`, and no hosts; `custom.optional` in `/me`) isn't in that question:
+it runs without them and asks when someone wants the part that needs one. The same address takes that answer:
+`{"allow": true, "optional": [...]}` adds them to what was allowed, `{"allow": false, "optional": [...]}` takes just these back.
+`consent_changed` comes when the version that runs now doesn't list one of them, or needs a yes to something else first. A yes to
+what an update asks for keeps the optional ones it still lists; one that an update makes necessary is only asked of people who
+hadn't allowed it.
+
 **Saved data** (`storage.py`, permission `storage`): `storage.get`, `storage.list`, `storage.set` and `storage.delete` keep
 small JSON values by key in `module_data`, per person and module: 1,000 keys and `MODULE_STORAGE_KB` (1024) in all, then
 413 `storage_full` with `used` and `limit`. `storage.set` with the `updated_at` of what was read (or `null` for nothing) answers
@@ -941,11 +956,65 @@ file alone, and Settings › Storage names the module. What it no longer keeps g
 
 **Packages** (permission `packages`, for a module that makes modules): `POST /api/ext/<id>/packages` (multipart, `file`) reads a
 zip as an install does, keeps nothing and answers what it is: `{"result": {"id", "name", "version", "icon", "permissions",
-"slots", "files", "size", "installed", "code"}}`. `installed` is what runs here of that module, `{"version", "name",
-"permissions"}` or null, and `code` what installing it would ask about (`older`, `same_version`). What is wrong with it is a 422
+"optional", "slots", "files", "size", "installed", "code", "asked"}}`. `installed` is what runs here of that module, `{"version", "name",
+"permissions"}` or null, `code` what installing it would ask about (`older`, `same_version`), and `asked` what the person asked
+for of that module before (below), or null. What is wrong with it is a 422
 `bad_package` with a sentence. The web app shows this in a window of its own, in which the person saves the zip or, as an
 admin, installs it with the usual request: a module can do neither by itself. The pages of such a module may also run scripts
 from a `blob:`, to try what is being made in a frame inside the page, which has no origin and keeps to the same CSP.
+
+**Asking an admin** (`asked.py`): who is no admin sends the zip on, with a few `words` (up to 300 characters), and it waits in
+`MODULES_DIR/_asked/` until an admin installs or declines it. `module_asks` has one row per person and module. Asking again puts
+one with a new id in the place of the old one, so an admin never installs something else than what they looked at: the old id is
+404 `gone` then. Up to `MODULE_ASKS_PER_PERSON` (5) of one person wait, and with more than one these have
+`MODULE_ASKED_MB_PER_PERSON` (15) together (409 `too_many_asked`), and all zips that wait have
+`MODULE_ASKED_MB` (50) in all (409 `asked_full`); a version that isn't newer than the one that runs is 409 `older` or
+`same_version`. The same zip installed any other way answers the request too. Zips are deleted once it is decided, rows 90 days
+after that. Waiting zips are in the backups.
+`/api/auth/me` and signing in have the person's own ones, `"asked": [{"ask", "id", "name", "version", "state", "answer",
+"asked_at", "decided_at", "seen"}]` (`ask` is the request, `id` the module; `state` is `waiting`, `installed` or `declined`; the
+newest 20, left out when there are none), and for admins `asks_waiting`, how many wait (left out when none do). The module that
+offered it reads how they stand with `packages.asked`.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/api/ext/<id>/packages/ask` | multipart: `file`, `words` | `{"result": {"asked": ...}}`; what is wrong with the zip is a 422 `bad_package` |
+| DELETE | `/api/module-asks/<ask>` | | `{"asked": [...]}`: takes back one that waits, or a decided one off the list |
+| POST | `/api/module-asks/seen` | `{"asks": ["<ask>", ...]}` | `{"asked": [...]}`: the person was told how these were decided |
+| GET | `/api/admin/module-asks` | | `{"asked": [...]}`: the ones that wait, oldest first, each with `ask`, `by` (`{"id", "name"}`), `via`, `words`, `asked_at`, `file` (false when the zip is missing) and what the offer said about the zip |
+| POST | `/api/admin/module-asks/<ask>/install` | `{"sure"?, "on"?}` | 201 `{"installed", "modules", "asked"}`; 409 as for installing a zip, until `sure`; 410 `no_file`. `on`: switched on for the person who asked, and `available` when it was off for everyone |
+| POST | `/api/admin/module-asks/<ask>/decline` | `{"answer"?}` | `{"asked": [...]}` |
+
+**Trying one without installing it** (`tries.py`): `POST /api/admin/module-tries`, with the zip (multipart `file`) or
+`{"asked": "<ask>"}`, unpacks it to `MODULES_DIR/_try/<token>/` and answers 201 `{"info": {...}}`, what `custom` in the modules list
+has about an installed one, and its `id`. The web app opens it from `base` with made-up notes; nothing it does reaches the
+server. The token comes from the zip and `SECRET_KEY`, so the same zip has the same address and nobody can guess it. Its pages have
+the policy of a module, without the hosts that it asks for and the pictures in Notes, and with `sandbox`, so that they have no
+origin in a tab of their own either. A folder goes 2 hours after someone last started a try, or when 10 newer ones are there.
+Backups leave them out.
+
+**Gallery** (`gallery.py`, permission `gallery`): what people share in a module for others on this server to take a copy of, in
+`module_gallery`. Only that module's calls see it, and the server never looks into `card` (up to 6 KB, what the module draws
+it from in a list) and `content` (up to 300 KB, the thing itself): both are the module's own JSON.
+
+- `gallery.list` `{kind?, query?, mine?, sort?: "popular"|"new", limit? (24, up to 60), offset?}` → `{items, total}`, without
+  the content. Every word of `query` has to be in a title or a description, in whichever language. `gallery.get` `{id}` →
+  `{item}` with its content, `gallery.take` `{id}` → `{takes}` (one's own isn't counted), `gallery.remove` `{id}` for one's own.
+  When an admin hid that, its content goes, and its title, description and reports stay for admins: shared again under its key, it is
+  still hidden.
+- An item has `id`, `kind` (the module's own word), `title`, `description`, both `_localized` if they are, `languages`, `card`,
+  `author` (a name), `mine`, `takes`, `revision`, `size`, `made_with` (the module's version), `created_at`, `updated_at` and,
+  when an admin hid it, `hidden`: then only its author and admins see it.
+- Sharing and reporting can't be called by a module (`unknown_method`): the web app asks the person in a window of its own
+  and sends it. `POST /api/ext/<id>/gallery` `{id?, key?, kind, title, title_localized?, description?, description_localized?,
+  languages?, card?, content}` → `{"result": {"shared": {"id", "revision", "hidden"?}}}`; with the `id` of one's own it takes the place of
+  what is there, and takes, reports and hiding stay. `key` is the module's own name for it: what this person shared under the same
+  one is never there twice, also when the answer got lost the first time. `POST /api/ext/<id>/gallery/<item>/report` `{reason?}` →
+  `{"result": {"reported": true}}`.
+- Refused with 404 `gone`, 403 `not_yours`, 413 `too_big`, 409 `gallery_full` (50 items for each person and module, and
+  `MODULE_GALLERY_MB`, 100, for a module in all) and 429 `rate_limited` (20 shares a day for each person and module).
+- It stays while the module is off, and goes with the account of who shared it and with the module. Copies that others took are
+  theirs.
 
 **Note changes** (`app/note_events.py`): SQLAlchemy session events collect which notes a transaction created, changed or
 deleted, whoever did it (app, AI apps, modules, live editing). Listeners registered with `before_commit` run inside that
@@ -972,3 +1041,6 @@ transaction, ones with `after_commit` after it. Two use it:
 | GET | `/api/admin/modules/<id>/webhook` | | the webhook with `last_ok_at`, `last_error`, `last_error_at`, `waiting` and `secret` |
 | POST | `/api/admin/modules/<id>/webhook/secret` | | the same with a new secret; the old one stops working at once |
 | POST | `/api/admin/modules/<id>/webhook/test` | | sends `webhook.test` now: `{ok, error}` |
+| GET | `/api/admin/module-gallery?q=&reported=1&hidden=0&page=&per_page=` | | `{items, total, page, per_page}` of all modules, newest first: items as above with `hidden`, `module: {id, name, name_localized?}`, `report_count` and up to 20 `reports: [{user_id, reason, created_at}]`; `hidden=1` or `0`: only hidden ones, or none of them |
+| PATCH | `/api/admin/module-gallery/<item>` | `{hidden?, clear_reports?}` | the item |
+| DELETE | `/api/admin/module-gallery/<item>` | | `{ok}` |

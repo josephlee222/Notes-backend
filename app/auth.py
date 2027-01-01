@@ -8,6 +8,7 @@ from . import locked, modules
 from .accounts import delete_account
 from .extensions import db
 from .models import User, check_missing_user
+from .modules.custom import asked
 from .push import drop_subscriptions
 from .utils import (NAME_MAX, APIError, check_rate_limit, clear_attempts, default_quota, find_user,
                     login_required, record_attempt, record_sign_in, text_field, validate_password, validate_username)
@@ -89,7 +90,7 @@ def _me(user):
     d = user.to_dict()
     d["lock"], d["old_locks"] = locked.lock_of(user), locked.old_locks_of(user)
     d["modules"] = modules.as_list(user)
-    return d
+    return {**d, **asked.in_me(user)}
 
 
 @bp.get("/me")
