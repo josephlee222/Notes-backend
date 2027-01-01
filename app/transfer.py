@@ -1,7 +1,7 @@
 """Everything the server has of a person as a zip: notes as Markdown files, their files, and what custom modules keep.
 
 The web app makes its own exports (src/backup/), which can also hold locked notes, and its import reads both. What
-custom modules keep is only in this one."""
+custom modules keep, and what was shared in them, is only in this one."""
 import io
 import json
 import os
@@ -68,10 +68,13 @@ def export_notes(user):
             path = os.path.join(upload_dir, img.filename)
             if os.path.exists(path):
                 zf.write(path, f"images/{img.filename}")
-        # What custom modules keep for this person ({key: value} per module; not read back by an import).
-        from .modules.custom import storage
+        # What custom modules keep for this person ({key: value} per module), and what they shared in them (a list). Not
+        # read back by an import.
+        from .modules.custom import gallery, storage
         for module_id, data in storage.export(user.id).items():
             zf.writestr(f"modules/{module_id}.json", json.dumps(data, ensure_ascii=False, indent=2))
+        for module_id, items in gallery.export(user).items():
+            zf.writestr(f"modules/{module_id}.gallery.json", json.dumps(items, ensure_ascii=False, indent=2))
     buf.seek(0)
     stamp = utcnow().strftime("%Y%m%d-%H%M")
     return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=f"notes-export-{stamp}.zip")

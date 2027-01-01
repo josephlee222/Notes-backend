@@ -124,8 +124,8 @@ nothing goes in the first 30 days after this is turned on, and after a night wit
 days start again.
 
 - **In use** is a file whose name stands in any text in the database: notes of anyone (Trash included), old versions,
-  what is being typed live, comments, marketplace templates, what custom modules keep. A new table or column with text
-  counts by itself.
+  what is being typed live, comments, marketplace templates, what custom modules keep and what people share in them. A new
+  table or column with text counts by itself.
 - **Locked notes** can't be read by the server. The files of a person with a locked note or a locked old version are never
   deleted by themselves, nor are those of the people they share or have shared notes with.
 - An error ends the look with nothing deleted; it is tried again after an hour. Files with a name that isn't one the
@@ -535,7 +535,8 @@ the text and sizes of its pictures. Writes to a purged note are ignored.
 
 The web app makes its own exports (Settings, Export notes): those can hold locked notes that are unlocked, and pictures and
 files with links that work in other apps. Its import (Settings, Import notes) reads both. This one also has the files no note
-uses, and what custom modules keep (`modules/<id>.json`), which no import reads back.
+uses, what custom modules keep (`modules/<id>.json`) and what the person shared in them (`modules/<id>.gallery.json`), which no
+import reads back.
 
 ### Reminders (Web Push)
 
@@ -596,7 +597,7 @@ snoozed or removed since answers 409 `reminder_moved`, so the second of two devi
 has `used_in`, the places the person can be told about, and `delete_on`, the day an unused one will be deleted (null when
 it won't be). A place has a `type`: `note`, `comment` (on a note) or `history` (only a note's old versions still have it),
 with the note's `id`, `title`, `trashed` and `shared` (others can open it too: shared, by link or in a public notebook);
-`template` with `id`, `title` and `mine`; `module` with the custom module's `id`; `other` for something of somebody
+`template` with `id`, `title` and `mine`; `module` with the custom module's `id` (what it keeps, or its gallery); `other` for something of somebody
 else's. Locked notes aren't in it: the app looks through those itself. Deleting is for good and doesn't ask: the app does
 that.
 
@@ -870,7 +871,7 @@ themselves are ordinary notes, so they keep syncing.
 
 Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
 (multipart `file`, and optionally `for` and `sure`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before
-the last update) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
+the last update) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices, saved data and gallery). The zip holds `module.json` (id, name, version,
 `hostApi`, entry, icon, permissions, optionalPermissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
 types, file count and unpacked size are checked (422 with a sentence for the admin), and nothing in it runs on the server.
 Files go to `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
@@ -954,6 +955,26 @@ zip as an install does, keeps nothing and answers what it is: `{"result": {"id",
 admin, installs it with the usual request: a module can do neither by itself. The pages of such a module may also run scripts
 from a `blob:`, to try what is being made in a frame inside the page, which has no origin and keeps to the same CSP.
 
+**Gallery** (`gallery.py`, permission `gallery`): what people share in a module for others on this server to take a copy of, in
+`module_gallery`. Only that module's calls see it, and the server never looks into `card` (up to 6 KB, what the module draws
+it from in a list) and `content` (up to 300 KB, the thing itself): both are the module's own JSON.
+
+- `gallery.list` `{kind?, query?, mine?, sort?: "popular"|"new", limit? (24, up to 60), offset?}` → `{items, total}`, without
+  the content. Every word of `query` has to be in a title or a description, in whichever language. `gallery.get` `{id}` →
+  `{item}` with its content, `gallery.take` `{id}` → `{takes}` (one's own isn't counted), `gallery.remove` `{id}` for one's own.
+- An item has `id`, `kind` (the module's own word), `title`, `description`, both `_localized` if they are, `languages`, `card`,
+  `author` (a name), `mine`, `takes`, `revision`, `size`, `made_with` (the module's version), `created_at`, `updated_at` and,
+  when an admin hid it, `hidden`: then only its author and admins see it.
+- Sharing and reporting can't be called by a module (`unknown_method`): the web app asks the person in a window of its own
+  and sends it. `POST /api/ext/<id>/gallery` `{id?, kind, title, title_localized?, description?, description_localized?,
+  languages?, card?, content}` → `{"result": {"shared": {"id", "revision"}}}`; with the `id` of one's own it takes the place of
+  what is there, and takes, reports and hiding stay. `POST /api/ext/<id>/gallery/<item>/report` `{reason?}` →
+  `{"result": {"reported": true}}`.
+- Refused with 404 `gone`, 403 `not_yours`, 413 `too_big`, 409 `gallery_full` (50 items for each person and module, and
+  `MODULE_GALLERY_MB`, 100, for a module in all) and 429 `rate_limited` (20 shares a day for each person and module).
+- It stays while the module is off, and goes with the account of who shared it and with the module. Copies that others took are
+  theirs.
+
 **Note changes** (`app/note_events.py`): SQLAlchemy session events collect which notes a transaction created, changed or
 deleted, whoever did it (app, AI apps, modules, live editing). Listeners registered with `before_commit` run inside that
 transaction, ones with `after_commit` after it. Two use it:
@@ -979,3 +1000,6 @@ transaction, ones with `after_commit` after it. Two use it:
 | GET | `/api/admin/modules/<id>/webhook` | | the webhook with `last_ok_at`, `last_error`, `last_error_at`, `waiting` and `secret` |
 | POST | `/api/admin/modules/<id>/webhook/secret` | | the same with a new secret; the old one stops working at once |
 | POST | `/api/admin/modules/<id>/webhook/test` | | sends `webhook.test` now: `{ok, error}` |
+| GET | `/api/admin/module-gallery?q=&reported=1&hidden=0&page=&per_page=` | | `{items, total, page, per_page}` of all modules, newest first: items as above with `hidden`, `module: {id, name, name_localized?}`, `report_count` and up to 20 `reports: [{user_id, reason, created_at}]`; `hidden=1` or `0`: only hidden ones, or none of them |
+| PATCH | `/api/admin/module-gallery/<item>` | `{hidden?, clear_reports?}` | the item |
+| DELETE | `/api/admin/module-gallery/<item>` | | `{ok}` |

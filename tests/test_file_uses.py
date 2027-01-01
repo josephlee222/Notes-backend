@@ -8,8 +8,8 @@ from flask_migrate import downgrade, upgrade
 from app import backups, file_uses, restore, worker
 from app.extensions import db
 from app.live import _fresh_state
-from app.models import (AppSetting, Image, ModuleData, Note, NoteCollaborator, NoteComment, NoteLiveDoc, NoteVersion,
-                        User, iso, utcnow)
+from app.models import (AppSetting, Image, ModuleData, ModuleGalleryItem, Note, NoteCollaborator, NoteComment, NoteLiveDoc,
+                        NoteVersion, User, iso, utcnow)
 
 from .acting import restore_version
 from .test_file_kinds import picture
@@ -221,6 +221,17 @@ def in_what_a_module_keeps(client, h, up):
     return lambda: (ModuleData.query.delete(), db.session.commit())
 
 
+def put_in_a_gallery(name, content, hidden=False):
+    db.session.add(ModuleGalleryItem(module_id="maker", author_id=User.query.filter_by(username=name).one().id, kind="module",
+                                     title="Trips", content_json=content, size=len(content), made_with="1.0.0", hidden=hidden))
+    db.session.commit()
+
+
+def in_a_modules_gallery(client, h, up):
+    put_in_a_gallery("alice", f'{{"photo":"{up["filename"]}"}}')
+    return lambda: (ModuleGalleryItem.query.delete(), db.session.commit())
+
+
 def in_a_live_session(client, h, up):
     """Typed, and not copied into the note yet."""
     note = _note(client, h, content="x")
@@ -239,7 +250,7 @@ def in_a_live_session(client, h, up):
 
 
 PLACES = [in_the_note, in_trash, in_an_old_version, in_a_comment, in_a_template, in_somebody_elses_note,
-          in_what_a_module_keeps, in_a_live_session]
+          in_what_a_module_keeps, in_a_modules_gallery, in_a_live_session]
 
 
 @pytest.mark.parametrize("place", PLACES, ids=lambda f: f.__name__)
@@ -368,6 +379,19 @@ def test_where_each_file_is_used(app, client, user_h):
     # The plain list is as it was, with one more field.
     plain = client.get("/api/uploads", headers=user_h).get_json()
     assert list(plain) == ["images"] and set(plain["images"][0]) == set(a) and "ocr_text" in a and "used_in" not in a
+
+
+def test_files_in_a_modules_gallery(app, client, user_h):
+    """Other people's things count as well: everyone finds them there, as long as no admin hid them."""
+    _reg(client, "bob")
+    mine, bobs, hidden = (upload(client, user_h, picture("PNG"), f"{name}.png") for name in ("a", "b", "c"))
+    with app.app_context():
+        put_in_a_gallery("alice", text(mine), hidden=True)
+        put_in_a_gallery("bob", text(bobs))
+        put_in_a_gallery("bob", text(hidden), hidden=True)
+    for up in (mine, bobs):
+        assert used_in(client, user_h, up)["used_in"] == [{"type": "module", "id": "maker"}]
+    assert used_in(client, user_h, hidden)["used_in"] == [{"type": "other"}]
 
 
 def test_notes_that_others_can_open_are_marked(client, user_h):

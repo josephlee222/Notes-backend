@@ -25,6 +25,7 @@ Methods (the ones marked 2 came with host API 2, and so did the fields with a *)
   labels.list  labels.read  {} -> {labels: [{name, count}]}
   labels.rename 2 notes.write  {from, to} -> {changed}: on all the person's notes, with the labels under it
   storage.*    storage      small JSON values the module keeps for this person (storage.py)
+  gallery.*    gallery      what people share in the module for others to take a copy of (gallery.py)
 A picture isn't JSON, so it has an address of its own (permission uploads): POST /api/ext/<module id>/uploads, the file in
 the multipart field "file" -> {id, url, width, height, size, mime_type}. It is one of the person's files like those in their
 notes: it counts towards their quota, and is deleted some time after nothing uses it (file_uses.py; what the module keeps in
@@ -55,8 +56,9 @@ from ...models import ModuleAudit, ModuleGrant, Note, iso, prefetch_notes, utcno
 from ...services import notes as svc
 from ...services.plain import plain_snippet
 from ...utils import APIError, admin_required, login_required, parse_dt
-from . import storage, webhooks
+from . import gallery, storage, webhooks
 from .errors import RpcError
+from .params import _flag, _int, _text
 
 bp = Blueprint("module_rpc", __name__, url_prefix="/api")
 
@@ -209,29 +211,6 @@ def cover(content):
     return None
 
 
-def _int(params, key, default, lo, hi):
-    v = params.get(key, default)
-    if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
-        raise RpcError(f"\"{key}\" must be a whole number from {lo} to {hi}")
-    return v
-
-
-def _text(params, key, limit=None):
-    v = params.get(key)
-    if v is None:
-        return None
-    if not isinstance(v, str) or (limit and len(v) > limit):
-        raise RpcError(f"\"{key}\" must be text" + (f" of up to {limit} characters" if limit else ""))
-    return v
-
-
-def _flag(params, key):
-    v = params.get(key, False)
-    if not isinstance(v, bool):
-        raise RpcError(f"\"{key}\" must be true or false")
-    return v
-
-
 def _labels(v, key="tags"):
     if not isinstance(v, list) or not all(isinstance(t, str) for t in v):
         raise RpcError(f"\"{key}\" must be a list of labels")
@@ -363,6 +342,7 @@ METHODS = {
     "labels.list": (m_labels_list, "labels.read", "read"),
     "labels.rename": (m_labels_rename, "notes.write", "write"),
     **storage.METHODS,
+    **gallery.METHODS,
 }
 
 
@@ -455,6 +435,24 @@ def _look_at_package():
         raise RpcError(str(e), 422, code="bad_package") from None
 
 
+@bp.post("/ext/<module_id>/gallery")
+@login_required
+def share_in_gallery(user, module_id):
+    """Share something in the module's gallery, or share it again (gallery.share)."""
+    row = _package(user, module_id)
+    body = request.get_json(silent=True) or {}
+    return _run(user, row, "gallery.share", "gallery", "store", lambda ctx: gallery.share(user, body, ctx))
+
+
+@bp.post("/ext/<module_id>/gallery/<item_id>/report")
+@login_required
+def report_in_gallery(user, module_id, item_id):
+    """Tell the admins about something in the module's gallery (gallery.report)."""
+    row = _package(user, module_id)
+    body = request.get_json(silent=True) or {}
+    return _run(user, row, "gallery.report", "gallery", "store", lambda ctx: gallery.report(user, item_id, body, ctx))
+
+
 def _run(user, row, method, perm, kind, work):
     """The answer to a module's call, when the module may make it. work(ctx) does it. Every call is written down."""
     from . import optional
@@ -470,11 +468,11 @@ def _run(user, row, method, perm, kind, work):
     if why:
         _audit(user, module_id, row.version, method, kind, "limited")
         raise RpcError(why, 429, code="rate_limited")
-    ctx = {"module_id": module_id, "source": f"{row.name} (module)", "note_id": None, "count": 0}
+    ctx = {"module_id": module_id, "version": row.version, "source": f"{row.name} (module)", "note_id": None, "count": 0}
     try:
         result = work(ctx)
     except APIError as e:
-        _audit(user, module_id, row.version, method, kind, "conflict" if e.status == 409 else "error",
+        _audit(user, module_id, row.version, method, kind, {409: "conflict", 429: "limited"}.get(e.status, "error"),
                ctx["note_id"], ctx["count"])
         raise
     _audit(user, module_id, row.version, method, kind, "ok", ctx["note_id"], ctx["count"])
