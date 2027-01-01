@@ -9,7 +9,8 @@ permissions and forwards it here with the person's token:
 The server checks again, on its own: the module is installed and on for this person, the person agreed to the
 permission the method needs (else 403 code consent_needed), and the per-person limits (all calls are counted in each web
 process on its own, changes in the database). Every call is written to module_audit (ids and counts only). Consent is
-recorded with POST /api/modules/<id>/consent, for what the person was shown.
+recorded with POST /api/modules/<id>/consent, for what the person was shown: all that the module needs at once, and what is
+optional when it asks for it.
 
 Methods (the ones marked 2 came with host API 2, and so did the fields with a *):
   notes.list   notes.read   {query?, label?, nested*?, archived? (false), templates? (false), limit? (20, up to 200),
@@ -49,7 +50,7 @@ from flask import Blueprint, current_app, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from ... import tasks
-from ...extensions import db
+from ...extensions import db, write_lock
 from ...models import ModuleAudit, ModuleGrant, Note, iso, prefetch_notes, utcnow
 from ...services import notes as svc
 from ...services.plain import plain_snippet
@@ -456,8 +457,10 @@ def _look_at_package():
 
 def _run(user, row, method, perm, kind, work):
     """The answer to a module's call, when the module may make it. work(ctx) does it. Every call is written down."""
+    from . import optional
+
     module_id = row.module_id
-    if perm not in row.manifest["permissions"]:
+    if perm not in [*row.manifest["permissions"], *optional(row.manifest)]:
         _audit(user, module_id, row.version, method, kind, "denied")
         raise RpcError(f"{row.name} didn't ask for {perm} in its module.json", 403, code="not_declared")
     if perm not in granted(user.id, module_id):
@@ -478,34 +481,55 @@ def _run(user, row, method, perm, kind, work):
     return jsonify({"result": result})
 
 
+def _updated_meanwhile(user, row):
+    from .. import as_list
+
+    db.session.rollback()  # nothing is kept, and nobody has to wait for the list
+    raise RpcError(f"{row.name} was updated and asks for something else now. Reload the app to see what.", 409,
+                   code="consent_changed", modules=as_list(user))
+
+
 @bp.post("/modules/<module_id>/consent")
 @login_required
 def consent(user, module_id):
     """Agree to what the module asks for: {"allow": true, "permissions": [what the person was shown]}. When its active
     version asks for something that wasn't on the screen (it was updated meanwhile), nothing is granted: 409 code
-    consent_changed with the `modules` list as it is now, to ask again. {"allow": false} takes it all back."""
+    consent_changed with the `modules` list as it is now, to ask again. {"allow": false} takes it all back.
+
+    With "optional": [...] it is about these alone, which the module asked for while it was open: allowed as well, or taken
+    back. consent_changed here: the version that runs now doesn't have one of them, or needs a yes to all it asks for first."""
     from .. import as_list
-    from . import active_packages, asked_before, asks
+    from . import active_packages, asked_before, asks, optional
 
     row = active_packages().get(module_id)
     if row is None:
         raise RpcError("No such module", 404, code="no_module")
-    body = request.get_json(silent=True) or {}
-    allow = body.get("allow", True)
+    body = request.get_json(silent=True)
+    body = body if isinstance(body, dict) else {}
+    allow, later = body.get("allow", True), body.get("optional")
     if not isinstance(allow, bool):
         raise RpcError("Send {\"allow\": true|false}")
-    if allow:
+    if later is not None and not (isinstance(later, list) and later and all(isinstance(p, str) for p in later)):
+        raise RpcError("\"optional\" must be a list of what the person was asked for")
+    write_lock()  # two of these at once would otherwise both start from what was allowed before
+    have, wanted, extra = set(granted(user.id, module_id)), asks(row.manifest), optional(row.manifest)
+    if later is not None:
+        if not allow:
+            grant(user, module_id, have.difference(later), row.version)
+        elif have.issuperset(wanted) and {*wanted, *extra}.issuperset(later):
+            grant(user, module_id, [*wanted, *have.intersection(extra), *later], row.version)
+        else:
+            _updated_meanwhile(user, row)
+    elif allow:
         shown = body.get("permissions")
         if shown is None:
             # A web app from before it said what it showed. Its list may be from before the last update.
             shown = asked_before(module_id, row.manifest)
         if not isinstance(shown, list) or not all(isinstance(p, str) for p in shown):
             raise RpcError("\"permissions\" must be a list of what the person was shown")
-        wanted = asks(row.manifest)
-        if not {*granted(user.id, module_id), *shown}.issuperset(wanted):
-            raise RpcError(f"{row.name} was updated and asks for something new. Reload the app to see what.", 409,
-                           code="consent_changed", modules=as_list(user))
-        grant(user, module_id, wanted, row.version)
+        if not {*have, *shown}.issuperset(wanted):
+            _updated_meanwhile(user, row)
+        grant(user, module_id, [*wanted, *have.intersection(extra)], row.version)
     else:
         ModuleGrant.query.filter_by(user_id=user.id, module_id=module_id).delete()
         db.session.commit()

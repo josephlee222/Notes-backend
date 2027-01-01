@@ -871,7 +871,7 @@ themselves are ordinary notes, so they keep syncing.
 Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
 (multipart `file`, and optionally `for` and `sure`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before
 the last update) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices and saved data). The zip holds `module.json` (id, name, version,
-`hostApi`, entry, icon, permissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
+`hostApi`, entry, icon, permissions, optionalPermissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
 types, file count and unpacked size are checked (422 with a sentence for the admin), and nothing in it runs on the server.
 Files go to `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
 version's files are missing, it has no `base`, Admin lists it with `files_missing`, and installing the same zip again
@@ -883,7 +883,7 @@ takes its place, and data, choices and the version before stay). `name` and `ver
 version that runs of the module in the zip, or null. A name with translations comes with its `name_localized`.
 
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
-version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
+version, `base` URL, entry, permissions, `optional`, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
 the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new
 blocks), `panel` and `note_action` (with a `title`); `settings` and `command` are accepted and not shown yet.
 `name`, `summary` and a slot's `title` and `template` may have translations next to them (`name_localized`:
@@ -896,7 +896,7 @@ zip's SHA-256, so a repaired package with the same version number has addresses 
 that are there now, with `no-store`. A version installed before addresses had a stamp has none in its folder's `module.json`
 and stays at `/<id>/<version>/`; server versions from before that serve every folder there, so going back is safe. Each page
 has a CSP that allows only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
-WebAssembly and workers from a `blob:` (not `eval`; a module with the `packages` permission may run scripts from a `blob:` too),
+WebAssembly and workers from a `blob:` (not `eval`; a module that has or may ask for the `packages` permission may run scripts from a `blob:` too),
 `frame-ancestors` = the web app (`FRONTEND_URL` and the https `CORS_ORIGINS`), `nosniff`,
 `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so their own scripts load cross-origin), no
 cookies. That keeps a module's mistakes in, not one that means harm: a module that may read notes can still pass them on
@@ -926,6 +926,13 @@ the module wants more than was listed (it was updated while they read), nothing 
 `consent_changed` with the fresh `modules`; web apps from before that send no `permissions`, and get it only when the last
 update changed what is asked. `{"allow": false}` takes it all back.
 
+What a module lists in `optionalPermissions` (any but `webhooks`, and no hosts; `custom.optional` in `/me`) isn't in that question:
+it runs without them and asks when someone wants the part that needs one. The same address takes that answer:
+`{"allow": true, "optional": [...]}` adds them to what was allowed, `{"allow": false, "optional": [...]}` takes just these back.
+`consent_changed` comes when the version that runs now doesn't list one of them, or needs a yes to something else first. A yes to
+what an update asks for keeps the optional ones it still lists; one that an update makes necessary is only asked of people who
+hadn't allowed it.
+
 **Saved data** (`storage.py`, permission `storage`): `storage.get`, `storage.list`, `storage.set` and `storage.delete` keep
 small JSON values by key in `module_data`, per person and module: 1,000 keys and `MODULE_STORAGE_KB` (1024) in all, then
 413 `storage_full` with `used` and `limit`. `storage.set` with the `updated_at` of what was read (or `null` for nothing) answers
@@ -941,7 +948,7 @@ file alone, and Settings › Storage names the module. What it no longer keeps g
 
 **Packages** (permission `packages`, for a module that makes modules): `POST /api/ext/<id>/packages` (multipart, `file`) reads a
 zip as an install does, keeps nothing and answers what it is: `{"result": {"id", "name", "version", "icon", "permissions",
-"slots", "files", "size", "installed", "code"}}`. `installed` is what runs here of that module, `{"version", "name",
+"optional", "slots", "files", "size", "installed", "code"}}`. `installed` is what runs here of that module, `{"version", "name",
 "permissions"}` or null, and `code` what installing it would ask about (`older`, `same_version`). What is wrong with it is a 422
 `bad_package` with a sentence. The web app shows this in a window of its own, in which the person saves the zip or, as an
 admin, installs it with the usual request: a module can do neither by itself. The pages of such a module may also run scripts
