@@ -216,7 +216,7 @@ def test_limits(app, client, user_h, bob_h, maker, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gallery, "MAX_ITEMS", 2)
     shared(client, user_h)
     full = share(client, user_h)
-    assert full.status_code == 409 and full.get_json()["code"] == "gallery_full" and "2 things" in full.get_json()["error"]
+    assert full.status_code == 409 and full.get_json()["code"] == "gallery_full" and "Remove one" in full.get_json()["error"]
     assert share(client, user_h, id=item).status_code == 200 and share(client, bob_h).status_code == 200
 
     # So many times a day (four so far), each person for themselves.

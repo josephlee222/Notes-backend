@@ -144,7 +144,7 @@ def test_how_much_may_wait(client, admin_h, user_h, bob_h, app):  # noqa: F811
     asked(client, user_h, package(manifest(id="tea")))
     r = ask(client, user_h, package(manifest(id="rice")))
     assert (r.status_code, r.get_json()["code"]) == (409, "too_many_asked")
-    assert r.get_json()["error"] == "You have 2 modules waiting. Take one back first."
+    assert r.get_json()["error"] == "Too many requests. Take one back first."
     asked(client, user_h, water("1.0.1"))  # in the place of one of them
     asked(client, bob_h)
     with app.app_context():

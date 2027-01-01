@@ -79,7 +79,7 @@ def _view(item, user):
 def _find(user, module_id, item_id):
     """One of this module's that this person may see."""
     if not isinstance(item_id, str) or not item_id:
-        raise RpcError("\"id\" must be the id of something in the gallery")
+        raise RpcError("\"id\" must be one from the gallery")
     item = db.session.get(ModuleGalleryItem, item_id)
     if item is None or item.module_id != module_id or item.hidden and item.author_id != user.id and not user.is_admin:
         raise _gone()
@@ -89,12 +89,12 @@ def _find(user, module_id, item_id):
 def _own(user, module_id, item_id):
     item = _find(user, module_id, item_id)
     if item.author_id != user.id:
-        raise RpcError("Only the person who shared this can change it", 403, code="not_yours")
+        raise RpcError("Only its author can change it", 403, code="not_yours")
     return item
 
 
 def _gone():
-    return RpcError("This isn't shared any more", 404, code="gone")
+    return RpcError("No longer shared", 404, code="gone")
 
 
 def export(user):
@@ -170,8 +170,7 @@ def _said(body, key, limit):
 
     texts = body.get(f"{key}_localized") or {}
     if not isinstance(texts, dict) or len(texts) > MAX_LANGUAGES or not all(map(TAG_RE.fullmatch, texts)):
-        raise RpcError(f"\"{key}_localized\" must hold a text for each language, like {{\"ja\": \"...\"}}, for up to "
-                       f"{MAX_LANGUAGES} of them")
+        raise RpcError(f"\"{key}_localized\" must hold up to {MAX_LANGUAGES} texts, like {{\"ja\": \"...\"}}")
     texts = {tag: check(text, f"\"{tag}\" in \"{key}_localized\"") for tag, text in texts.items()}
     texts = {tag: text for tag, text in texts.items() if text}
     return {key: check(body.get(key) or "", f"\"{key}\""), **({f"{key}_localized": texts} if texts else {})}
@@ -204,19 +203,18 @@ def share(user, body, ctx):
     title, description = _said(body, "title", MAX_TITLE), _said(body, "description", MAX_DESCRIPTION)
     title["title"] = " ".join(title["title"].split())
     if not title["title"]:
-        raise RpcError("It needs a title")
+        raise RpcError("Add a title")
     kind = body.get("kind")
     if not isinstance(kind, str) or not KIND_RE.fullmatch(kind):
-        raise RpcError("\"kind\" must be a word of up to 20 lower case letters, digits or dashes, starting with a letter")
+        raise RpcError("\"kind\" must be up to 20 of a-z, 0-9 and -, starting with a letter")
     languages = _languages(body.get("languages"))
     card = body.get("card")
     if card is not None and not isinstance(card, dict):
         raise RpcError("\"card\" must be an object")
     if body.get("content") is None:
-        raise RpcError("Send the \"content\" to share")
+        raise RpcError("\"content\" is missing")
     card, card_size = _json(card or {}, "card", MAX_CARD_KB, f"\"card\" can have up to {MAX_CARD_KB} KB")
-    content, size = _json(body["content"], "content", MAX_CONTENT_KB,
-                          f"This is too large to share: the limit is {MAX_CONTENT_KB} KB")
+    content, size = _json(body["content"], "content", MAX_CONTENT_KB, f"Too large: the limit is {MAX_CONTENT_KB} KB")
     size += card_size
     texts = [t for said in (title, description) for v in said.values() for t in (v.values() if isinstance(v, dict) else [v])]
 
@@ -246,13 +244,13 @@ def _check_room(user, module_id, item, size):
         ModuleAudit.user_id == user.id, ModuleAudit.module_id == module_id, ModuleAudit.method == "gallery.share",
         ModuleAudit.outcome == "ok", ModuleAudit.created_at > utcnow() - timedelta(days=1)).count()
     if today >= SHARES_A_DAY:
-        raise RpcError(f"You can share up to {SHARES_A_DAY} times a day. Try again tomorrow.", 429, code="rate_limited")
+        raise RpcError(f"You can only share {SHARES_A_DAY} times a day", 429, code="rate_limited")
     there = ModuleGalleryItem.query.filter_by(module_id=module_id)
     if item is None and there.filter_by(author_id=user.id).count() >= MAX_ITEMS:
-        raise RpcError(f"You share {MAX_ITEMS} things here already. Stop sharing one of them first.", 409, code="gallery_full")
+        raise RpcError("Too many shared here. Remove one first.", 409, code="gallery_full")
     used = there.with_entities(db.func.coalesce(db.func.sum(ModuleGalleryItem.size), 0)).scalar()
     if used - (item.size if item else 0) + size > current_app.config["MODULE_GALLERY_MB"] * 1024 * 1024:
-        raise RpcError("There is no room for more here. Ask an admin to look at what is shared.", 409, code="gallery_full")
+        raise RpcError("The gallery is full. Tell an admin.", 409, code="gallery_full")
 
 
 def report(user, item_id, body, ctx):

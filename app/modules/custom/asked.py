@@ -144,19 +144,18 @@ def add(user, via, data, words, builtin_ids):
     about = look_at(data, builtin_ids)
     code, runs = about.pop("code"), about.pop("installed")  # (worked out again for each list)
     if code:
-        raise RpcError(f"{runs['name']} {runs['version']} is installed already, and this one isn't newer", 409, code=code)
+        raise RpcError(f"{runs['name']} is already installed", 409, code=code)
     row = ModuleAsk(id=new_id(), user_id=user.id, via=via, module_id=about["id"], version=about["version"],
                     names_json=json.dumps({k: about[k] for k in ("name", "name_localized") if k in about}),
                     sha256=hashlib.sha256(data).hexdigest(), size=len(data), words=words, about_json=json.dumps(about))
     with _one_at_a_time():
         others = ModuleAsk.query.filter(db.or_(ModuleAsk.user_id != row.user_id, ModuleAsk.module_id != row.module_id),
                                         ModuleAsk.state == "waiting")
-        most, room = current_app.config["MODULE_ASKS_PER_PERSON"], current_app.config["MODULE_ASKED_MB"] * 1024 * 1024
-        if others.filter_by(user_id=row.user_id).count() >= most:
-            raise RpcError(f"You have {most} modules waiting. Take one back first.", 409, code="too_many_asked")
+        room = current_app.config["MODULE_ASKED_MB"] * 1024 * 1024
+        if others.filter_by(user_id=row.user_id).count() >= current_app.config["MODULE_ASKS_PER_PERSON"]:
+            raise RpcError("Too many requests. Take one back first.", 409, code="too_many_asked")
         if (others.with_entities(db.func.sum(ModuleAsk.size)).scalar() or 0) + row.size > room:
-            raise RpcError("There's no room for more just now. Ask an admin to look at what is waiting.", 409,
-                           code="asked_full")
+            raise RpcError("No room for more requests. Tell an admin.", 409, code="asked_full")
         os.makedirs(folder(), exist_ok=True)
         write_upload(io.BytesIO(data), zip_path(row.id))
         try:
@@ -205,7 +204,7 @@ def seen(user):
 # ---- Deciding --------------------------------------------------------------------------------------------------------
 
 def _gone():
-    return RpcError("This request isn't waiting any more", 404, code="gone")
+    return RpcError("This request has changed", 404, code="gone")
 
 
 def _waiting(ask_id):

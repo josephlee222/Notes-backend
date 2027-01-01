@@ -508,8 +508,7 @@ def _updated_meanwhile(user, row):
     from .. import as_list
 
     db.session.rollback()  # nothing is kept, and nobody has to wait for the list
-    raise RpcError(f"{row.name} was updated and asks for something else now. Reload the app to see what.", 409,
-                   code="consent_changed", modules=as_list(user))
+    raise RpcError(f"{row.name} was updated. Reload the app.", 409, code="consent_changed", modules=as_list(user))
 
 
 @bp.post("/modules/<module_id>/consent")
@@ -533,7 +532,7 @@ def consent(user, module_id):
     if not isinstance(allow, bool):
         raise RpcError("Send {\"allow\": true|false}")
     if later is not None and not (isinstance(later, list) and later and all(isinstance(p, str) for p in later)):
-        raise RpcError("\"optional\" must be a list of what the person was asked for")
+        raise RpcError("\"optional\" must be a list of permissions")
     write_lock()  # two of these at once would otherwise both start from what was allowed before
     have, wanted, extra = set(granted(user.id, module_id)), asks(row.manifest), optional(row.manifest)
     if later is not None:
