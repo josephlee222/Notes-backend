@@ -768,6 +768,33 @@ class ModuleDelivery(db.Model):
     attempts = db.Column(db.Integer, nullable=False, default=0)
 
 
+class ModuleAsk(db.Model):
+    """What someone asked an admin to install (app/modules/custom/asked.py). One row per person and module: asking again makes
+    a new one in its place, with an id of its own. The zip of one that waits is MODULES_DIR/_asked/<id>.zip."""
+    __tablename__ = "module_asks"
+    __table_args__ = (db.UniqueConstraint("user_id", "module_id", name="uq_module_ask"),)
+
+    id = db.Column(db.String(36), primary_key=True, default=new_id)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    via = db.Column(db.String(40), nullable=False)  # the module that offered it
+    module_id = db.Column(db.String(40), nullable=False)
+    version = db.Column(db.String(40), nullable=False)
+    names_json = db.Column("names", db.Text, nullable=False)  # {name, name_localized?} as in its module.json
+    sha256 = db.Column(db.String(64), nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    words = db.Column(db.String(300), nullable=False, default="")  # what the person wrote
+    # What is in the zip, as look_at() said it then, so that a list of them reads no zips (with a picture: up to 180 KB).
+    about_json = db.deferred(db.Column("about", db.Text, nullable=False))
+    state = db.Column(db.String(10), nullable=False, default="waiting", index=True)  # waiting | installed | declined
+    answer = db.Column(db.String(300), nullable=False, default="")  # what the admin wrote
+    asked_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    decided_at = db.Column(db.DateTime, nullable=True)
+    decided_by = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    seen_at = db.Column(db.DateTime, nullable=True)  # when the person was told how it was decided
+
+    user = db.relationship("User", foreign_keys=[user_id])
+
+
 class OAuthClient(db.Model):
     """An OAuth client: registered through DCR, or identified by a Client ID Metadata Document URL."""
     __tablename__ = "oauth_clients"
