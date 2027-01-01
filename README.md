@@ -880,12 +880,14 @@ A package that may not be the one the admin means installs nothing until the sam
 answer is 409 `{"error", "code", "name", "version", "installed"}`: `other_module` (the zip holds another module than `for`,
 the id of the one being updated), `older` (than the version that runs) or `same_version` (as the one that runs; this one then
 takes its place, and data, choices and the version before stay). `name` and `version` are the zip's, `installed` is the
-version that runs of the module in the zip, or null.
+version that runs of the module in the zip, or null. A name with translations comes with its `name_localized`.
 
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
 version, `base` URL, entry, permissions, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
 the web app shows it: `page`, `codeblock` (one fenced `language`, with an optional `title` and `template` for new
 blocks), `panel` and `note_action` (with a `title`); `settings` and `command` are accepted and not shown yet.
+`name`, `summary` and a slot's `title` and `template` may have translations next to them (`name_localized`:
+`{"ja": "...", "zh-Hant": "..."}`, and so on); all of them are sent, and the web app shows the one in its language.
 
 `app/modules/custom/ext_host.py` serves the files on their own origin, `MODULES_EXT_ORIGIN` (production
 `https://notes-ext.cat2.link`, one more domain of this app): `/<id>/<version>/<stamp>/<file>`. The stamp is the start of the
