@@ -479,7 +479,8 @@ def report_in_gallery(user, module_id, item_id):
 
 
 def _run(user, row, method, perm, kind, work):
-    """The answer to a module's call, when the module may make it. work(ctx) does it. Every call is written down."""
+    """The answer to a module's call, when the module may make it. work(ctx) does it. Every call is written down: here, unless
+    work() did so itself (ctx["audited"])."""
     from . import optional
 
     module_id = row.module_id
@@ -493,14 +494,16 @@ def _run(user, row, method, perm, kind, work):
     if why:
         _audit(user, module_id, row.version, method, kind, "limited")
         raise RpcError(why, 429, code="rate_limited")
-    ctx = {"module_id": module_id, "version": row.version, "source": f"{row.name} (module)", "note_id": None, "count": 0}
+    ctx = {"module_id": module_id, "version": row.version, "source": f"{row.name} (module)", "note_id": None, "count": 0,
+           "audited": False}
     try:
         result = work(ctx)
     except APIError as e:
         _audit(user, module_id, row.version, method, kind, {409: "conflict", 429: "limited"}.get(e.status, "error"),
                ctx["note_id"], ctx["count"])
         raise
-    _audit(user, module_id, row.version, method, kind, "ok", ctx["note_id"], ctx["count"])
+    if not ctx["audited"]:
+        _audit(user, module_id, row.version, method, kind, "ok", ctx["note_id"], ctx["count"])
     return jsonify({"result": result})
 
 

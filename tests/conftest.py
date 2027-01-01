@@ -1,4 +1,6 @@
 import os
+import sqlite3
+from contextlib import closing, contextmanager
 
 import pytest
 
@@ -38,6 +40,31 @@ def login(client, username, password):
     r = client.post("/api/auth/login", json={"username": username, "password": password})
     assert r.status_code == 200, r.get_json()
     return {"Authorization": f"Bearer {r.get_json()['token']}"}
+
+
+@pytest.fixture
+def at_once(app, monkeypatch):
+    """with at_once(where, "name", sql) as came: each time right after this function of `where`, somebody else runs this
+    statement. came: how that went each time, "done", or "waits" when it has to wait for who is at it."""
+    @contextmanager
+    def start(where, name, sql):
+        work, came = getattr(where, name), []
+
+        def both(*args, **kw):
+            out = work(*args, **kw)
+            with closing(sqlite3.connect(app.config["SQLALCHEMY_DATABASE_URI"].removeprefix("sqlite:///"), timeout=0)) as other:
+                other.execute("PRAGMA foreign_keys=ON")
+                try:
+                    with other:
+                        other.execute(sql)
+                    came.append("done")
+                except sqlite3.OperationalError:
+                    came.append("waits")
+            return out
+        with monkeypatch.context() as m:
+            m.setattr(where, name, both)
+            yield came
+    return start
 
 
 @pytest.fixture

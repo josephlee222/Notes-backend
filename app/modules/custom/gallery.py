@@ -76,11 +76,11 @@ def _view(item, user):
     }
 
 
-def _find(user, module_id, item_id):
+def _find(user, module_id, item_id, *options):
     """One of this module's that this person may see."""
     if not isinstance(item_id, str) or not item_id:
         raise RpcError("\"id\" must be one from the gallery")
-    item = db.session.get(ModuleGalleryItem, item_id)
+    item = db.session.get(ModuleGalleryItem, item_id, options=options)
     if item is None or item.module_id != module_id or item.hidden and item.author_id != user.id and not user.is_admin:
         raise _gone()
     return item
@@ -128,7 +128,9 @@ def m_list(user, p, ctx):
 
 
 def m_get(user, p, ctx):
-    item = _find(user, ctx["module_id"], p.get("id"))
+    # (All of it at once: it may be deleted at this very moment.)
+    item = _find(user, ctx["module_id"], p.get("id"), db.joinedload(ModuleGalleryItem.author),
+                 db.undefer(ModuleGalleryItem.content_json))
     ctx["count"] = 1
     return {"item": {**_view(item, user), "content": json.loads(item.content_json)}}
 
@@ -233,9 +235,14 @@ def share(user, body, ctx):
     item.search = "\n".join(folded(t) for t in texts if t)
     item.card_json, item.content_json, item.size = card, content, size
     item.made_with, item.updated_at = ctx["version"], now
+    # Written down together with the item, so that the next one counts it (_check_room).
+    db.session.add(ModuleAudit(user_id=user.id, module_id=mid, version=ctx["version"], method="gallery.share", kind="store",
+                               outcome="ok", count=1))
+    ctx["audited"] = True
+    db.session.flush()
+    shared = {"id": item.id, "revision": item.revision}  # (once it is saved, it may be deleted)
     db.session.commit()
-    ctx["count"] = 1
-    return {"shared": {"id": item.id, "revision": item.revision}}
+    return {"shared": shared}
 
 
 def _check_room(user, module_id, item, size):
@@ -316,14 +323,16 @@ def admin_list(admin):
 def admin_update(admin, item_id):
     """Hide it from everyone but its author and admins, or show it again ({"hidden": true|false}); dismiss what people
     reported ({"clear_reports": true}). Both can come together."""
-    item = _for_admin(item_id)
     data = request.get_json(silent=True) or {}
+    write_lock()  # so that nobody deletes it before this is saved
+    item = _for_admin(item_id)
     if "hidden" in data:
         item.hidden = _flag(data, "hidden")
     if _flag(data, "clear_reports"):
         item.reports = []
+    now = _admin_view(item, admin, _names())
     db.session.commit()
-    return jsonify(_admin_view(item, admin, _names()))
+    return jsonify(now)
 
 
 @bp.delete("/admin/module-gallery/<item_id>")

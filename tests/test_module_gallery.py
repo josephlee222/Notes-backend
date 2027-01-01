@@ -231,6 +231,35 @@ def test_limits(app, client, user_h, bob_h, maker, monkeypatch):  # noqa: F811
     assert share(client, user_h, id=item).status_code == 200
 
 
+def test_the_limit_holds_for_many_at_once(app, client, user_h, maker, monkeypatch):  # noqa: F811
+    """What was shared counts from the moment it is there, not only once the call is written down after it."""
+    monkeypatch.setattr(gallery, "SHARES_A_DAY", 2)
+    shared(client, user_h)
+    with app.app_context():
+        assert ModuleAudit.query.filter_by(method="gallery.share", outcome="ok", kind="store", count=1).count() == 1  # (once)
+    monkeypatch.setattr(rpc, "_audit", lambda *_: None)
+    shared(client, user_h)
+    assert share(client, user_h).status_code == 429
+
+
+def test_deleted_at_the_same_moment(client, admin_h, user_h, bob_h, maker, at_once):
+    gone = "DELETE FROM module_gallery"
+    item = shared(client, user_h)
+    with at_once(gallery, "_find", gone) as came:  # it was read whole
+        assert ask(client, bob_h, "get", id=item)["item"]["content"] == WATER["content"] and came == ["done"]
+    item = shared(client, user_h)
+    with at_once(gallery, "_for_admin", gone) as came:  # who deletes it waits until it is hidden
+        r = client.patch(f"{ADMIN}/{item}", headers=admin_h, json={"hidden": True, "clear_reports": True})
+        assert r.status_code == 200 and came == ["waits"]
+    with at_once(db.session, "commit", f"{gone} WHERE hidden"):
+        r = client.patch(f"{ADMIN}/{item}", headers=admin_h, json={"hidden": True})
+        assert r.status_code == 200 and r.get_json()["hidden"] is True and r.get_json()["title"] == "Water"
+    with at_once(db.session, "commit", gone):
+        r = share(client, user_h)
+        assert r.status_code == 200 and r.get_json()["result"]["shared"]["revision"] == 1
+    assert ask(client, bob_h, "list")["total"] == 0
+
+
 def test_reports_and_what_an_admin_does(client, admin_h, user_h, bob_h, maker):
     bad, good = shared(client, user_h, title="Bad"), shared(client, user_h, title="Good")
 
