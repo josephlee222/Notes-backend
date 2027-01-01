@@ -168,6 +168,8 @@ and start the older image right after: a restart of the new one migrates up agai
 From `c8f2a5d9e3b7` to `f3b8d1c6a2e7` only since when each file has been unused is lost.
 From `d7b3e9a1f5c2` (`flask db downgrade c8f2a5d9e3b7`) every reminder that repeats rings once more, at its next time, and
 stops repeating: only the rules are lost.
+From `b9d2f4a6c8e1`, which has tables of custom modules only (`flask db downgrade a8f1c3e5b7d9`), what people asked an admin to
+install and all that they shared in modules' galleries is deleted.
 
 ## Deploy (Coolify)
 
