@@ -783,14 +783,15 @@ class ModuleAsk(db.Model):
     sha256 = db.Column(db.String(64), nullable=False)
     size = db.Column(db.Integer, nullable=False)
     words = db.Column(db.String(300), nullable=False, default="")  # what the person wrote
-    # What is in the zip, as look_at() said it then, so that a list of them reads no zips (with a picture: up to 180 KB).
-    about_json = db.deferred(db.Column("about", db.Text, nullable=False))
     state = db.Column(db.String(10), nullable=False, default="waiting", index=True)  # waiting | installed | declined
     answer = db.Column(db.String(300), nullable=False, default="")  # what the admin wrote
     asked_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     decided_at = db.Column(db.DateTime, nullable=True)
     decided_by = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     seen_at = db.Column(db.DateTime, nullable=True)  # when the person was told how it was decided
+    # What is in the zip, as look_at() said it then, so that a list of them reads no zips. With a picture it can be 180 KB: it
+    # comes last in the row, so that what /api/auth/me reads is found without going through it.
+    about_json = db.deferred(db.Column("about", db.Text, nullable=False))
 
     user = db.relationship("User", foreign_keys=[user_id])
 

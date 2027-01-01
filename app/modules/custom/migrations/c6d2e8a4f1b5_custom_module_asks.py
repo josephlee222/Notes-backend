@@ -24,13 +24,13 @@ def upgrade():
         sa.Column("sha256", sa.String(64), nullable=False),
         sa.Column("size", sa.Integer(), nullable=False),
         sa.Column("words", sa.String(300), nullable=False),
-        sa.Column("about", sa.Text(), nullable=False),
         sa.Column("state", sa.String(10), nullable=False),
         sa.Column("answer", sa.String(300), nullable=False),
         sa.Column("asked_at", sa.DateTime(), nullable=False),
         sa.Column("decided_at", sa.DateTime(), nullable=True),
         sa.Column("decided_by", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("seen_at", sa.DateTime(), nullable=True),
+        sa.Column("about", sa.Text(), nullable=False),
         sa.UniqueConstraint("user_id", "module_id", name="uq_module_ask"),
     )
     op.create_index("ix_module_asks_state", "module_asks", ["state"])
