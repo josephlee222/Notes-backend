@@ -161,15 +161,19 @@ The container runs `flask db upgrade heads` (every branch) on every start; plain
 "multiple heads". Each revision is one transaction (`migrations/env.py`): one that is interrupted leaves nothing behind and
 runs again at the next start. To undo one branch: `flask db downgrade <id>@-1`.
 
-An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, make a
-backup, run the downgrade in the running **new** container (`flask db downgrade <the older image's newest core revision>`)
-and start the older image right after: a restart of the new one migrates up again. Going back from `e4a7c2f9d1b6` to
-`c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks; the notes stay.
+An older image doesn't start on a database that a newer one has moved on ("Can't locate revision"). To go back, have the older
+image ready, make a backup, run the downgrade in the running **new** container and start the older image at once: until it runs,
+the new one may miss tables that it reads at every sign-in, and a restart of it migrates up again. The downgrade is
+`flask db downgrade <the older image's newest revision>` for each branch that has moved on: that of the core does nothing for the
+tables of a module.
+
+Going back from `e4a7c2f9d1b6` to `c5e1a7d3f9b0` deletes the encrypted history of locked notes and the stored earlier locks;
+the notes stay.
 From `c8f2a5d9e3b7` to `f3b8d1c6a2e7` only since when each file has been unused is lost.
 From `d7b3e9a1f5c2` (`flask db downgrade c8f2a5d9e3b7`) every reminder that repeats rings once more, at its next time, and
 stops repeating: only the rules are lost.
 From `b9d2f4a6c8e1`, which has tables of custom modules only (`flask db downgrade a8f1c3e5b7d9`), what people asked an admin to
-install and all that they shared in modules' galleries is deleted.
+install and all that they shared in modules' galleries is deleted. Nobody can sign in from then until the older image runs.
 
 ## Deploy (Coolify)
 
@@ -873,7 +877,7 @@ themselves are ordinary notes, so they keep syncing.
 
 Admins install modules made outside the app from a zip (`app/modules/custom`): `POST /api/admin/modules/packages`
 (multipart `file`, and optionally `for` and `sure`), `POST /api/admin/modules/packages/<id>/undo` (back to the version before
-the last update) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices, saved data and gallery). The zip holds `module.json` (id, name, version,
+the last update, whose files go at once, also for pages that are open in it; installing the older zip again keeps them) and `DELETE /api/admin/modules/packages/<id>` (files, policy, choices, saved data and gallery). The zip holds `module.json` (id, name, version,
 `hostApi`, entry, icon, permissions, optionalPermissions, slots, network, webhook; see the module's docstring) and static files; paths, links, file
 types, file count and unpacked size are checked (422 with a sentence for the admin), and nothing in it runs on the server.
 Files go to `MODULES_DIR/<id>/<version>/` (default `DATA_DIR/modules`) and the version before the newest is kept. If an installed
