@@ -44,7 +44,7 @@ from flask import current_app
 
 from ...extensions import db
 from ...models import ModuleData, ModuleGalleryItem, ModuleGrant, ModulePackage, ModulePolicy, UserModule, utcnow
-from . import asked, webhooks
+from . import asked, tries, webhooks
 
 # 2 added notes.updateMany, labels.rename and more to notes.list (rpc.py), and code blocks that change their own text.
 HOST_APIS = (1, 2)
@@ -153,11 +153,10 @@ def _one_at_a_time():
 
 
 @contextmanager
-def _in_place(module_id, version, files, manifest):
-    """Unpacks a package into its folder. Files that were there make way in one step, and come back if the block fails."""
-    final = package_dir(module_id, version)
+def _in_place(final, files, manifest):
+    """Unpacks a package into this folder. Files that were there make way in one step, and come back if the block fails."""
     os.makedirs(os.path.dirname(final), exist_ok=True)
-    work = tempfile.mkdtemp(prefix=f".{version}-", dir=os.path.dirname(final))
+    work = tempfile.mkdtemp(prefix=f".{os.path.basename(final)}-", dir=os.path.dirname(final))
     new, old = os.path.join(work, "new"), os.path.join(work, "old")
     try:
         for path, body in {**files, "module.json": json.dumps(manifest).encode()}.items():
@@ -509,7 +508,7 @@ def install(data, admin, builtin_ids, expected=None, sure=False):
         if not sure:
             _ask(manifest, active, expected, back)
         dropped, had = [], []
-        with _in_place(mid, version, files, {**manifest, "sha256": sha}):
+        with _in_place(package_dir(mid, version), files, {**manifest, "sha256": sha}):
             if row is None:
                 row = ModulePackage(module_id=mid, version=version)
                 db.session.add(row)

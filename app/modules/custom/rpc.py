@@ -59,7 +59,7 @@ from ...models import ModuleAudit, ModuleGrant, Note, iso, prefetch_notes, utcno
 from ...services import notes as svc
 from ...services.plain import plain_snippet
 from ...utils import APIError, admin_required, login_required, parse_dt
-from . import asked, gallery, storage, webhooks
+from . import asked, gallery, storage, tries, webhooks
 from .errors import RpcError
 from .params import _flag, _int, _text
 
@@ -153,6 +153,7 @@ def prune(now=None):
     now = now or utcnow()
     ModuleAudit.query.filter(ModuleAudit.created_at < now - timedelta(days=days)).delete()
     asked.tidy(now)
+    tries.tidy()
 
 
 # ---- Methods ----------------------------------------------------------------------------------------------------------

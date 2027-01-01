@@ -76,10 +76,10 @@ never delay reminders. `/api/health` includes `workers: {main, slow}` with heart
 
 ### Backups
 
-Backups are deduplicated: each nightly archive holds only the DB snapshot, the files of the installed custom modules
-and the zips that wait for an admin (`modules/`), and an `uploads-manifest.txt`; uploads are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept
-archive references them. The snapshot is checked (`PRAGMA quick_check`) before it counts as a backup, and a backup only
-starts with enough free space. A nightly backup that fails is tried again every 30 minutes, up to 5 times; one missed
+Backups are deduplicated: each nightly archive holds only the DB snapshot, the files of the installed custom modules and
+the zips of those that wait for an admin (`modules/`), and an `uploads-manifest.txt`; uploads are copied once into
+`$BACKUP_DIR/uploads/` and pruned when no kept archive references them. The snapshot is checked (`PRAGMA quick_check`)
+before it counts as a backup, and a backup only starts with enough free space. A nightly backup that fails is tried again every 30 minutes, up to 5 times; one missed
 because the server was down runs when it is back. The Admin page warns when the last good one is over 36 hours old.
 
 To restore one, in a shell in the app's container (Coolify: Terminal):
@@ -976,6 +976,14 @@ offered it reads how they stand with `packages.asked`.
 | GET | `/api/admin/module-asks` | | `{"asked": [...]}`: the ones that wait, oldest first, each with `ask`, `by` (`{"id", "name"}`), `via`, `words`, `asked_at`, `file` (false when the zip is missing) and what the offer said about the zip |
 | POST | `/api/admin/module-asks/<ask>/install` | `{"sure"?, "on"?}` | 201 `{"installed", "modules", "asked"}`; 409 as for installing a zip, until `sure`; 410 `no_file`. `on`: switched on for the person who asked, and `available` when it was off for everyone |
 | POST | `/api/admin/module-asks/<ask>/decline` | `{"answer"?}` | `{"asked": [...]}` |
+
+**Trying one without installing it** (`tries.py`): `POST /api/admin/module-tries`, with the zip (multipart `file`) or
+`{"asked": "<ask>"}`, unpacks it to `MODULES_DIR/_try/<token>/` and answers 201 `{"info": {...}}`, what `custom` in the modules list
+has about an installed one, and its `id`. The web app opens it from `base` with made-up notes; nothing it does reaches the
+server. The token comes from the zip and `SECRET_KEY`, so the same zip has the same address and nobody can guess it. Its pages have
+the policy of a module, without the hosts that it asks for and the pictures in Notes, and with `sandbox`, so that they have no
+origin in a tab of their own either. A folder goes 2 hours after someone last started a try, or when 10 newer ones are there.
+Backups leave them out.
 
 **Gallery** (`gallery.py`, permission `gallery`): what people share in a module for others on this server to take a copy of, in
 `module_gallery`. Only that module's calls see it, and the server never looks into `card` (up to 6 KB, what the module draws
