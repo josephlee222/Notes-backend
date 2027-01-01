@@ -438,6 +438,12 @@ def _order(version):
     return [int(n) for n in numbers.split(".")], not pre, parts
 
 
+def _runs(active):
+    """What the apps hear of the version that runs: a package may come under another name than it."""
+    texts = {k: active.manifest[k] for k in ("name_localized",) if k in active.manifest}
+    return {"version": active.version, "name": active.name, **texts, "permissions": asks(active.manifest)}
+
+
 def _ask(manifest, active, expected, back):
     """AskFirst when this package may not be the one the admin means. active: the version of this module that runs now, or
     None; expected: the id of the module they were updating, if they said; back: it only brings back missing files."""
@@ -450,6 +456,7 @@ def _ask(manifest, active, expected, back):
                        **about)
     if active is None or back:
         return
+    about.update(id=mid, runs=_runs(active))
     if version == active.version:
         raise AskFirst(f"Version {version} of {name} is already installed; raise \"version\" in module.json to update it",
                        code="same_version", **about)
@@ -481,14 +488,13 @@ def look_at(data, builtin_ids):
 
 def against(about, active):
     """How a package (its manifest, or what look_at() said) compares with the version of its module that runs, or None:
-    {code: same_version or older, as for AskFirst, or None when it is newer; installed: that version}."""
+    {code: same_version or older, as for AskFirst, or None when it is newer; installed: that version, with its own name}."""
     try:
         _ask(about, active, None, False)
         code = None
     except AskFirst as e:
         code = e.about["code"]
-    return {"code": code, "installed": active and {"version": active.version, "name": active.name,
-                                                   "permissions": asks(active.manifest)}}
+    return {"code": code, "installed": active and _runs(active)}
 
 
 def install(data, admin, builtin_ids, expected=None, sure=False):

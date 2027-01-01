@@ -202,6 +202,19 @@ def test_two_admins_at_once(client, admin_h, user_h, maker, monkeypatch):
         assert install(client.application.test_client(), admin_h, data).status_code == 201
         return out
     monkeypatch.setattr(module, "zip_of", then_installed)
+def test_what_it_replaces_has_its_own_name(client, admin_h, user_h, maker):
+    """A zip can call itself what it likes; what matters is whose place it takes."""
+    install(client, admin_h, water("1.0.0"))
+    data = package(manifest(id="water", name="Recipes", version="1.0.1"))
+    asked(client, user_h, data)
+    [card] = waiting(client, admin_h)
+    runs = {"version": "1.0.0", "name": "Water", "name_localized": {"ja": "水"}, "permissions": ["notes.read"]}
+    assert (card["name"], card["id"], card["installed"]) == ("Recipes", "water", runs)
+    install(client, admin_h, water("1.0.1"))
+    about = decide(client, admin_h, card["ask"], "install").get_json()
+    assert (about["code"], about["name"], about["id"], about["runs"]) == ("same_version", "Recipes", "water", {**runs, "version": "1.0.1"})
+
+
     r = decide(client, admin_h, row["ask"], "install")
     assert (r.status_code, r.get_json()["code"]) == (404, "gone")
     assert mine(client, user_h)[0]["state"] == "installed"

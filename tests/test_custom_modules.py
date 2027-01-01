@@ -398,8 +398,9 @@ def test_asks_before_it_installs_something_unexpected(client, admin_h, user_h, a
                                               "installed": None}
     assert me_module(client, user_h, "cards") is None
     assert install(client, admin_h, cards, **{"for": "kanban", "sure": "1"}).status_code == 201
-    assert ask(package(manifest(version="1.9.0"))) == {"code": "same_version", "name": "Kanban", "version": "1.9.0",
-                                                      "installed": "1.9.0"}
+    runs = {"version": "1.9.0", "name": "Kanban", "permissions": ["notes.read"]}
+    assert ask(package(manifest(version="1.9.0", name="Board"))) == {
+        "code": "same_version", "name": "Board", "version": "1.9.0", "installed": "1.9.0", "id": "kanban", "runs": runs}
     # A newer one needs no question (1.10.0 comes after 1.9.0, and 2.0.0-beta.2 before 2.0.0).
     assert install(client, admin_h, package(manifest(version="1.10.0")), **{"for": "kanban"}).status_code == 201
     assert state() == ("1.10.0", True)
@@ -414,7 +415,9 @@ def test_asks_before_it_installs_something_unexpected(client, admin_h, user_h, a
 
     # Back to an older one on purpose, which can be undone too.
     old = package(manifest(version="1.9.0"), files={"index.html": "old"})
-    assert ask(old, **{"for": "kanban"}) == {"code": "older", "name": "Kanban", "version": "1.9.0", "installed": "1.10.0"}
+    assert ask(old, **{"for": "kanban"}) == {
+        "code": "older", "name": "Kanban", "version": "1.9.0", "installed": "1.10.0", "id": "kanban",
+        "runs": {**runs, "version": "1.10.0"}}
     assert install(client, admin_h, old, **{"for": "kanban", "sure": "1"}).status_code == 201
     assert state() == ("1.9.0", True) and client.get(base_of(client, user_h), headers=HOST).data == b"old"
     client.post("/api/admin/modules/packages/kanban/undo", headers=admin_h)

@@ -881,7 +881,8 @@ A package that may not be the one the admin means installs nothing until the sam
 answer is 409 `{"error", "code", "name", "version", "installed"}`: `other_module` (the zip holds another module than `for`,
 the id of the one being updated), `older` (than the version that runs) or `same_version` (as the one that runs; this one then
 takes its place, and data, choices and the version before stay). `name` and `version` are the zip's, `installed` is the
-version that runs of the module in the zip, or null. A name with translations comes with its `name_localized`.
+version that runs of the module in the zip, or null. With `older` and `same_version` come the module's `id` and what `runs`
+(`{"version", "name", "permissions"}`), whose name may be another one. A name with translations comes with its `name_localized`.
 
 A custom module is switched like a built-in one and starts `off`. `/api/auth/me` lists it with a `custom` object (name,
 version, `base` URL, entry, permissions, `optional`, slots, network); Admin lists size, installer and `can_undo` too. Slots say where
