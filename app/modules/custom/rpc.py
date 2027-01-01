@@ -28,6 +28,9 @@ A picture isn't JSON, so it has an address of its own (permission uploads): POST
 the multipart field "file" -> {id, url, width, height, size, mime_type}. It is one of the person's files like those in their
 notes: it counts towards their quota, and is deleted some time after nothing uses it (file_uses.py; what the module keeps in
 storage counts as a use, so it has to keep the url there or put it in a note).
+A module that makes modules (permission packages) offers a zip to the app, which asks here what is in it, shows that to the
+person and lets them save it or, if they are an admin, install it (POST /api/admin/modules/packages, which the module can't
+reach): POST /api/ext/<module id>/packages, the zip in "file" -> look_at() in __init__.py, or 422 with what is wrong.
 Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*;
 in lists an excerpt instead of the text, and image* (the address of the first picture, or null). `template` says whether
 it is a note template. A reminder may repeat (app/repeat.py), which modules aren't told: reminder_at is the next time then,
@@ -116,7 +119,7 @@ def _limited(user, module_id, kind):
     if not _take_slot((user.id, module_id), cfg["MODULE_CALLS_PER_MINUTE"]):
         return f"Too many requests: the limit is {cfg['MODULE_CALLS_PER_MINUTE']} a minute"
     if kind == "upload" and not _take_slot((user.id, module_id, kind), cfg["MODULE_WRITES_PER_MINUTE"]):
-        return f"Too many pictures: the limit is {cfg['MODULE_WRITES_PER_MINUTE']} a minute"  # (also many at once)
+        return f"Too many files: the limit is {cfg['MODULE_WRITES_PER_MINUTE']} a minute"  # (also many at once)
     if kind in ("write", "upload"):  # changes to notes, and new files: as many of each
         now = utcnow()
         q = ModuleAudit.query.filter(ModuleAudit.user_id == user.id, ModuleAudit.module_id == module_id,
@@ -424,6 +427,31 @@ def _save_picture(user, ctx):
     ctx["count"] = 1
     made = _image_dict(img, ocr=False)
     return {k: made[k] for k in ("id", "url", "width", "height", "size", "mime_type")}
+
+
+@bp.post("/ext/<module_id>/packages")
+@login_required
+def offer_package(user, module_id):
+    """What is in a zip that the module made (see the top of this file). Nothing is kept or installed."""
+    row = _package(user, module_id)
+    return _run(user, row, "packages.offer", "packages", "upload", lambda ctx: _look_at_package())
+
+
+def _look_at_package():
+    from .. import ALL_MODULES
+    from . import PackageError, look_at
+
+    too_big = f"The package is over {current_app.config['MODULE_MAX_ZIP_MB']:g} MB"
+    try:
+        file = request.files.get("file")
+    except RequestEntityTooLarge:
+        raise RpcError(too_big, 413, code="bad_package") from None
+    if file is None:
+        raise RpcError("Send the zip in the multipart field \"file\"")
+    try:
+        return look_at(file.read(), set(ALL_MODULES))
+    except PackageError as e:
+        raise RpcError(str(e), 422, code="bad_package") from None
 
 
 def _run(user, row, method, perm, kind, work):

@@ -12,7 +12,9 @@ module.json:
   version    semver (1.2.3); hostApi: the slot and SDK contract it was built for (HOST_APIS)
   entry      the page the apps open (default index.html); icon: optional .svg or .png in the package
   permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), uploads (add
-             pictures to the person's files, rpc.py), events (hear of note changes while open), webhooks ("ui" is implied)
+             pictures to the person's files, rpc.py), events (hear of note changes while open), webhooks, packages (offer a
+             zip that it made to save or install, rpc.py; only its pages may run scripts made there, ext_host.py)
+             ("ui" is implied)
   slots      where it shows, each {type, entry?}: page, panel and note_action (title), codeblock (language; title and
              template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
   network    https origins it may connect to and load pictures from (ext_host.py); people are asked about each host
@@ -20,6 +22,7 @@ module.json:
   name, summary and a slot's title and template may come in other languages too, as in a web app manifest:
   "name_localized": {"ja": "...", "zh-Hant": "..."}. All of them go to the apps, which show the one they speak.
 """
+import base64
 import fcntl
 import hashlib
 import io
@@ -47,7 +50,7 @@ ID_RE = re.compile(r"[a-z][a-z0-9-]{2,31}")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z.-]{1,20})?")
 LANG_RE = re.compile(r"[a-z][a-z0-9-]{0,29}")
 PORT = r"(?::([1-9][0-9]{0,4}))?"
-PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads", "events", "webhooks")
+PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads", "events", "webhooks", "packages")
 SLOT_TYPES = ("page", "settings", "panel", "codeblock", "note_action", "command")
 # Longest starting text for a new code block.
 MAX_TEMPLATE = 2000
@@ -422,6 +425,33 @@ def _ask(manifest, active, expected, back):
     if _order(version) < _order(active.version):
         raise AskFirst(f"This is version {version} of {name}, and the newer {active.version} is installed", code="older",
                        **about)
+
+
+# An icon that goes along with what is in a package (look_at) may be so large.
+MAX_ICON_KB = 60
+
+
+def look_at(data, builtin_ids):
+    """What is in a zip, without installing it: what the apps show before it is saved or installed. PackageError says what
+    is wrong with it. code: same_version or older, as for AskFirst, when it isn't newer than the version that runs (see
+    installed); icon: the picture itself, as a data: address; permissions as people are asked for them (asks)."""
+    manifest, files = read_package(data, builtin_ids)
+    active = active_packages().get(manifest["id"])
+    try:
+        _ask(manifest, active, None, False)
+        code = None
+    except AskFirst as e:
+        code = e.about["code"]
+    icon = files.get(manifest.get("icon"))
+    if icon is not None and len(icon) <= MAX_ICON_KB * 1024:
+        kind = FILE_TYPES[os.path.splitext(manifest["icon"])[1]]
+        icon = f"data:{kind};base64,{base64.b64encode(icon).decode()}"
+    else:
+        icon = None
+    texts = ("id", "name", "name_localized", "summary", "summary_localized", "version", "slots")
+    return {**{k: manifest[k] for k in texts if k in manifest}, "icon": icon, "permissions": asks(manifest),
+            "files": len(files), "size": len(data), "code": code,
+            "installed": {"version": active.version, "name": active.name, "permissions": asks(active.manifest)} if active else None}
 
 
 def install(data, admin, builtin_ids, expected=None, sure=False):
