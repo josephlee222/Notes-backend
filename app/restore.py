@@ -94,9 +94,9 @@ def prepare_undo():
     cancel()
     os.makedirs(_folder())
     new = {n: os.path.join(folder, n) for n in _live_paths() if os.path.exists(os.path.join(folder, n))}
-    uploads, modules = _listdir(os.path.join(folder, "uploads")), _listdir(os.path.join(folder, "modules"))
+    uploads = _listdir(os.path.join(folder, "uploads"))
     return {"notes": found["notes"], "users": found["users"], "archive": os.path.basename(folder), "missing": [],
-            "files": len([f for f in uploads if f != "thumbs"]), "modules": modules,
+            "files": len([f for f in uploads if f != "thumbs"]), "modules": _modules(folder),
             "kept": _write_plan(new, os.path.basename(folder))}
 
 
@@ -120,6 +120,11 @@ def cancel():
 
 def _listdir(path):
     return sorted(os.listdir(path)) if os.path.isdir(path) else []
+
+
+def _modules(folder):
+    """The custom modules in it. (_asked and the like are there for them, and no module.)"""
+    return [d for d in _listdir(os.path.join(folder, "modules")) if not d.startswith((".", "_"))]
 
 
 def _find(name):
@@ -148,7 +153,7 @@ def _unpack(archive, folder, places):
         raise RestoreError(f"{base} can't be unpacked: {e}") from e
     except RuntimeError as e:  # not enough space
         raise RestoreError(str(e)) from e
-    return files, _listdir(os.path.join(folder, "modules"))
+    return files, _modules(folder)
 
 
 def _copies(name, places):

@@ -158,6 +158,10 @@ class Config:
     MODULE_CALLS_PER_MINUTE = int(os.environ.get("MODULE_CALLS_PER_MINUTE", "240"))
     MODULE_WRITES_PER_MINUTE = int(os.environ.get("MODULE_WRITES_PER_MINUTE", "30"))
     MODULE_WRITES_PER_DAY = int(os.environ.get("MODULE_WRITES_PER_DAY", "1000"))
+    # Modules that people asked an admin to install (app/modules/custom/asked.py): how many of one person may wait, and how
+    # large the zips that wait may be together.
+    MODULE_ASKS_PER_PERSON = int(os.environ.get("MODULE_ASKS_PER_PERSON", "5"))
+    MODULE_ASKED_MB = float(os.environ.get("MODULE_ASKED_MB", "50"))
     # What a module may keep on the server for each person (app/modules/custom/storage.py).
     MODULE_STORAGE_KB = int(os.environ.get("MODULE_STORAGE_KB", "1024"))
     # Webhooks (app/modules/custom/webhooks.py): a note's change is sent this long after the last edit, but at most

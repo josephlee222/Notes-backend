@@ -77,7 +77,7 @@ never delay reminders. `/api/health` includes `workers: {main, slow}` with heart
 ### Backups
 
 Backups are deduplicated: each nightly archive holds only the DB snapshot, the files of the installed custom modules
-(`modules/`) and an `uploads-manifest.txt`; uploads are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept
+and the zips that wait for an admin (`modules/`), and an `uploads-manifest.txt`; uploads are copied once into `$BACKUP_DIR/uploads/` and pruned when no kept
 archive references them. The snapshot is checked (`PRAGMA quick_check`) before it counts as a backup, and a backup only
 starts with enough free space. A nightly backup that fails is tried again every 30 minutes, up to 5 times; one missed
 because the server was down runs when it is back. The Admin page warns when the last good one is over 36 hours old.
@@ -948,11 +948,33 @@ file alone, and Settings › Storage names the module. What it no longer keeps g
 
 **Packages** (permission `packages`, for a module that makes modules): `POST /api/ext/<id>/packages` (multipart, `file`) reads a
 zip as an install does, keeps nothing and answers what it is: `{"result": {"id", "name", "version", "icon", "permissions",
-"optional", "slots", "files", "size", "installed", "code"}}`. `installed` is what runs here of that module, `{"version", "name",
-"permissions"}` or null, and `code` what installing it would ask about (`older`, `same_version`). What is wrong with it is a 422
+"optional", "slots", "files", "size", "installed", "code", "asked"}}`. `installed` is what runs here of that module, `{"version", "name",
+"permissions"}` or null, `code` what installing it would ask about (`older`, `same_version`), and `asked` what the person asked
+for of that module before (below), or null. What is wrong with it is a 422
 `bad_package` with a sentence. The web app shows this in a window of its own, in which the person saves the zip or, as an
 admin, installs it with the usual request: a module can do neither by itself. The pages of such a module may also run scripts
 from a `blob:`, to try what is being made in a frame inside the page, which has no origin and keeps to the same CSP.
+
+**Asking an admin** (`asked.py`): who is no admin sends the zip on, with a few `words` (up to 300 characters), and it waits in
+`MODULES_DIR/_asked/` until an admin installs or declines it. `module_asks` has one row per person and module. Asking again puts
+one with a new id in the place of the old one, so an admin never installs something else than what they looked at: the old id is
+404 `gone` then. Up to `MODULE_ASKS_PER_PERSON` (5) of one person wait (409 `too_many_asked`), and the zips that wait have
+`MODULE_ASKED_MB` (50) in all (409 `asked_full`); a version that isn't newer than the one that runs is 409 `older` or
+`same_version`. The same zip installed any other way answers the request too. Zips are deleted once it is decided, rows 90 days
+after that. Waiting zips are in the backups.
+`/api/auth/me` and signing in have the person's own ones, `"asked": [{"ask", "id", "name", "version", "state", "answer",
+"asked_at", "decided_at", "seen"}]` (`ask` is the request, `id` the module; `state` is `waiting`, `installed` or `declined`; the
+newest 20, left out when there are none), and for admins `asks_waiting`, how many wait (left out when none do). The module that
+offered it reads how they stand with `packages.asked`.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/api/ext/<id>/packages/ask` | multipart: `file`, `words` | `{"result": {"asked": ...}}`; what is wrong with the zip is a 422 `bad_package` |
+| DELETE | `/api/module-asks/<ask>` | | `{"asked": [...]}`: takes back one that waits, or a decided one off the list |
+| POST | `/api/module-asks/seen` | | `{"asked": [...]}`: the person was told how they were decided |
+| GET | `/api/admin/module-asks` | | `{"asked": [...]}`: the ones that wait, oldest first, each with `ask`, `by` (`{"id", "name"}`), `via`, `words`, `asked_at`, `file` (false when the zip is missing) and what the offer said about the zip |
+| POST | `/api/admin/module-asks/<ask>/install` | `{"sure"?, "on"?}` | 201 `{"installed", "modules", "asked"}`; 409 as for installing a zip, until `sure`; 410 `no_file`. `on`: switched on for the person who asked, and `available` when it was off for everyone |
+| POST | `/api/admin/module-asks/<ask>/decline` | `{"answer"?}` | `{"asked": [...]}` |
 
 **Note changes** (`app/note_events.py`): SQLAlchemy session events collect which notes a transaction created, changed or
 deleted, whoever did it (app, AI apps, modules, live editing). Listeners registered with `before_commit` run inside that

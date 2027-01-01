@@ -21,7 +21,7 @@ from app.extensions import db
 from app.models import BackupRun, User, utcnow
 
 from .conftest import login
-from .test_custom_modules import install, package
+from .test_custom_modules import install, manifest, package
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # A moment of the day when no nightly backup is planned.
@@ -341,7 +341,8 @@ os.kill(os.getpid(), 9)
 
 
 def everything(app, h=None):
-    """What a person has: notes, their versions and labels, files, and the custom modules' pages and saved data."""
+    """What a person has: notes, their versions and labels, files, the custom modules' pages and saved data, and what
+    waits for an admin."""
     c = app.test_client()
     h = h or login(c, "admin", "adminpass")
     notes = {n["id"]: (n["title"], n["content"], n["tags"]) for n in c.get("/api/notes", headers=h).get_json()["notes"]}
@@ -354,7 +355,8 @@ def everything(app, h=None):
     found = sorted(n["title"] for n in c.get("/api/notes?q=needle", headers=h).get_json()["notes"])
     page = c.get("/kanban/1.0.0/index.html", headers={"Host": "notes-ext.example.test"})
     module = next((m["policy"] for m in c.get("/api/admin/modules", headers=h).get_json() if m["id"] == "kanban"), None)
-    return {"notes": notes, "versions": versions, "files": files, "found": found, "module": module,
+    asked = [(a["id"], a["file"]) for a in c.get("/api/admin/module-asks", headers=h).get_json()["asked"]]
+    return {"notes": notes, "versions": versions, "files": files, "found": found, "module": module, "asked": asked,
             "page": (page.status_code, page.data)}
 
 
@@ -372,8 +374,11 @@ def filled(tmp_path_factory):
             "title": f"n{i}", "content": f"first text {i} ![](/uploads/{names[i % 3]})" + (" needle" if i % 10 == 0 else ""),
             "tags": ["work"]}).get_json()
         c.put(f"/api/notes/{note['id']}", headers=h, json={"content": note["content"] + " edited"})
-    assert install(c, h, package()).status_code == 201
+    assert install(c, h, package(manifest(permissions=["packages"]))).status_code == 201
     c.put("/api/admin/modules/kanban", headers=h, json={"policy": "always_on"})
+    c.post("/api/modules/kanban/consent", headers=h, json={"allow": True, "permissions": ["packages"]})
+    asked = {"file": (io.BytesIO(package(manifest(id="water"))), "x.zip"), "words": "please"}
+    assert c.post("/api/ext/kanban/packages/ask", headers=h, data=asked).status_code == 200
     with app.app_context():
         db.session.execute(db.text("CREATE TABLE labels_later (x)"))
         db.session.commit()
@@ -415,6 +420,7 @@ def test_round_trip_through_entrypoint(server):
     before = everything(app)
     assert len(before["notes"]) == 40 and len(before["versions"]) >= 40 and len(before["files"]) == 3
     assert before["module"] == "always_on" and before["page"][0] == 200 and len(before["found"]) == 4
+    assert before["asked"] == [("water", True)]
     assert backup(app)[0] == "success"
     late = break_things(data, app)
 

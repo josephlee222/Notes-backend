@@ -35,6 +35,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import zipfile
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -43,7 +44,7 @@ from flask import current_app
 
 from ...extensions import db
 from ...models import ModuleData, ModuleGrant, ModulePackage, ModulePolicy, UserModule, utcnow
-from . import webhooks
+from . import asked, webhooks
 
 # 2 added notes.updateMany, labels.rename and more to notes.list (rpc.py), and code blocks that change their own text.
 HOST_APIS = (1, 2)
@@ -128,9 +129,21 @@ def has_files(module_id, version):
     return installed(package_dir(module_id, version)) is not None
 
 
+def by_age(folder):
+    """What is in a folder that may not be there: [(seconds since it was touched, path)], the oldest first."""
+    out = []
+    for name in os.listdir(folder) if os.path.isdir(folder) else ():
+        path = os.path.join(folder, name)
+        try:
+            out.append((time.time() - os.path.getmtime(path), path))
+        except FileNotFoundError:
+            pass  # gone since it was listed
+    return sorted(out, reverse=True)
+
+
 @contextmanager
 def _one_at_a_time():
-    """Only one package is installed, undone or removed at a time, whichever process it is in."""
+    """Only one package is installed, asked for, undone or removed at a time, whichever process it is in."""
     root = current_app.config["MODULES_DIR"]
     os.makedirs(root, exist_ok=True)
     with open(os.path.join(root, ".lock"), "w") as f:
@@ -450,16 +463,9 @@ MAX_ICON_KB = 60
 
 def look_at(data, builtin_ids):
     """What is in a zip, without installing it: what the apps show before it is saved or installed. PackageError says what
-    is wrong with it. code: same_version or older, as for AskFirst, when it isn't newer than the version that runs (see
-    installed); icon: the picture itself, as a data: address; permissions as people are asked for them (asks), and optional,
-    what it may ask for later."""
+    is wrong with it. code and installed: how it compares with what runs (against); icon: the picture itself, as a data:
+    address; permissions as people are asked for them (asks), and optional, what it may ask for later."""
     manifest, files = read_package(data, builtin_ids)
-    active = active_packages().get(manifest["id"])
-    try:
-        _ask(manifest, active, None, False)
-        code = None
-    except AskFirst as e:
-        code = e.about["code"]
     icon = files.get(manifest.get("icon"))
     if icon is not None and len(icon) <= MAX_ICON_KB * 1024:
         kind = FILE_TYPES[os.path.splitext(manifest["icon"])[1]]
@@ -468,8 +474,20 @@ def look_at(data, builtin_ids):
         icon = None
     texts = ("id", "name", "name_localized", "summary", "summary_localized", "version", "slots")
     return {**{k: manifest[k] for k in texts if k in manifest}, "icon": icon, "permissions": asks(manifest),
-            "optional": optional(manifest), "files": len(files), "size": len(data), "code": code,
-            "installed": {"version": active.version, "name": active.name, "permissions": asks(active.manifest)} if active else None}
+            "optional": optional(manifest), "files": len(files), "size": len(data),
+            **against(manifest, active_packages().get(manifest["id"]))}
+
+
+def against(about, active):
+    """How a package (its manifest, or what look_at() said) compares with the version of its module that runs, or None:
+    {code: same_version or older, as for AskFirst, or None when it is newer; installed: that version}."""
+    try:
+        _ask(about, active, None, False)
+        code = None
+    except AskFirst as e:
+        code = e.about["code"]
+    return {"code": code, "installed": active and {"version": active.version, "name": active.name,
+                                                   "permissions": asks(active.manifest)}}
 
 
 def install(data, admin, builtin_ids, expected=None, sure=False):
@@ -490,7 +508,7 @@ def install(data, admin, builtin_ids, expected=None, sure=False):
                 and (row.active or active is not None and _order(version) < _order(active.version)))
         if not sure:
             _ask(manifest, active, expected, back)
-        dropped = []
+        dropped, had = [], []
         with _in_place(mid, version, files, {**manifest, "sha256": sha}):
             if row is None:
                 row = ModulePackage(module_id=mid, version=version)
@@ -507,9 +525,11 @@ def install(data, admin, builtin_ids, expected=None, sure=False):
                 row.active, row.installed_by, row.installed_at = True, admin.id, utcnow()
             if row.active:
                 webhooks.sync_hook(mid, manifest)
+                had = asked.fulfil(mid, sha, admin)
             db.session.commit()
         for old in dropped:
             shutil.rmtree(package_dir(mid, old), ignore_errors=True)
+        asked.drop_zips(had)
         return {"id": mid, "version": version}  # not the row: another admin may remove it as soon as the lock is free
 
 

@@ -25,13 +25,16 @@ Methods (the ones marked 2 came with host API 2, and so did the fields with a *)
   labels.list  labels.read  {} -> {labels: [{name, count}]}
   labels.rename 2 notes.write  {from, to} -> {changed}: on all the person's notes, with the labels under it
   storage.*    storage      small JSON values the module keeps for this person (storage.py)
+  packages.asked packages   {} -> {asked}: what the person asked an admin to install through this module (asked.py)
 A picture isn't JSON, so it has an address of its own (permission uploads): POST /api/ext/<module id>/uploads, the file in
 the multipart field "file" -> {id, url, width, height, size, mime_type}. It is one of the person's files like those in their
 notes: it counts towards their quota, and is deleted some time after nothing uses it (file_uses.py; what the module keeps in
 storage counts as a use, so it has to keep the url there or put it in a note).
 A module that makes modules (permission packages) offers a zip to the app, which asks here what is in it, shows that to the
 person and lets them save it or, if they are an admin, install it (POST /api/admin/modules/packages, which the module can't
-reach): POST /api/ext/<module id>/packages, the zip in "file" -> look_at() in __init__.py, or 422 with what is wrong.
+reach): POST /api/ext/<module id>/packages, the zip in "file" -> look_at() in __init__.py and `asked`, what the person asked
+for of that module before, or 422 with what is wrong. Anyone else can ask an admin for it: POST .../packages/ask, the zip and
+their `words` (asked.py). That only the app does, when the person presses the button in its window.
 Notes carry tasks* ({done, total} checklist items, or null), due* (the earliest date of an open one) and reminder_at*;
 in lists an excerpt instead of the text, and image* (the address of the first picture, or null). `template` says whether
 it is a note template. A reminder may repeat (app/repeat.py), which modules aren't told: reminder_at is the next time then,
@@ -55,7 +58,7 @@ from ...models import ModuleAudit, ModuleGrant, Note, iso, prefetch_notes, utcno
 from ...services import notes as svc
 from ...services.plain import plain_snippet
 from ...utils import APIError, admin_required, login_required, parse_dt
-from . import storage, webhooks
+from . import asked, storage, webhooks
 from .errors import RpcError
 
 bp = Blueprint("module_rpc", __name__, url_prefix="/api")
@@ -145,7 +148,9 @@ def _audit(user, module_id, version, method, kind, outcome, note_id=None, count=
 
 def prune(now=None):
     days = current_app.config["MCP_AUDIT_RETENTION_DAYS"]
-    ModuleAudit.query.filter(ModuleAudit.created_at < (now or utcnow()) - timedelta(days=days)).delete()
+    now = now or utcnow()
+    ModuleAudit.query.filter(ModuleAudit.created_at < now - timedelta(days=days)).delete()
+    asked.tidy(now)
 
 
 # ---- Methods ----------------------------------------------------------------------------------------------------------
@@ -363,6 +368,7 @@ METHODS = {
     "labels.list": (m_labels_list, "labels.read", "read"),
     "labels.rename": (m_labels_rename, "notes.write", "write"),
     **storage.METHODS,
+    **asked.METHODS,
 }
 
 
@@ -434,13 +440,31 @@ def _save_picture(user, ctx):
 @login_required
 def offer_package(user, module_id):
     """What is in a zip that the module made (see the top of this file). Nothing is kept or installed."""
+    from . import look_at
+
+    def look(data, builtin_ids):
+        about = look_at(data, builtin_ids)
+        return {**about, "asked": asked.for_module(user.id, about["id"])}
+
     row = _package(user, module_id)
-    return _run(user, row, "packages.offer", "packages", "upload", lambda ctx: _look_at_package())
+    return _run(user, row, "packages.offer", "packages", "upload", lambda ctx: _with_package(look))
 
 
-def _look_at_package():
+@bp.post("/ext/<module_id>/packages/ask")
+@login_required
+def ask_for_package(user, module_id):
+    """Ask an admin to install it (asked.py)."""
+    def ask(data, builtin_ids):
+        return {"asked": asked.add(user, module_id, data, request.form.get("words", ""), builtin_ids)}
+
+    row = _package(user, module_id)
+    return _run(user, row, "packages.ask", "packages", "upload", lambda ctx: _with_package(ask))
+
+
+def _with_package(work):
+    """work(the zip that was sent, the ids of the built-in modules)."""
     from .. import ALL_MODULES
-    from . import PackageError, look_at
+    from . import PackageError
 
     too_big = f"The package is over {current_app.config['MODULE_MAX_ZIP_MB']:g} MB"
     try:
@@ -450,7 +474,7 @@ def _look_at_package():
     if file is None:
         raise RpcError("Send the zip in the multipart field \"file\"")
     try:
-        return look_at(file.read(), set(ALL_MODULES))
+        return work(file.read(), set(ALL_MODULES))
     except PackageError as e:
         raise RpcError(str(e), 422, code="bad_package") from None
 
