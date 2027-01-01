@@ -896,7 +896,7 @@ zip's SHA-256, so a repaired package with the same version number has addresses 
 that are there now, with `no-store`. A version installed before addresses had a stamp has none in its folder's `module.json`
 and stays at `/<id>/<version>/`; server versions from before that serve every folder there, so going back is safe. Each page
 has a CSP that allows only that module's own path, its declared `network` hosts and pictures under `PUBLIC_URL`'s `/uploads/`,
-WebAssembly and workers from a `blob:` (not `eval`),
+WebAssembly and workers from a `blob:` (not `eval`; a module with the `packages` permission may run scripts from a `blob:` too),
 `frame-ancestors` = the web app (`FRONTEND_URL` and the https `CORS_ORIGINS`), `nosniff`,
 `Access-Control-Allow-Origin: *` (the app frames modules without an origin, so their own scripts load cross-origin), no
 cookies. That keeps a module's mistakes in, not one that means harm: a module that may read notes can still pass them on
@@ -938,6 +938,14 @@ person's files and answers `{"result": {"id", "url", "width", "height", "size", 
 `not_a_picture`, a full quota 413 `quota_full`, and more than `MAX_UPLOAD_MB` 413 `too_big`. Uploads have the same limits a
 minute and a day as changes to notes, counted on their own; the one a minute in each web process as well, for many at once. The module keeps the `url` in its saved data: that counts as a use, so the nightly clean-up leaves the
 file alone, and Settings › Storage names the module. What it no longer keeps goes like any unused file.
+
+**Packages** (permission `packages`, for a module that makes modules): `POST /api/ext/<id>/packages` (multipart, `file`) reads a
+zip as an install does, keeps nothing and answers what it is: `{"result": {"id", "name", "version", "icon", "permissions",
+"slots", "files", "size", "installed", "code"}}`. `installed` is what runs here of that module, `{"version", "name",
+"permissions"}` or null, and `code` what installing it would ask about (`older`, `same_version`). What is wrong with it is a 422
+`bad_package` with a sentence. The web app shows this in a window of its own, in which the person saves the zip or, as an
+admin, installs it with the usual request: a module can do neither by itself. The pages of such a module may also run scripts
+from a `blob:`, to try what is being made in a frame inside the page, which has no origin and keeps to the same CSP.
 
 **Note changes** (`app/note_events.py`): SQLAlchemy session events collect which notes a transaction created, changed or
 deleted, whoever did it (app, AI apps, modules, live editing). Listeners registered with `before_commit` run inside that
