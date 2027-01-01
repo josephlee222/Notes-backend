@@ -812,9 +812,7 @@ class ModuleGalleryItem(db.Model):
     languages_json = db.Column("languages", db.Text, nullable=False, default="[]")
     # All titles and descriptions, the way they are looked for (gallery.folded).
     search = db.deferred(db.Column(db.Text, nullable=False, default=""))
-    # The module's own JSON: what it draws the card from, and the thing itself.
-    card_json = db.Column("card", db.Text, nullable=False, default="{}")
-    content_json = db.deferred(db.Column("content", db.Text, nullable=False))
+    card_json = db.Column("card", db.Text, nullable=False, default="{}")  # the module's own JSON, as the content is
     size = db.Column(db.Integer, nullable=False)  # bytes: card + content
     revision = db.Column(db.Integer, nullable=False, default=1)  # goes up when it is shared again
     made_with = db.Column(db.String(40), nullable=False)  # the module's version then
@@ -822,6 +820,8 @@ class ModuleGalleryItem(db.Model):
     hidden = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # The thing itself. Last in the row, because SQLite reads through it for every column after it.
+    content_json = db.deferred(db.Column("content", db.Text, nullable=False))
 
     author = db.relationship("User")
     reports = db.relationship("ModuleGalleryReport", cascade="all, delete-orphan", passive_deletes=True,

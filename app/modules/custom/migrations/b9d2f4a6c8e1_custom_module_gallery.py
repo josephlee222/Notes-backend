@@ -25,7 +25,6 @@ def upgrade():
         sa.Column("languages", sa.Text(), nullable=False),
         sa.Column("search", sa.Text(), nullable=False),
         sa.Column("card", sa.Text(), nullable=False),
-        sa.Column("content", sa.Text(), nullable=False),
         sa.Column("size", sa.Integer(), nullable=False),
         sa.Column("revision", sa.Integer(), nullable=False),
         sa.Column("made_with", sa.String(40), nullable=False),
@@ -33,6 +32,7 @@ def upgrade():
         sa.Column("hidden", sa.Boolean(), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column("content", sa.Text(), nullable=False),  # last: see app/models.py
     )
     op.create_index("ix_module_gallery_author_id", "module_gallery", ["author_id"])
     op.create_index("ix_module_gallery_popular", "module_gallery", ["module_id", "hidden", "takes"])
