@@ -164,6 +164,8 @@ class Config:
     MODULE_ASKED_MB = float(os.environ.get("MODULE_ASKED_MB", "50"))
     # What a module may keep on the server for each person (app/modules/custom/storage.py).
     MODULE_STORAGE_KB = int(os.environ.get("MODULE_STORAGE_KB", "1024"))
+    # What people may share in one module's gallery, all together (app/modules/custom/gallery.py).
+    MODULE_GALLERY_MB = float(os.environ.get("MODULE_GALLERY_MB", "100"))
     # Webhooks (app/modules/custom/webhooks.py): a note's change is sent this long after the last edit, but at most
     # MODULE_WEBHOOK_MAX_WAIT seconds after the first one.
     MODULE_WEBHOOK_DELAY = float(os.environ.get("MODULE_WEBHOOK_DELAY", "10"))

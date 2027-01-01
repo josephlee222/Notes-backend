@@ -795,6 +795,52 @@ class ModuleAsk(db.Model):
     user = db.relationship("User", foreign_keys=[user_id])
 
 
+class ModuleGalleryItem(db.Model):
+    """Something a person shared in a custom module, for others to take a copy of (app/modules/custom/gallery.py)."""
+    __tablename__ = "module_gallery"
+    __table_args__ = (db.Index("ix_module_gallery_popular", "module_id", "hidden", "takes"),
+                      db.Index("ix_module_gallery_new", "module_id", "hidden", "updated_at"))
+
+    id = db.Column(db.String(36), primary_key=True, default=new_id)
+    module_id = db.Column(db.String(40), nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = db.Column(db.String(20), nullable=False)  # the module's word for what it is
+    title = db.Column(db.String(80), nullable=False)
+    description = db.Column(db.String(500), nullable=False, default="")
+    # {title_localized, description_localized}: the two in other languages, where there are any.
+    said_json = db.Column("said", db.Text, nullable=False, default="{}")
+    languages_json = db.Column("languages", db.Text, nullable=False, default="[]")
+    # All titles and descriptions, the way they are looked for (gallery.folded).
+    search = db.deferred(db.Column(db.Text, nullable=False, default=""))
+    # The module's own JSON: what it draws the card from, and the thing itself.
+    card_json = db.Column("card", db.Text, nullable=False, default="{}")
+    content_json = db.deferred(db.Column("content", db.Text, nullable=False))
+    size = db.Column(db.Integer, nullable=False)  # bytes: card + content
+    revision = db.Column(db.Integer, nullable=False, default=1)  # goes up when it is shared again
+    made_with = db.Column(db.String(40), nullable=False)  # the module's version then
+    takes = db.Column(db.Integer, nullable=False, default=0)
+    hidden = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    author = db.relationship("User")
+    reports = db.relationship("ModuleGalleryReport", cascade="all, delete-orphan", passive_deletes=True,
+                              order_by="ModuleGalleryReport.created_at.desc()")
+
+
+class ModuleGalleryReport(db.Model):
+    """What a person told the admins about something in a module's gallery: once for each person and thing."""
+    __tablename__ = "module_gallery_reports"
+
+    item_id = db.Column(db.String(36), db.ForeignKey("module_gallery.id", ondelete="CASCADE"), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    reason = db.Column(db.String(500), nullable=False, default="")
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def to_dict(self):
+        return {"user_id": self.user_id, "reason": self.reason, "created_at": iso(self.created_at)}
+
+
 class OAuthClient(db.Model):
     """An OAuth client: registered through DCR, or identified by a Client ID Metadata Document URL."""
     __tablename__ = "oauth_clients"

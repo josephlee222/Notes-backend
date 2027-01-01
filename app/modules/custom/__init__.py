@@ -14,7 +14,7 @@ module.json:
   permissions  what it may ask the apps for: notes.read, notes.write, labels.read, storage (storage.py), uploads (add
              pictures to the person's files, rpc.py), events (hear of note changes while open), webhooks, packages (offer a
              zip that it made to save or install, rpc.py; only its pages may run scripts made there, ext_host.py), gallery
-             (what people on this server shared with it, and sharing more)
+             (what people on this server shared with it, and sharing more, gallery.py)
              ("ui" is implied)
   optionalPermissions  what it may ask for later, when someone wants the part that needs it (OPTIONAL_PERMISSIONS); it has
              to work without. None of them may be in "permissions" too
@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 from flask import current_app
 
 from ...extensions import db
-from ...models import ModuleData, ModuleGrant, ModulePackage, ModulePolicy, UserModule, utcnow
+from ...models import ModuleData, ModuleGalleryItem, ModuleGrant, ModulePackage, ModulePolicy, UserModule, utcnow
 from . import asked, webhooks
 
 # 2 added notes.updateMany, labels.rename and more to notes.list (rpc.py), and code blocks that change their own text.
@@ -551,8 +551,8 @@ def use_previous(module_id):
 
 
 def remove(module_id):
-    """Remove a custom module: its files, versions, policy, everyone's choice, and what it kept for them. Returns
-    False if not installed. (Turning it off instead keeps all of that.)"""
+    """Remove a custom module: its files, versions, policy, everyone's choice, what it kept for them and what they shared
+    in it. Returns False if not installed. (Turning it off instead keeps all of that.)"""
     with _one_at_a_time():
         rows = ModulePackage.query.filter_by(module_id=module_id).all()
         if not rows:
@@ -563,6 +563,7 @@ def remove(module_id):
         UserModule.query.filter_by(module_id=module_id).delete()
         ModuleGrant.query.filter_by(module_id=module_id).delete()
         ModuleData.query.filter_by(module_id=module_id).delete()
+        ModuleGalleryItem.query.filter_by(module_id=module_id).delete()
         webhooks.drop(module_id)
         db.session.commit()
         shutil.rmtree(os.path.join(current_app.config["MODULES_DIR"], module_id), ignore_errors=True)

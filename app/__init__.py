@@ -95,10 +95,12 @@ def create_app(config_overrides=None):
     from . import modules
     app.register_blueprint(modules.bp)
     from .modules.custom import asked as module_asks
+    from .modules.custom import gallery as module_gallery
     from .modules.custom import rpc as module_rpc
 
     app.register_blueprint(module_rpc.bp)
     app.register_blueprint(module_asks.bp)
+    app.register_blueprint(module_gallery.bp)
     app.register_error_handler(modules.ModuleOff, modules.module_off_response)
     register_cli(app)
     from . import compress
