@@ -146,9 +146,11 @@ def _one_at_a_time():
     """Only one package is installed, asked for, undone or removed at a time, whichever process it is in."""
     root = current_app.config["MODULES_DIR"]
     os.makedirs(root, exist_ok=True)
+    # Whoever goes first may have to write, which something unsaved here would keep them from. And what is read from here on is
+    # what they left.
+    db.session.commit()
     with open(os.path.join(root, ".lock"), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)  # until the file is closed
-        db.session.commit()  # so that what is read now is what the one before left
         yield
 
 

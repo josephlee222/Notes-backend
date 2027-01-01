@@ -1,10 +1,11 @@
 """Trying a module without installing it (app/modules/custom/tries.py), and what ext_host.py says about its files."""
 import io
 import os
+import threading
 import time
 
 from app.extensions import db
-from app.models import utcnow
+from app.models import AppSetting, utcnow
 from app.modules.custom import rpc
 
 from .test_custom_modules import EXT, HOST, app, install, manifest, me_module, package  # noqa: F401
@@ -119,3 +120,34 @@ def test_tidied_after_two_hours_and_past_ten(client, admin_h, app):  # noqa: F81
     tried(client, admin_h, package())
     client.delete("/api/admin/modules/packages/kanban", headers=admin_h)
     assert len(os.listdir(folders(app))) == 7
+
+
+def test_tidying_waits_without_keeping_anyone_from_saving(client, admin_h, app):  # noqa: F811
+    """The hourly tidying has written something already when somebody is just installing a module, who has to write too."""
+    from app.modules.custom import _one_at_a_time, tries
+
+    os.makedirs(folders(app))
+    first, go, left = threading.Event(), threading.Event(), []
+
+    def save(key):
+        db.session.add(AppSetting(key=key, value="1"))
+        db.session.flush()
+
+    def installing():
+        with app.app_context(), _one_at_a_time():
+            first.set()
+            go.wait(5)
+            time.sleep(0.2)
+            save("installing")
+            db.session.commit()
+            left.append("saved")
+
+    other = threading.Thread(target=installing)
+    other.start()
+    with app.app_context():
+        assert first.wait(5)
+        save("tidying")
+        go.set()
+        tries.tidy()
+        assert left == ["saved"]
+    other.join()
