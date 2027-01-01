@@ -231,6 +231,20 @@ def _symlink_zip():
     (package(raw="[" * 100_000), "nested too deeply"),
     (package(raw='{"id": ' + "9" * 5000 + "}"), "valid JSON"),
     (package(manifest(name="\ud83d")), "valid JSON"),  # half an emoji
+    (package(manifest(name_localized=["カンバン"])), "\"name_localized\" must hold a text for each language"),
+    (package(manifest(name_localized={"Japanese": "カンバン"})), "\"name_localized\" must hold a text for each language"),
+    (package(manifest(name_localized={"ja\n": "カンバン"})), "\"name_localized\" must hold a text for each language"),
+    (package(manifest(name_localized={f"a{chr(97 + i % 26)}{chr(97 + i // 26)}": "x" for i in range(31)})), "up to 30"),
+    (package(manifest(name_localized={"ja": " "})), "\"ja\" in \"name_localized\" must be text of 1 to 60"),
+    (package(manifest(summary_localized={"zh-Hant": "x" * 201})), "\"zh-Hant\" in \"summary_localized\" must be"),
+    (package(manifest(summary=None, summary_localized={"ja": "x"})), "needs a \"summary\" too"),
+    (package(manifest(slots=[{"type": "page", "title_localized": {"ja": "x"}}])), "needs a \"title\" too"),
+    (package(manifest(slots=[{"type": "panel", "title": "Board", "title_localized": {"ja": 1}}])), "\"title_localized\""),
+    (package(manifest(slots=[{"type": "codeblock", "language": "kanban", "template": "- a",
+                              "template_localized": {"ja": "```"}}])), "\"ja\" in \"template_localized\" must be"),
+    (package(manifest(slots=[{"type": "codeblock", "language": f"k{i}", "template": "x",
+                              "template_localized": {t: "x" * 2000 for t in ("ja", "de", "fr")}} for i in range(20)])),
+     "over 100 KB"),
 ])
 def test_bad_packages_are_refused(client, admin_h, data, needle):
     r = install(client, admin_h, data)
@@ -469,3 +483,28 @@ def test_note_slots_reach_the_apps(client, admin_h, user_h):
         {"type": "panel", "entry": "panel.html", "title": "Board"},
         {"type": "note_action", "entry": "action.html", "title": "Add to board"},
     ]
+
+
+def test_texts_in_other_languages_reach_the_apps(client, admin_h, user_h):
+    """Names, summaries and the titles and starting texts of slots may come in several languages (name_localized...)."""
+    ja = {"ja": " カンバン ", "zh-Hant": "看板", "pt-BR": "Quadro"}
+    slots = [{"type": "page"},
+             {"type": "codeblock", "language": "kanban", "title": "Kanban board", "title_localized": {"ja": "カンバンボード"},
+              "template": "To do", "template_localized": {"ja": "\n未着手\n- カード\n"}},
+             {"type": "panel", "title": "Board", "title_localized": {}}]
+    kanban = manifest(name_localized=ja, summary_localized={"ja": "ボード"}, slots=slots)
+    assert install(client, admin_h, package(kanban)).status_code == 201
+    got = me_module(client, user_h, "kanban")["custom"]
+    assert got["name"] == "Kanban" and got["name_localized"] == {"ja": "カンバン", "zh-Hant": "看板", "pt-BR": "Quadro"}
+    assert got["summary_localized"] == {"ja": "ボード"}
+    assert got["slots"] == [
+        {"type": "page", "entry": "index.html", "title": "Kanban"},
+        {"type": "codeblock", "entry": "index.html", "language": "kanban", "title": "Kanban board",
+         "title_localized": {"ja": "カンバンボード"}, "template": "To do", "template_localized": {"ja": "未着手\n- カード"}},
+        {"type": "panel", "entry": "index.html", "title": "Board"},
+    ]
+    listed = next(m for m in client.get("/api/admin/modules", headers=admin_h).get_json() if m["id"] == "kanban")
+    assert listed["name"] == "Kanban" and listed["custom"]["name_localized"]["ja"] == "カンバン"
+    # A question about the zip can be asked in the admin's language too.
+    asked = install(client, admin_h, package(kanban))
+    assert asked.status_code == 409 and asked.get_json()["name_localized"]["ja"] == "カンバン"

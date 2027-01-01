@@ -357,8 +357,8 @@ def admin_install(admin):
     Two more form fields: "for", the id of the module this should be a version of, and "sure" ("1"). Without sure, a zip that
     may not be the one the admin means gets 409 {error, code, name, version, installed} and changes nothing. code:
     other_module (it holds another one than "for"), older (than the version that runs) or same_version (as the one that
-    runs, which this one would replace). name and version are the zip's; installed is the version that runs of the module
-    in the zip, or null."""
+    runs, which this one would replace). name (with its name_localized, if it has one) and version are the zip's; installed
+    is the version that runs of the module in the zip, or null."""
     from .custom import AskFirst, PackageError, install
 
     upload = request.files.get("file")

@@ -17,6 +17,8 @@ module.json:
              template, the text a new block starts with, are optional), settings, command (accepted, not shown yet)
   network    https origins it may connect to and load pictures from (ext_host.py); people are asked about each host
   webhook    with the webhooks permission: {url, events?, include?}, where note changes are sent (webhooks.py)
+  name, summary and a slot's title and template may come in other languages too, as in a web app manifest:
+  "name_localized": {"ja": "...", "zh-Hant": "..."}. All of them go to the apps, which show the one they speak.
 """
 import fcntl
 import hashlib
@@ -49,6 +51,11 @@ PERMISSIONS = ("notes.read", "notes.write", "labels.read", "storage", "uploads",
 SLOT_TYPES = ("page", "settings", "panel", "codeblock", "note_action", "command")
 # Longest starting text for a new code block.
 MAX_TEMPLATE = 2000
+# A language tag ("ja", "zh-Hant", "pt-BR"), and how many of them one text may have.
+TAG_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")
+MAX_LANGUAGES = 30
+# What module.json may hold in all: it goes to the app of everyone, each time it starts.
+MAX_MANIFEST_KB = 100
 # Fenced code languages the apps render themselves.
 BUILT_IN_LANGUAGES = {"mermaid", "math", "latex", "katex", "tex"}
 # Ids kept for built-in modules that may come later.
@@ -69,7 +76,7 @@ class PackageError(ValueError):
 
 class AskFirst(Exception):
     """A package that may not be the one the admin means: nothing is installed until they are sure. The message says why;
-    about: {code, name, version, installed} for the app to ask with (install)."""
+    about: {code, name, version, installed}, and name_localized if there is one, for the app to ask with (install)."""
 
     def __init__(self, message, **about):
         super().__init__(message)
@@ -153,13 +160,34 @@ def _in_place(module_id, version, files, manifest):
 
 # ---- Checking ---------------------------------------------------------------------------------------------------------
 
-def _text(m, key, limit, required=True):
-    v = m.get(key)
-    if v is None and not required:
-        return None
+def _words(v, what, limit):
     if not isinstance(v, str) or not v.strip() or len(v.strip()) > limit:
-        raise PackageError(f"module.json: \"{key}\" must be text of 1 to {limit} characters")
+        raise PackageError(f"module.json: {what} must be text of 1 to {limit} characters")
     return v.strip()
+
+
+def _template(v, what):
+    if not isinstance(v, str) or len(v) > MAX_TEMPLATE or "```" in v:
+        raise PackageError(f"module.json: {what} must be text of up to {MAX_TEMPLATE} characters without ```")
+    return v.strip("\n")
+
+
+def _said(m, key, check, required=True):
+    """A text people see, as {key: text}, with what it is in other languages under "<key>_localized". Empty when it isn't
+    there and needn't be. check(text, what): the text as stored, or PackageError; every language has the same rules."""
+    texts = m.get(f"{key}_localized")
+    if m.get(key) is None and not required:
+        if texts is not None:
+            raise PackageError(f"module.json: \"{key}_localized\" needs a \"{key}\" too, for every other language")
+        return {}
+    out = {key: check(m.get(key), f"\"{key}\"")}
+    if texts is not None:
+        if not isinstance(texts, dict) or len(texts) > MAX_LANGUAGES or not all(map(TAG_RE.fullmatch, texts)):
+            raise PackageError(f"module.json: \"{key}_localized\" must hold a text for each language, like "
+                               f"{{\"ja\": \"...\", \"zh-Hant\": \"...\"}}, for up to {MAX_LANGUAGES} of them")
+        if texts:
+            out[f"{key}_localized"] = {tag: check(text, f"\"{tag}\" in \"{key}_localized\"") for tag, text in texts.items()}
+    return out
 
 
 def check_manifest(m, files, builtin_ids):
@@ -189,11 +217,11 @@ def check_manifest(m, files, builtin_ids):
             raise PackageError(f"module.json: {what} must name an .html file in the package")
         return path
 
-    out = {"id": mid, "name": _text(m, "name", 60), "version": version, "hostApi": host_api,
-           "entry": page(m.get("entry", "index.html"), "\"entry\"")}
-    summary = _text(m, "summary", 200, required=False)
-    if summary:
-        out["summary"] = summary
+    def text(limit):
+        return lambda v, what: _words(v, what, limit)
+
+    out = {"id": mid, **_said(m, "name", text(60)), "version": version, "hostApi": host_api,
+           "entry": page(m.get("entry", "index.html"), "\"entry\""), **_said(m, "summary", text(200), required=False)}
     icon = m.get("icon")
     if icon is not None:
         if not isinstance(icon, str) or icon not in files or not icon.endswith((".svg", ".png")):
@@ -214,7 +242,7 @@ def check_manifest(m, files, builtin_ids):
             raise PackageError("module.json: each slot needs a \"type\": " + ", ".join(SLOT_TYPES))
         slot = {"type": s["type"], "entry": page(s.get("entry", out["entry"]), f"the {s['type']} slot's \"entry\"")}
         if s["type"] in ("page", "panel", "note_action", "command"):
-            slot["title"] = _text(s, "title", 40, required=s["type"] != "page") or out["name"]
+            slot |= {"title": out["name"], **_said(s, "title", text(40), required=s["type"] != "page")}
         if s["type"] == "codeblock":
             lang = s.get("language")
             if not isinstance(lang, str) or not LANG_RE.fullmatch(lang) or lang in BUILT_IN_LANGUAGES:
@@ -222,13 +250,8 @@ def check_manifest(m, files, builtin_ids):
                                    "dashes; not mermaid or math)")
             slot["language"] = lang
             # What the apps' Insert menu calls the block, and the text a new one starts with.
-            slot["title"] = _text(s, "title", 40, required=False) or f"{out['name']} block"
-            template = s.get("template")
-            if template is not None:
-                if not isinstance(template, str) or len(template) > MAX_TEMPLATE or "```" in template:
-                    raise PackageError(f"module.json: a codeblock slot's \"template\" must be text of up to {MAX_TEMPLATE} "
-                                       "characters without ```")
-                slot["template"] = template.strip("\n")
+            slot |= {"title": f"{out['name']} block", **_said(s, "title", text(40), required=False),
+                     **_said(s, "template", _template, required=False)}
         # One renderer per language, one entry per title elsewhere.
         key = (slot["type"], slot.get("language") or slot.get("title"))
         if key in seen or (slot["type"] in ("page", "settings") and any(k[0] == slot["type"] for k in seen)):
@@ -252,6 +275,8 @@ def check_manifest(m, files, builtin_ids):
         raise PackageError("module.json: \"webhook\" and the \"webhooks\" permission go together")
     if hook is not None:
         out["webhook"] = _check_webhook(hook, out["permissions"])
+    if len(json.dumps(out, ensure_ascii=False).encode()) > MAX_MANIFEST_KB * 1024:
+        raise PackageError(f"module.json: its texts are over {MAX_MANIFEST_KB} KB together")
     return out
 
 
@@ -383,7 +408,8 @@ def _ask(manifest, active, expected, back):
     """AskFirst when this package may not be the one the admin means. active: the version of this module that runs now, or
     None; expected: the id of the module they were updating, if they said; back: it only brings back missing files."""
     mid, name, version = manifest["id"], manifest["name"], manifest["version"]
-    about = {"name": name, "version": version, "installed": active.version if active else None}
+    about = {"name": name, "version": version, "installed": active.version if active else None,
+             **{k: manifest[k] for k in ("name_localized",) if k in manifest}}
     if expected and expected != mid:
         other = active_packages().get(expected)
         raise AskFirst(f"This zip holds {name} {version}, not {other.name if other else expected}", code="other_module",
@@ -497,7 +523,8 @@ def app_info(row):
     """What the apps need to show and open a custom module (sent with /api/auth/me)."""
     m = row.manifest
     return {k: v for k, v in {
-        "name": m["name"], "summary": m.get("summary"), "version": row.version, "hostApi": row.host_api,
+        "name": m["name"], "name_localized": m.get("name_localized"), "summary": m.get("summary"),
+        "summary_localized": m.get("summary_localized"), "version": row.version, "hostApi": row.host_api,
         "base": base_url(row), "entry": m["entry"], "icon": m.get("icon"), "permissions": asks(m),
         "slots": m["slots"], "network": m["network"],
     }.items() if v is not None}
