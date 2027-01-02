@@ -172,6 +172,8 @@ the notes stay.
 From `c8f2a5d9e3b7` to `f3b8d1c6a2e7` only since when each file has been unused is lost.
 From `d7b3e9a1f5c2` (`flask db downgrade c8f2a5d9e3b7`) every reminder that repeats rings once more, at its next time, and
 stops repeating: only the rules are lost.
+From `e6c1b8d4f2a9` (`flask db downgrade d7b3e9a1f5c2`) what people chose in Settings > Appearance is no longer on the server; their
+devices keep it, and send it again after the next upgrade. Nobody can use the app from then until the older image runs.
 From `b9d2f4a6c8e1`, which has tables of custom modules only (`flask db downgrade a8f1c3e5b7d9`), what people asked an admin to
 install and all that they shared in modules' galleries is deleted. Nobody can sign in from then until the older image runs.
 
@@ -212,7 +214,8 @@ Timestamps are ISO 8601 UTC with a `Z` suffix.
 // reminders, archive, trash, restoring from Trash, sharing, locking and unlocking never move it.
 // user also has storage_used (bytes), storage_quota (bytes, null = unlimited), last_seen_at;
 // /api/auth/me and login/register also return "lock" (opaque client JSON) and "old_locks" (the last five that were
-// removed). PUT /api/auth/me {lock, replaces, same_key}: replaces is the lock the device knows (null: none), else 409
+// removed), and "appearance" ({at, look} or null, see Appearance).
+// PUT /api/auth/me {lock, replaces, same_key}: replaces is the lock the device knows (null: none), else 409
 // lock_changed with the current one; lock: null gets 409 locked_notes with a count while notes are still locked
 ```
 
@@ -240,6 +243,7 @@ every language. New passwords: at least 8 chars.
 | PUT | `/api/auth/me` | `{display_name?, current_password?, new_password?, push_endpoint?}` | `user` |
 | DELETE | `/api/auth/me` | `{password}` | `{ok: true}`, deletes the account and its data. People its notes were shared with get `revoked: true` for them at their next sync (the same when an admin deletes it) |
 | POST | `/api/auth/logout-all` | `{keep_current?: true, push_endpoint?}` | `{ok, token?}`: signs out every other device |
+| PUT | `/api/me/appearance` | `{at, look, changed?}` | `{at, look}`, the newest: see [Appearance](#appearance) |
 
 Changing the password via `PUT /api/auth/me` signs out all other devices and returns a new `token` for this
 device in the response: **store it**. An admin password reset also signs the user out everywhere. Revoked tokens
@@ -826,6 +830,34 @@ Dec 2026 keep those on the device. They would send an outdated list back, so it 
 Renaming a label with the MCP `rename_label` tool or in a custom module moves its pin, colour and empty labels, and those of
 nested labels, along with it (the web app does that itself). Public notebook and public note responses include `label_colors` for the notebook's label
 and labels nested under it.
+
+
+## Appearance
+
+What is chosen in Settings > Appearance follows the user across devices: the accent colour, the background, the fonts, the line
+spacing. (The theme and the text size belong to a device and never come here.) It is `appearance` of the user in
+`GET /api/auth/me` and sign-in, so the app needs no request of its own for it: `{at, look}`, or null when nothing was ever chosen.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| PUT | `/api/me/appearance` | `{at, look, changed?}` | `{at, look}`: what is stored now |
+
+`at` is when it was changed on the device, in milliseconds; a time in the future is clamped to the server's. The newer change wins:
+an older one (or an equally old one) is not stored, and the answer is the newer one. `changed` names the fields that were chosen on
+this device since it last heard from the server; the others stay as they are stored, as another device may have changed them a
+moment ago. Without `changed` all of `look` replaces what is stored. **Always replace the device's own, `at` included, with the
+answer.** `look` holds only what differs from the default, so `{}` is a reset (with its own `at`,
+so that other devices follow):
+
+| Field | Value |
+|---|---|
+| `accent` | the name of a colour, or `#rrggbb` |
+| `tinted`, `black` | `true` or `false` |
+| `font`, `noteFont`, `spacing` | a name |
+
+Names are short slugs (`a-z`, `0-9`, `-`, up to 32 characters). The server doesn't know which there are, so a new font or colour needs
+no new server. Fields it doesn't know, from a newer app, are kept when they are a name, a number or a boolean. At most 24 fields and
+1000 characters in all; anything else is refused with 400.
 
 
 ## Feature modules

@@ -4,7 +4,7 @@ from datetime import timedelta
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import create_access_token, get_jwt
 
-from . import locked, modules
+from . import appearance, locked, modules
 from .accounts import delete_account
 from .extensions import db
 from .models import User, check_missing_user
@@ -90,6 +90,7 @@ def _me(user):
     d = user.to_dict()
     d["lock"], d["old_locks"] = locked.lock_of(user), locked.old_locks_of(user)
     d["modules"] = modules.as_list(user)
+    d["appearance"] = appearance.of(user)
     return {**d, **asked.in_me(user)}
 
 

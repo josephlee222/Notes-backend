@@ -86,6 +86,8 @@ class User(db.Model):
 
     # JSON {pinned, colors, sort, extra}: label preferences synced across devices (app/label_prefs.py).
     label_prefs = db.Column(db.Text, nullable=True)
+    # JSON {at, look}: what the web app looks like, synced across devices (app/appearance.py).
+    appearance = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
