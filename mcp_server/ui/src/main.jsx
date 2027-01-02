@@ -35,7 +35,7 @@ function Placeholder({ kind }) {
 }
 
 function ErrorCard({ text }) {
-  const first = (text || 'Something went wrong.').split('\n')[0];
+  const first = (text || 'Unexpected error.').split('\n')[0];
   return (
     <div class="card error-card" role="alert">
       <Icon name="error" />

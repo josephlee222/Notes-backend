@@ -67,7 +67,7 @@ def zip_of(ask_id):
         with open(zip_path(row.id), "rb") as f:
             return row, f.read()
     except FileNotFoundError:
-        raise RpcError(f"Its file is gone. {_name(row.user)} can ask again.", 410, code="no_file") from None
+        raise RpcError(f"File not found. {_name(row.user)} can ask again.", 410, code="no_file") from None
 
 
 def tidy(now):
@@ -156,9 +156,9 @@ def add(user, via, data, words, builtin_ids):
         limits, count_and_size = current_app.config, (db.func.count(), db.func.coalesce(db.func.sum(ModuleAsk.size), 0))
         count, size = others.filter_by(user_id=row.user_id).with_entities(*count_and_size).one()
         if count >= limits["MODULE_ASKS_PER_PERSON"] or count and size + row.size > limits["MODULE_ASKED_MB_PER_PERSON"] * 2**20:
-            raise RpcError("Too many requests. Take one back first.", 409, code="too_many_asked")
+            raise RpcError("Too many requests. Withdraw one first.", 409, code="too_many_asked")
         if others.with_entities(*count_and_size).one()[1] + row.size > limits["MODULE_ASKED_MB"] * 2**20:
-            raise RpcError("No room for more requests. Tell an admin.", 409, code="asked_full")
+            raise RpcError("Request limit reached. Contact an admin.", 409, code="asked_full")
         os.makedirs(folder(), exist_ok=True)
         write_upload(io.BytesIO(data), zip_path(row.id))
         try:

@@ -121,7 +121,7 @@ def new_listing(user, data):
     if data.get("note_id"):
         note = _get_note(user, data["note_id"], "owner")
         if note.encrypted:
-            raise APIError("Encrypted notes cannot be published", 409)
+            raise APIError("Locked notes can't be published", 409)
     title = str(data.get("title") or (note.title if note else "") or "").strip()[:255]
     if not title:
         raise APIError("title is required")

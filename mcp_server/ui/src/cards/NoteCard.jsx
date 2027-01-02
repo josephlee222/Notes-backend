@@ -152,9 +152,9 @@ export function NoteCard({ data }) {
           {note.content.trim()
             ? <NoteBody bodyRef={body} note={note} canEdit={view.can_edit} imageOrigin={view.image_origin} change={change}
                 onSaved={saved} onError={(m) => showSnack(m)} onNote={openNote} />
-            : <p class="empty-note" ref={body}>This note is empty.</p>}
+            : <p class="empty-note" ref={body}>Empty note</p>}
           {note.truncated && (
-            <p class="truncated">Showing {note.content.length.toLocaleString()} of {note.length.toLocaleString()} characters. Open the note to read the rest.</p>
+            <p class="truncated">Showing {note.content.length.toLocaleString()} of {note.length.toLocaleString()} characters. Open the note to read more.</p>
           )}
         </div>
       </div>
@@ -167,7 +167,7 @@ export function NoteCard({ data }) {
       )}
 
       <footer class="note-foot">
-        <span class="time" title={editedAt(note)}>{note.in_trash ? 'In the trash' : `Edited ${ago(editedAt(note))}`}</span>
+        <span class="time" title={editedAt(note)}>{note.in_trash ? 'In Trash' : `Edited ${ago(editedAt(note))}`}</span>
         <span class="grow" />
         {fullscreenOk && <IconButton icon={full ? 'fullscreenExit' : 'fullscreen'} label={full ? 'Exit full screen' : 'Full screen'} onClick={toggleFull} />}
         <Button variant="tonal" icon="openInNew" onClick={() => openLink(openHref(note.link, change))}>Open in Notes</Button>

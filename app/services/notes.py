@@ -208,7 +208,7 @@ def organise(user, notes, data, add=(), remove=()):
 
 def trash(user, note):
     if note.user_id != user.id:
-        raise APIError("Only the owner can move this note to the trash", 403)
+        raise APIError("Only the owner can move this note to trash", 403)
     now = utcnow()
     if note.deleted_at is None:
         note.deleted_at = now
@@ -358,7 +358,7 @@ MAX_COMMENT = 5000
 def comment_note(user, note_id, need="view"):
     note = get_note(user, note_id, need)
     if note.encrypted:
-        raise APIError("Encrypted notes cannot have comments", 409)
+        raise APIError("Locked notes can't have comments", 409)
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
     return note
@@ -367,7 +367,7 @@ def comment_note(user, note_id, need="view"):
 def add_comment(user, note, body, anchor=None):
     body = str(body or "").strip()
     if not body:
-        raise APIError("Comment cannot be empty")
+        raise APIError("Comment can't be empty")
     if len(body) > MAX_COMMENT:
         raise APIError(f"Comments are limited to {MAX_COMMENT} characters")
     if anchor is not None and not isinstance(anchor, str):
@@ -403,9 +403,9 @@ def add_collaborator(user, note, username, permission="edit"):
     if note.user_id != user.id:
         raise APIError("Only the owner can do that", 403)
     if note.deleted_at is not None:
-        raise APIError("Cannot share a deleted note", 400)
+        raise APIError("Can't share a deleted note", 400)
     if note.encrypted:
-        raise APIError("Encrypted notes cannot have collaborators", 409)
+        raise APIError("Locked notes can't have collaborators", 409)
     if permission not in ("edit", "view"):
         raise APIError("permission must be 'edit' or 'view'")
     username = str(username or "").strip()
@@ -450,9 +450,9 @@ def share_link(user, note, enabled):
     now = utcnow()
     if enabled:
         if note.deleted_at is not None:
-            raise APIError("Cannot share a deleted note", 400)
+            raise APIError("Can't share a deleted note", 400)
         if note.encrypted:
-            raise APIError("Encrypted notes cannot be shared publicly", 409)
+            raise APIError("Locked notes can't be shared publicly", 409)
         if not note.share_id:
             note.share_id = new_share_id()
             note.synced_at = now

@@ -170,14 +170,14 @@ def test_pkce_and_redirect_checks(client, user_h):
                                                      "code_challenge_method": "S256"})
     assert r.status_code == 400 and "address" in r.text
     # The page for the person is in the language of their browser.
-    for accept, lang, words in (("ja,en;q=0.5", "ja", "登録されていない"), ("fr,zh-TW;q=0.9,en;q=0.8", "zh-Hant", "未經登記"),
-                                ("zh-CN", "zh-Hans", "未经登记"), ("zh-Hant-HK", "zh-Hant", "未經登記"),
-                                ("fr", "en", "registered for"), ("", "en", "registered for")):
+    for accept, lang, words in (("ja,en;q=0.5", "ja", "登録されていません"), ("fr,zh-TW;q=0.9,en;q=0.8", "zh-Hant", "未註冊"),
+                                ("zh-CN", "zh-Hans", "未注册"), ("zh-Hant-HK", "zh-Hant", "未註冊"),
+                                ("fr", "en", "isn't registered"), ("", "en", "isn't registered")):
         r = client.get("/oauth/authorize", query_string={"client_id": cid, "redirect_uri": "https://evil.example/cb"},
                        headers={"Accept-Language": accept})
         assert r.status_code == 400 and f"<html lang={lang}>" in r.text and words in r.text, accept
     r = client.get("/oauth/authorize", query_string={"client_id": "nobody"}, headers={"Accept-Language": "ja"})
-    assert r.status_code == 400 and "登録されていません" in r.text
+    assert r.status_code == 400 and "不明なアプリ" in r.text
     # Plain PKCE is refused with a redirect error.
     r = client.get("/oauth/authorize", query_string={"client_id": cid, "response_type": "code",
                                                      "redirect_uri": "https://claude.ai/api/mcp/auth_callback",

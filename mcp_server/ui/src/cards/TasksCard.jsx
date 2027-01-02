@@ -72,7 +72,7 @@ function TaskRow({ t, note, index, flash, editing, onTick, onEdit, onDue }) {
         {(t.due || canEdit) && (
           <button type="button" class={`due-btn${late ? ' late' : t.due === today() ? ' now' : ''}${t.due ? '' : ' empty'}`}
             disabled={!canEdit || t.done} aria-expanded={editing} onClick={onEdit}
-            aria-label={t.due ? `Due ${dayLabel(t.due)}${canEdit ? ', change' : ''}` : 'Add a due date'}>
+            aria-label={t.due ? `Due ${dayLabel(t.due)}${canEdit ? ', change' : ''}` : 'Add due date'}>
             <Icon name="event" size={15} />
             {t.due && <span>{dayLabel(t.due)}</span>}
           </button>
@@ -104,7 +104,7 @@ function QuickAdd({ onAdd }) {
     input.current?.focus();
   };
   if (!open) {
-    return <button type="button" class="add-row" onClick={() => setOpen(true)}><Icon name="add" />Add a task</button>;
+    return <button type="button" class="add-row" onClick={() => setOpen(true)}><Icon name="add" />Add task</button>;
   }
   return (
     <div class="add-form">
@@ -113,7 +113,7 @@ function QuickAdd({ onAdd }) {
           onInput={(e) => setText(e.currentTarget.value)}
           onKeyDown={(e) => { if (isEnter(e)) submit(); else if (isEscape(e)) setOpen(false); }} />
         <button type="button" class={`due-btn${due ? '' : ' empty'}`} aria-expanded={picking} onClick={() => setPicking(!picking)}
-          aria-label={due ? `Due ${dayLabel(due)}, change` : 'Add a due date'}>
+          aria-label={due ? `Due ${dayLabel(due)}, change` : 'Add due date'}>
           <Icon name="event" size={15} />{due && <span>{dayLabel(due)}</span>}
         </button>
         <Button variant="filled" onClick={submit} busy={busy} disabled={!text.trim() || busy}>Add</Button>
@@ -246,7 +246,7 @@ export function TasksCard({ data }) {
       }) : (
         <div class="empty">
           <Icon name="taskAlt" size={36} />
-          <p>{data.filters?.status === 'done' ? 'Nothing ticked off yet' : 'No open tasks'}</p>
+          <p>{data.filters?.status === 'done' ? 'No completed tasks' : 'No open tasks'}</p>
         </div>
       )}
       {hidden > 0 && (
@@ -256,7 +256,7 @@ export function TasksCard({ data }) {
       )}
       {data.can_write && <QuickAdd onAdd={add} />}
       <footer class="note-foot">
-        <span class="time">{total > items.length ? 'Open Tasks to see them all' : ''}</span>
+        <span class="time">{total > items.length ? 'Open Tasks to view all' : ''}</span>
         <span class="grow" />
         <Button variant="tonal" icon="openInNew" onClick={() => openLink(data.tasks_link)}>Open Tasks</Button>
       </footer>

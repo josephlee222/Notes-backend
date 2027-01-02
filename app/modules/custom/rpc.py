@@ -360,7 +360,7 @@ def _package(user, module_id):
 
     row = active_packages().get(module_id)
     if row is None:
-        raise RpcError("No such module", 404, code="no_module")
+        raise RpcError("Module not found", 404, code="no_module")
     if not enabled_by_id(user.id, module_id):
         raise ModuleOff(module_id, None)
     return row
@@ -528,7 +528,7 @@ def consent(user, module_id):
 
     row = active_packages().get(module_id)
     if row is None:
-        raise RpcError("No such module", 404, code="no_module")
+        raise RpcError("Module not found", 404, code="no_module")
     body = request.get_json(silent=True)
     body = body if isinstance(body, dict) else {}
     allow, later = body.get("allow", True), body.get("optional")

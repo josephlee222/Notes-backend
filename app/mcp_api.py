@@ -98,7 +98,7 @@ def update_grant(user, grant_id):
     if "name" in data:
         name = str(data["name"] or "").strip()[:80]
         if not name:
-            raise APIError("name cannot be empty")
+            raise APIError("Name can't be empty")
         g.name = name
     if "views_enabled" in data:
         g.views_enabled = bool(data["views_enabled"])
@@ -131,7 +131,7 @@ def new_token(user):
     data = request.get_json(silent=True) or {}
     name = str(data.get("name") or "").strip()[:80]
     if not name:
-        raise APIError("Give the token a name")
+        raise APIError("Token name is required")
     days = data.get("days", 90)
     if days not in PAT_DAYS:
         raise APIError("days must be one of " + ", ".join(map(str, PAT_DAYS)))

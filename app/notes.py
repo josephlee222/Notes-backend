@@ -508,7 +508,7 @@ def _apply_text(note, data, now, is_new=False, owner=True):
         enc = ciphertext(data.get("encrypted"))
         if enc and not note.encrypted:
             if not owner:
-                raise APIError("Only the owner can encrypt this note", 403)
+                raise APIError("Only the owner can lock this note", 403)
             note.share_id = None
             if not is_new:
                 _forget_text(note)

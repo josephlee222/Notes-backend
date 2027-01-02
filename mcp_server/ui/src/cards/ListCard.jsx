@@ -42,7 +42,7 @@ function Item({ item, index, labelColors, open, onToggle, showSnack }) {
     try {
       await sendMessage(`Let's use my note "${title}".`);
     } catch {
-      showSnack('Couldn’t send that to the chat');
+      showSnack('Couldn’t send to chat');
     }
   };
 
@@ -82,7 +82,7 @@ function Item({ item, index, labelColors, open, onToggle, showSnack }) {
                   <NoteBody note={full.note} canEdit={full.can_edit} imageOrigin={full.image_origin}
                     onSaved={(n) => setFull((f) => ({ ...f, note: newer(f.note, n) }))} onError={(m) => showSnack(m)} />
                 </div>
-                {full.note.truncated && <p class="truncated">Open the note to read the rest.</p>}
+                {full.note.truncated && <p class="truncated">Open the note to read more.</p>}
               </>
             )}
             <div class="actions">
