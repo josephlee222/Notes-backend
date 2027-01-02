@@ -87,9 +87,9 @@ def update_user(admin, user_id):
         drop_subscriptions(user.id)
     demoting = ("is_admin" in data and not data["is_admin"]) or ("is_active" in data and not data["is_active"])
     if demoting and user.is_admin and _other_admins(user) == 0:
-        raise APIError("Cannot remove the last active admin", 400)
+        raise APIError("Can't remove the last active admin", 400)
     if demoting and user.id == admin.id:  # nobody shuts themselves out by accident, whoever else is an admin
-        raise APIError("You cannot take away your own admin rights or disable your own account", 400)
+        raise APIError("You can't remove your own admin rights or disable your own account", 400)
     if "is_admin" in data:
         user.is_admin = bool(data["is_admin"])
     if "is_active" in data:
@@ -106,9 +106,9 @@ def update_user(admin, user_id):
 def delete_user(admin, user_id):
     user = _get_user(user_id)
     if user.id == admin.id:
-        raise APIError("You cannot delete your own account", 400)
+        raise APIError("You can't delete your own account", 400)
     if user.is_admin and _other_admins(user) == 0:
-        raise APIError("Cannot delete the last active admin", 400)
+        raise APIError("Can't delete the last active admin", 400)
     delete_account(user)
     return jsonify({"ok": True})
 

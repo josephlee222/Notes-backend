@@ -545,10 +545,10 @@ def use_previous(module_id):
     with _one_at_a_time():
         rows = ModulePackage.query.filter_by(module_id=module_id).order_by(ModulePackage.installed_at.desc()).all()
         if len(rows) < 2:
-            raise PackageError("There is no earlier version to go back to")
+            raise PackageError("No previous version to restore")
         newest, previous = rows[0], rows[1]
         if not has_files(module_id, previous.version):
-            raise PackageError(f"The files of version {previous.version} are missing; install its zip file again")
+            raise PackageError(f"Files of version {previous.version} are missing. Reinstall the package.")
         gone = newest.version
         db.session.delete(newest)
         previous.active = True

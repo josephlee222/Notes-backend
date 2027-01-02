@@ -288,7 +288,7 @@ def _beat():
 def _exchange(user_id, note_id, body, with_peers):
     user = db.session.get(User, user_id)
     if user is None or not user.is_active:
-        raise APIError("Session expired, please sign in again", 401)
+        raise APIError("Session expired. Sign in again.", 401)
     return exchange(user, note_id, body, with_peers=with_peers)
 
 

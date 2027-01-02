@@ -157,6 +157,6 @@ def delete_me(user):
     if user.is_admin and User.query.filter(
         User.is_admin.is_(True), User.is_active.is_(True), User.id != user.id
     ).count() == 0:
-        raise APIError("Cannot delete the last active admin", 400)
+        raise APIError("Can't delete the last active admin", 400)
     delete_account(user)
     return jsonify({"ok": True})

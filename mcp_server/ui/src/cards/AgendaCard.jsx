@@ -244,9 +244,9 @@ export function AgendaCard({ data: first }) {
           </section>
         )}
         <h2 class="group-head">{dayLabel(day)}</h2>
-        {empty && (loaded(day) || loading) && <p class="ag-empty">{loading ? 'Loading…' : 'Nothing on this day.'}</p>}
+        {empty && (loaded(day) || loading) && <p class="ag-empty">{loading ? 'Loading…' : 'No items'}</p>}
         {!loaded(day) && !loading && (
-          <button type="button" class="add-row ag-more" onClick={() => choose(day)}>Load this day</button>
+          <button type="button" class="add-row ag-more" onClick={() => choose(day)}>Load day</button>
         )}
         {here.reminders.length > 0 && (
           <ul class="ag-list" aria-label="Reminders">

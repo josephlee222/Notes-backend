@@ -303,7 +303,7 @@ bp = Blueprint("modules", __name__, url_prefix="/api")
 
 def _module(module_id):
     if module_id not in switchable():
-        raise APIError("No such module", 404)
+        raise APIError("Module not found", 404)
     return module_id
 
 
@@ -395,7 +395,7 @@ def admin_remove(admin, module_id):
     from .custom import remove
 
     if not remove(module_id):
-        raise APIError("No such custom module", 404)
+        raise APIError("Custom module not found", 404)
     return jsonify(admin_summary())
 
 

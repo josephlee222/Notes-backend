@@ -68,7 +68,7 @@ def current_user():
     if not user.is_active:
         raise APIError("Account disabled", 403)
     if get_jwt().get("tv", 0) != (user.token_version or 0):
-        raise APIError("Session expired, please sign in again", 401)
+        raise APIError("Session expired. Sign in again.", 401)
     g.user = user
     from .models import utcnow
     now = utcnow()
@@ -243,7 +243,7 @@ def _too_many(attempts, window):
 
     oldest = attempts.order_by(AuthAttempt.created_at).first()
     left = (oldest.created_at + window - utcnow()) if oldest else window
-    err = APIError("Too many attempts. Please wait a few minutes and try again.", 429)
+    err = APIError("Too many attempts. Try again in a few minutes.", 429)
     err.retry_after = max(1, int(left.total_seconds()))
     return err
 

@@ -12,7 +12,7 @@ const post = (msg) => host.postMessage({ jsonrpc: '2.0', ...msg }, '*');
 export function request(method, params = {}, timeout = 60_000) {
   const id = nextId++;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('The app did not answer in time.')); }, timeout);
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('The app did not respond in time.')); }, timeout);
     pending.set(id, { resolve, reject, timer });
     post({ id, method, params });
   });
@@ -68,7 +68,7 @@ export const can = (what) => Boolean(caps[what]);
 /** Call one of the server's tools through the host. Throws with the tool's own message when it fails. */
 export async function callTool(name, args) {
   const res = await request('tools/call', { name, arguments: args });
-  if (res?.isError) throw new Error(res.content?.find((c) => c.type === 'text')?.text || 'Something went wrong.');
+  if (res?.isError) throw new Error(res.content?.find((c) => c.type === 'text')?.text || 'Unexpected error.');
   return res;
 }
 

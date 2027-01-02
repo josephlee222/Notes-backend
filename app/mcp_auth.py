@@ -16,7 +16,7 @@ from .models import McpGrant, McpToken, User, utcnow
 SCOPES = {
     "notes:read": "Read your notes",
     "notes:write": "Create and edit notes",
-    "notes:trash": "Move notes to the trash",
+    "notes:trash": "Move notes to trash",
     "notes:share": "Share notes with people",
 }
 OFFLINE = "offline_access"

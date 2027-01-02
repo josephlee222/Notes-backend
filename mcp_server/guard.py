@@ -154,7 +154,7 @@ def _rate_limited(cfg, grant, tool, kind, now, extra=0):
                         McpAudit.created_at > now - timedelta(hours=1))
         done = hour.with_entities(db.func.coalesce(db.func.sum(McpAudit.count), 0)).scalar()
         if done + extra > cfg["MCP_TRASH_PER_HOUR"]:
-            return "At most {} notes an hour can be moved to the trash".format(cfg["MCP_TRASH_PER_HOUR"]), 3600
+            return "At most {} notes an hour can be moved to trash".format(cfg["MCP_TRASH_PER_HOUR"]), 3600
     if tool == "upload_image":
         n = q.filter(McpAudit.tool == "upload_image", McpAudit.outcome == "ok",
                      McpAudit.created_at > now - timedelta(hours=1)).count()

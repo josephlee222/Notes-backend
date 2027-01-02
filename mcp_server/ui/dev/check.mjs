@@ -47,7 +47,7 @@ const checks = {
       calls.push(a.text);
       return added(a.text, a.due);
     });
-    await f.getByText('Add a task').click();
+    await f.getByText('Add task').click();
     const input = f.locator('.add-input');
     await input.fill('milk');
     await f.locator('.add-form .btn-filled').click();
@@ -67,7 +67,7 @@ const checks = {
   async 'a new task shows at once, also in a long list'({ show }) {
     const f = await show('list_tasks', (name, a) => (name === 'ui_add_task' ? added(a.text, a.due) : tasksCard([...Array(30).keys()].map((i) => task(i)))));
     assert.equal((await labels(f)).length, 8);
-    await f.getByText('Add a task').click();
+    await f.getByText('Add task').click();
     await f.locator('.add-input').fill('NEW');
     await f.locator('.add-input').press('Enter');
     await f.getByText('NEW', { exact: true }).waitFor();
@@ -101,7 +101,7 @@ const checks = {
       [{ status: 'open', query: 'Pack  bags' }, 'milk', false], [{ status: 'all', query: 'MILK two' }, 'two litres of milk', true],
     ]) {
       const f = await show('list_tasks', (name, a) => (name === 'ui_add_task' ? added(a.text, a.due) : tasksCard([task(0)], { filters })));
-      await f.getByText('Add a task').click();
+      await f.getByText('Add task').click();
       await f.locator('.add-input').fill(text);
       await f.locator('.add-input').press('Enter');
       const said = await message(f);
@@ -312,20 +312,20 @@ const checks = {
     }, { timezoneId: 'Asia/Singapore', now: '2026-12-26T02:00:00Z' });
     const day = f.locator('.ag-day');
     const rows = () => day.locator('.ag-title, .task-text').allTextContents();
-    await day.getByText('Nothing on this day.').waitFor(); // today
+    await day.getByText('No items').waitFor(); // today
     await f.locator('.wd').nth(3).click();
     await day.getByText('Loading…').waitFor();
     assert.match(await message(f), /No connection/);
-    assert.equal(await day.getByText('Nothing on this day.').count(), 0);
+    assert.equal(await day.getByText('No items').count(), 0);
     await f.locator('.wd').nth(1).click(); // half of it is here
     await wait(300);
     assert.deepEqual(await rows(), ['pack']);
     broken = false;
-    await day.getByText('Load this day').click();
+    await day.getByText('Load day').click();
     await day.locator('.ag-title').waitFor();
-    assert.deepEqual([await heading(f), await rows(), await day.getByText('Load this day').count()], ['Tomorrow', ['Dentist', 'pack'], 0]);
+    assert.deepEqual([await heading(f), await rows(), await day.getByText('Load day').count()], ['Tomorrow', ['Dentist', 'pack'], 0]);
     await f.locator('.wd').nth(3).click(); // the whole week is here now
-    await day.getByText('Nothing on this day.').waitFor();
+    await day.getByText('No items').waitFor();
     const calls = (await log()).filter((l) => l.call === 'ui_agenda').map((l) => l.args);
     assert.deepEqual(calls, Array(3).fill({ start: '2026-12-25T16:00:00.000Z', end: '2027-01-01T16:00:00.000Z' }));
   },

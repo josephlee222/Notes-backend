@@ -309,7 +309,7 @@ def _load_request(token):
     try:
         data = _serializer().loads(token if isinstance(token, str) else "", max_age=REQUEST_MAX_AGE)
     except BadSignature:
-        raise APIError("This sign-in link has expired. Go back to the app and try connecting again.", 400)
+        raise APIError("Sign-in link expired. Connect again from the app.", 400)
     client = db.session.get(OAuthClient, data["c"])
     if client is None or not redirect_allowed(client, data["r"]):
         raise APIError("Unknown app", 400)

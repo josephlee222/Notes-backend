@@ -246,7 +246,7 @@ def _public_rate_limit(og=False):
         while q and now - q[0] > 60:
             q.popleft()
         if len(q) >= limit:
-            err = APIError("Too many requests, please slow down.", 429)
+            err = APIError("Too many requests. Try again later.", 429)
             err.retry_after = max(1, int(60 - (now - q[0])))
             raise err
         q.append(now)
@@ -369,7 +369,7 @@ MAX_COMMENT = 5000
 def _comment_note(user, note_id, need="view"):
     note = _get_note(user, note_id, need)
     if note.encrypted:
-        raise APIError("Encrypted notes cannot have comments", 409)
+        raise APIError("Locked notes can't have comments", 409)
     if note.purged:
         raise APIError("Note was permanently deleted", 410)
     return note

@@ -97,7 +97,7 @@ def _find(user, module_id, item_id, *options):
 def _own(user, module_id, item_id):
     item = _find(user, module_id, item_id)
     if item.author_id != user.id:
-        raise RpcError("Only its author can change it", 403, code="not_yours")
+        raise RpcError("Only the author can edit this", 403, code="not_yours")
     return item
 
 
@@ -278,10 +278,10 @@ def _check_room(user, module_id, item, size):
         raise RpcError(f"You can only share {SHARES_A_DAY} times a day", 429, code="rate_limited")
     there = _there().filter_by(module_id=module_id)
     if not (item and item.size) and there.filter_by(author_id=user.id).count() >= MAX_ITEMS:
-        raise RpcError("You've shared too many. Stop sharing one first.", 409, code="gallery_full")
+        raise RpcError("Sharing limit reached. Stop sharing one first.", 409, code="gallery_full")
     used = there.with_entities(db.func.coalesce(db.func.sum(ModuleGalleryItem.size), 0)).scalar()
     if used - (item.size if item else 0) + size > current_app.config["MODULE_GALLERY_MB"] * 1024 * 1024:
-        raise RpcError("The gallery is full. Tell an admin.", 409, code="gallery_full")
+        raise RpcError("The gallery is full. Contact an admin.", 409, code="gallery_full")
 
 
 def report(user, item_id, body, ctx):

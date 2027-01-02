@@ -10,39 +10,38 @@ from flask import request
 # (what the page says for each reason, after its heading and before the details)
 TEXTS = {
     "en": {
-        "heading": "This app can't connect to Cloud Notepad",
-        "unknown": "Cloud Notepad doesn't know this app. Remove the connection in the app and add it again.",
-        "address": "The app wants to go back to an address it isn't registered for. Remove the connection in the app and add "
-                   "it again.",
-        "busy": "Too many apps are connecting right now. Try again in a few seconds.",
-        "often": "Too many tries. Wait a minute and try again.",
-        "broken": "Cloud Notepad can't read what the app says about itself, or there is a mistake in it. Try again later. "
-                  "If that doesn't help, send this to the people who make the app:",
+        "heading": "Can't connect to Cloud Notepad",
+        "unknown": "Unknown app. Remove the connection in the app and add it again.",
+        "address": "The app's redirect address isn't registered. Remove the connection in the app and add it again.",
+        "busy": "Too many connections. Try again in a few seconds.",
+        "often": "Too many attempts. Try again in a minute.",
+        "broken": "The app's registration data is unavailable or invalid. Try again later. If this continues, send this to "
+                  "the app's developer:",
     },
     "ja": {
-        "heading": "このアプリはCloud Notepadに接続できません",
-        "unknown": "このアプリは登録されていません。アプリ側で接続を削除して、もう一度追加してください。",
-        "address": "アプリが、登録されていないアドレスに戻ろうとしています。アプリ側で接続を削除して、もう一度追加してください。",
-        "busy": "現在、多くのアプリが接続中です。数秒後にもう一度お試しください。",
-        "often": "試行回数が多すぎます。1分ほど待ってから、もう一度お試しください。",
-        "broken": "アプリが公開している自身の情報を読み取れないか、内容に誤りがあります。時間をおいてもう一度お試しください。それでも接続できない場合は、"
+        "heading": "Cloud Notepadに接続できません",
+        "unknown": "不明なアプリです。アプリ側で接続を削除して、もう一度追加してください。",
+        "address": "アプリのリダイレクト先アドレスが登録されていません。アプリ側で接続を削除して、もう一度追加してください。",
+        "busy": "接続が多すぎます。数秒後にもう一度お試しください。",
+        "often": "試行回数が多すぎます。1分後にもう一度お試しください。",
+        "broken": "アプリの登録情報を取得できないか、情報が無効です。時間をおいてもう一度お試しください。解決しない場合は、"
                   "次の内容をアプリの開発元に伝えてください。",
     },
     "zh-Hans": {
-        "heading": "此应用无法连接到 Cloud Notepad",
-        "unknown": "Cloud Notepad 不认识此应用。请在该应用中删除连接，然后重新添加。",
-        "address": "此应用要返回的地址未经登记。请在该应用中删除连接，然后重新添加。",
-        "busy": "当前有太多应用正在连接，请过几秒再试。",
+        "heading": "无法连接到 Cloud Notepad",
+        "unknown": "未知应用。请在该应用中删除连接，然后重新添加。",
+        "address": "此应用的重定向地址未注册。请在该应用中删除连接，然后重新添加。",
+        "busy": "连接过多，请过几秒再试。",
         "often": "尝试次数过多，请等一分钟再试。",
-        "broken": "无法读取此应用提供的自身信息，或其中有误。请稍后再试。如果仍然无法连接，请将以下内容发给应用的开发者：",
+        "broken": "此应用的注册信息无法获取或无效。请稍后再试。如果问题仍然存在，请将以下内容发给应用的开发者：",
     },
     "zh-Hant": {
-        "heading": "這個應用程式無法連結到 Cloud Notepad",
-        "unknown": "Cloud Notepad 不認得這個應用程式。請在該應用程式中移除連結，然後重新加入。",
-        "address": "這個應用程式要返回的網址未經登記。請在該應用程式中移除連結，然後重新加入。",
-        "busy": "目前有太多應用程式正在連結，請過幾秒再試。",
+        "heading": "無法連結到 Cloud Notepad",
+        "unknown": "不明的應用程式。請在該應用程式中移除連結，然後重新加入。",
+        "address": "這個應用程式的重新導向網址未註冊。請在該應用程式中移除連結，然後重新加入。",
+        "busy": "連結過多，請過幾秒再試。",
         "often": "嘗試次數過多，請等一分鐘再試。",
-        "broken": "無法讀取這個應用程式提供的自身資訊，或其中有誤。請稍後再試。如果仍然無法連結，請將以下內容傳給應用程式的開發者：",
+        "broken": "這個應用程式的註冊資訊無法取得或無效。請稍後再試。如果問題持續發生，請將以下內容傳給應用程式的開發者：",
     },
 }
 
